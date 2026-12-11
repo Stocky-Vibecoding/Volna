@@ -55,10 +55,6 @@
             <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>
         <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="discord" />
-        </intent>
-        <intent>
             <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
         </intent>
     </queries>
@@ -66,6 +62,7 @@
     <!-- PiP is explicitly user-entered and replaces the player layout, so automatic entry and a persistent source rect do not apply. -->
     <application
         tools:ignore="PictureInPictureIssue"
+        tools:replace="android:label"
         android:name="com.metrolist.android.App"
         android:banner="@mipmap/tv_banner"
         android:icon="@mipmap/ic_launcher"
@@ -196,15 +193,6 @@
                 <data android:scheme="vnd.youtube" />
                 <data android:scheme="vnd.youtube.launch" />
                 <data android:scheme="metrolist" />
-            </intent-filter>
-
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="metrolist-auth" />
-                <data android:host="discord" />
-                <data android:pathPrefix="/callback" />
             </intent-filter>
 
             <intent-filter>
@@ -450,12 +438,6 @@
             android:process=":potoken" />
 
         <service
-            android:name="com.metrolist.android.playlistimport.AndroidPlaylistImportService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync"
-            android:stopWithTask="false" />
-
-        <service
             android:name="com.metrolist.android.playback.DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync"
@@ -479,14 +461,6 @@
 
         <receiver
             android:name="com.metrolist.android.playback.DownloadNotificationReceiver"
-            android:exported="false" />
-
-        <receiver
-            android:name="com.metrolist.android.update.CrashUpdateInstallReceiver"
-            android:process=":crash"
-            android:exported="false" />
-        <receiver
-            android:name="com.metrolist.android.update.UpdateInstallReceiver"
             android:exported="false" />
 
         <receiver

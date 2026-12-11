@@ -18,7 +18,6 @@ import com.metrolist.android.viewmodels.PlaylistViewModel
 import com.metrolist.android.viewmodels.SearchViewModel
 import com.metrolist.android.viewmodels.StatsViewModel
 import com.metrolist.shared.api.artwork.AnimatedArtworkService
-import com.metrolist.shared.api.artwork.DirectCanvasProvider
 import com.metrolist.shared.viewmodels.PlayerViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,7 +73,6 @@ val viewModelsModule =
             )
         }
         viewModelOf(::SearchViewModel)
-        single { DirectCanvasProvider(get()) }
 
         viewModel { params ->
             PlaylistViewModel(
@@ -90,7 +88,7 @@ val viewModelsModule =
                 playerConnection = get<PlayerConnection>(),
                 imageLoader = get(),
                 platformContext = androidContext().applicationContext,
-                platform = AndroidPlayerPlatformServices(androidContext().applicationContext, get(), get()),
+                platform = AndroidPlayerPlatformServices(androidContext().applicationContext, get()),
                 lyricsRepository = get(),
                 animatedArtworkService = get(),
                 musicVideoResolver = get(),

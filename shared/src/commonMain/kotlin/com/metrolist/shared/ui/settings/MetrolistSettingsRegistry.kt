@@ -37,7 +37,7 @@ fun rememberMetrolistSettingsRegistry(
         builder.customPage(
             id = SettingsPageId.CUSTOM_ENGINE,
             title = "Источники и ИИ-движок",
-            subtitle = "Яндекс, VK, YouTube, Last.fm, Gemini, кэш 4 ГБ и бэкап",
+            subtitle = "Яндекс, VK, YouTube, Gemini, Telegram, кэш 4 ГБ и бэкап",
             icon = MetrolistIcons.Outlined.AutoAwesome,
             tone = SettingsTone.PURPLE,
             searchTerms =
@@ -47,7 +47,8 @@ fun rememberMetrolistSettingsRegistry(
                     "ВК",
                     "YouTube",
                     "Deezer",
-                    "Last.fm",
+                    "Telegram",
+                    "Телеграм",
                     "Gemini",
                     "Волна",
                     "Кэш",

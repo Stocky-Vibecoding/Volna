@@ -58,7 +58,6 @@ import com.metrolist.android.playback.resolveIncomingPlaybackSong
 import com.metrolist.android.playback.toAndroidContentHints
 import com.metrolist.android.ui.IncomingDestination
 import com.metrolist.android.ui.MetrolistApp
-import com.metrolist.android.ui.screens.settings.DiscordLoginFlow
 import com.metrolist.android.ui.theme.MetrolistTheme
 import com.metrolist.android.ui.toIncomingDestination
 import com.metrolist.android.utils.CrashHandler
@@ -223,7 +222,6 @@ class MainActivity : ComponentActivity() {
                     recreate()
                     return@run
                 }
-                consumeDiscordCallback(intent)
                 app.restoreDeviceConnectIfEnabled()
                 prepareIncomingPlayback()
                 showContent()
@@ -379,10 +377,6 @@ class MainActivity : ComponentActivity() {
         incomingPlaybackSong = null
         setIntent(intent)
         incomingIntentState.value = intent
-        lifecycleScope.launch {
-            if (!awaitStartup()) return@launch
-            (application as App).recovery.run { consumeDiscordCallback(intent) }
-        }
     }
 
     private suspend fun awaitStartup(): Boolean {
@@ -394,13 +388,6 @@ class MainActivity : ComponentActivity() {
         } catch (error: Throwable) {
             if (error !is CancellationException) app.recovery.capture(error)
             false
-        }
-    }
-
-    private fun consumeDiscordCallback(callback: Intent) {
-        if (DiscordLoginFlow.handleCallback(callback) && intent === callback) {
-            incomingIntentState.value = null
-            setIntent(Intent(this, MainActivity::class.java))
         }
     }
 }

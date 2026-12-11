@@ -52,8 +52,6 @@ import com.metrolist.android.ui.component.rememberMetroEqProfilePicker
 import com.metrolist.android.ui.download.rememberDownloadPermissionGate
 import com.metrolist.android.ui.player.CanvasCache
 import com.metrolist.android.ui.screens.settings.AndroidAutoScreen
-import com.metrolist.android.ui.screens.settings.DevtoolsSettingsScreen
-import com.metrolist.android.ui.screens.settings.PlaybackBenchmarkSettingsScreen
 import com.metrolist.android.ui.screens.settings.StorageSettingsScreen
 import com.metrolist.android.utils.AppFontManager
 import com.metrolist.android.utils.AppIcon
@@ -333,10 +331,6 @@ fun SettingsScreen(
             add(SettingsPageId.BLOCKED_ARTISTS)
             add(SettingsPageId.BLOCKED_SONGS)
             add(SettingsPageId.STORAGE)
-            if (SharedPreferences.shared.devtoolsUnlocked) {
-                add(SettingsPageId.DEVTOOLS)
-                add(SettingsPageId.PLAYBACK_BENCHMARK)
-            }
             add(SettingsPageId.ANDROID_AUTO)
         }
 
@@ -470,14 +464,6 @@ fun SettingsScreen(
 
                                 SettingsPageId.STORAGE -> {
                                     StorageSettingsScreen(onBack, onNavigateToDownloads)
-                                }
-
-                                SettingsPageId.DEVTOOLS -> {
-                                    DevtoolsSettingsScreen(onBack) { onNavigate(SettingsPageId.PLAYBACK_BENCHMARK) }
-                                }
-
-                                SettingsPageId.PLAYBACK_BENCHMARK -> {
-                                    PlaybackBenchmarkSettingsScreen(onNavigateBack = onBack)
                                 }
 
                                 else -> {

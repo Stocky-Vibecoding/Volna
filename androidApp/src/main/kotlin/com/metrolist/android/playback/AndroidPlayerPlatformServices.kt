@@ -19,7 +19,6 @@ import com.metrolist.android.ui.theme.PlayerColorExtractor
 import com.metrolist.android.utils.artworkUiVisible
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.shared.api.artwork.CanvasContentSource
-import com.metrolist.shared.api.artwork.DirectCanvasProvider
 import com.metrolist.shared.api.artwork.animatedCoverCacheQuality
 import com.metrolist.shared.api.artwork.youtubeCanvasSeekPrerollMs
 import com.metrolist.shared.model.SongItem
@@ -47,7 +46,6 @@ import kotlinx.coroutines.withContext
 class AndroidPlayerPlatformServices(
     private val context: Context,
     private val imageLoader: ImageLoader,
-    private val directCanvasProvider: DirectCanvasProvider,
 ) : PlayerPlatformServices {
     override val supportsCanvasPreloading = true
     override val artworkVisible = artworkUiVisible(context)
@@ -85,7 +83,7 @@ class AndroidPlayerPlatformServices(
 
     override fun copyText(text: String) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        clipboard.setPrimaryClip(ClipData.newPlainText("Metrolist", text))
+        clipboard.setPrimaryClip(ClipData.newPlainText("Volna", text))
     }
 
     override suspend fun spotifyCanvas(
@@ -94,7 +92,7 @@ class AndroidPlayerPlatformServices(
         album: String?,
         durationMs: Long?,
         primaryArtist: String?,
-    ): String? = directCanvasProvider.getSpotifyCanvas(title, artist, durationMs, album, primaryArtist)
+    ): String? = null
 
     override fun musicVideoCanvasHints(song: SongItem): ContentHints =
         song

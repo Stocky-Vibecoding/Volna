@@ -87,7 +87,6 @@ import com.metrolist.shared.state.GlobalYouTube
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.state.SongMetadataState
 import com.metrolist.shared.utils.normalizePlaybackTempo
-import com.metrolist.shared.youtube.benchmark.PlaybackBenchmarkPlayer
 import com.metrolist.shared.youtube.logging.MetrolistInnerTubeLogger
 import com.metrolist.shared.youtube.playback.PlaybackBandwidthMeter
 import com.metrolist.shared.youtube.playback.PlaybackEventKind
@@ -3985,105 +3984,6 @@ class ExoPlaybackPlayer(
     }
 
     private fun playerId(): String = Integer.toHexString(System.identityHashCode(exo))
-}
-
-internal class ExoPlaybackBenchmarkPlayer(
-    context: Context,
-) : PlaybackBenchmarkPlayer {
-    private val context = context.applicationContext
-    private val silence = SilenceSkippingSupport(this.context)
-    private val exo =
-        ExoPlayer
-            .Builder(this.context)
-            .setRenderersFactory(silence.renderersFactory)
-            .build()
-            .also(silence::attach)
-    private val activeSources = mutableListOf<SeekableMediaSource>()
-
-    @Volatile
-    private var playbackFailure: Throwable? = null
-
-    override val failure: Throwable?
-        get() = playbackFailure
-
-    init {
-        exo.addListener(
-            object : Player.Listener {
-                override fun onPlayerError(error: PlaybackException) {
-                    playbackFailure = error
-                }
-            },
-        )
-    }
-
-    override suspend fun prepare(
-        resource: PlaybackResource,
-        httpClient: HttpClient,
-        onResponseStatus: (Int) -> Unit,
-    ): Boolean =
-        withContext(Dispatchers.Main.immediate) {
-            playbackFailure = null
-            exo.stop()
-            activeSources.forEach(SeekableMediaSource::close)
-            activeSources.clear()
-            val result =
-                withTimeoutOrNull(PREPARATION_TIMEOUT_MS.milliseconds) {
-                    awaitPlayerReady(exo) {
-                        exo.setMediaSource(
-                            buildMediaSource(
-                                context = context,
-                                resource = resource,
-                                httpClient = httpClient,
-                                onResponseStatus = onResponseStatus,
-                                onAudioSourceOpened = { activeSources += it },
-                                onVideoSourceOpened = { activeSources += it },
-                            ),
-                        )
-                        exo.prepare()
-                    }
-                }
-            result == MediaPreparationResult.Ready
-        }
-
-    override suspend fun play() =
-        withContext(Dispatchers.Main.immediate) {
-            exo.play()
-        }
-
-    override suspend fun seekTo(positionMs: Long) =
-        withContext(Dispatchers.Main.immediate) {
-            activeSources.forEach { it.updatePlaybackPosition(positionMs.coerceAtLeast(0L)) }
-            PlaybackSeekSource("other", mapOf("reason" to "benchmark")).record(exo.currentPosition, positionMs.coerceAtLeast(0L), null)
-            exo.seekTo(positionMs.coerceAtLeast(0L))
-        }
-
-    override suspend fun currentPosition(): Long =
-        withContext(Dispatchers.Main.immediate) {
-            exo.currentPosition.coerceAtLeast(0L).also { position -> activeSources.forEach { it.updatePlaybackPosition(position) } }
-        }
-
-    override suspend fun duration(): Long =
-        withContext(Dispatchers.Main.immediate) {
-            exo.duration.takeIf { it >= 0L } ?: 0L
-        }
-
-    override suspend fun isPlaying(): Boolean =
-        withContext(Dispatchers.Main.immediate) {
-            exo.isPlaying
-        }
-
-    override suspend fun wantsPlayback(): Boolean =
-        withContext(Dispatchers.Main.immediate) {
-            exo.playWhenReady
-        }
-
-    override suspend fun close() =
-        withContext(Dispatchers.Main.immediate) {
-            activeSources.forEach(SeekableMediaSource::close)
-            activeSources.clear()
-            silence.close()
-            exo.release()
-        }
 }
 
 internal fun stopForPlaybackRequest(

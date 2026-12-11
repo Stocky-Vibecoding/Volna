@@ -15,7 +15,6 @@ import com.metrolist.android.custom.HybridStreamResolver
 import com.metrolist.android.custom.VkMusicProvider
 import com.metrolist.android.custom.YandexMusicProvider
 import com.metrolist.android.playback.AudioCacheManager
-import com.metrolist.android.playback.ExoPlaybackBenchmarkPlayer
 import com.metrolist.android.playback.PlayerConnection
 import com.metrolist.android.playback.SongDownloadManager
 import com.metrolist.android.widget.MetrolistWidgetManager
@@ -33,8 +32,6 @@ import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.daos.DatabaseDao
 import com.metrolist.shared.db.entities.toSongItem
 import com.metrolist.shared.db.getDatabaseBuilder
-import com.metrolist.shared.youtube.benchmark.PlaybackBenchmarkEnvironment
-import com.metrolist.shared.youtube.benchmark.PlaybackBenchmarkRunner
 import com.metrolist.shared.youtube.logging.MetrolistInnerTubeLogger
 import com.metrolist.shared.youtube.playback.DefaultStreamResolver
 import com.metrolist.shared.youtube.playback.LocalAudioSource
@@ -145,52 +142,6 @@ val appModule =
                 deezerClient = get(),
                 yandexProvider = get(),
                 vkProvider = get(),
-            )
-        }
-
-        single {
-            val innerTube = get<InnerTube>()
-            val tokenProvider = get<TokenProvider>()
-            val cipherService = get<YouTubeCipherService>()
-            val musicVideoResolver = get<MusicVideoResolver>()
-            PlaybackBenchmarkRunner(
-                environmentFor = { anonymousSession ->
-                    val benchmarkHealthTracker = ClientHealthTracker(persistenceEnabled = false)
-                    val benchmarkInnerTube = innerTube.createIsolatedSession(includeAccount = !anonymousSession)
-                    val benchmarkExtractor =
-                        InnerTubeExtractor(
-                            configParser =
-                                YtConfigParserImpl(
-                                    innerTube.httpClient,
-                                    benchmarkInnerTube,
-                                    get<RemotePlayerConfigStore>(),
-                                    MetrolistInnerTubeLogger,
-                                    cipherService = cipherService,
-                                ),
-                            cipherService = cipherService,
-                            innerTube = benchmarkInnerTube,
-                            fallbackStrategy = ContentAwareFallbackStrategy(benchmarkHealthTracker),
-                            tokenProvider = tokenProvider,
-                            clientHealthMonitor = benchmarkHealthTracker,
-                            logger = MetrolistInnerTubeLogger,
-                        )
-                    PlaybackBenchmarkEnvironment(
-                        httpClient = benchmarkInnerTube.httpClient,
-                        youtubeRepository = YouTubeRepository(benchmarkInnerTube),
-                        // The runner calls this off the main thread; ExoPlayer must be created and configured on main.
-                        playerFactory = { runBlocking(Dispatchers.Main) { ExoPlaybackBenchmarkPlayer(androidContext()) } },
-                        resolverFor = {
-                            DefaultStreamResolver(
-                                extractor = benchmarkExtractor,
-                                innerTube = benchmarkInnerTube,
-                                tokenProvider = tokenProvider,
-                                clientHealthTracker = benchmarkHealthTracker,
-                                playerConfigRefresh = { cipherService.refreshAfterStreamRejection() },
-                                musicVideoResolver = musicVideoResolver,
-                            )
-                        },
-                    )
-                },
             )
         }
 

@@ -138,7 +138,6 @@ import com.metrolist.shared.state.PodcastPlaybackProgress
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.state.SongMetadataState
 import com.metrolist.shared.utils.normalizePlaybackTempo
-import com.metrolist.shared.youtube.benchmark.PlaybackBenchmarkRunner
 import com.metrolist.shared.youtube.playback.PlaybackEventKind
 import com.metrolist.shared.youtube.playback.PlaybackEventLog
 import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
@@ -281,7 +280,6 @@ class MusicService :
     private val taskRemoved = MutableStateFlow(false)
     private var mediaNotificationProvider: PromotedMediaNotificationProvider? = null
     private var foregroundStartCleanupJob: Job? = null
-    private val playbackBenchmark: PlaybackBenchmarkRunner by inject()
     private val streamResolver: StreamResolver by inject()
     private val tokenProvider: TokenProvider by inject()
     private val audioCacheManager: AudioCacheManager by inject()
@@ -661,7 +659,6 @@ class MusicService :
 
     internal fun onPlaybackCommand() {
         playbackCommandGeneration++
-        playbackBenchmark.cancel()
         pauseOnMute.cancelResume()
     }
 
@@ -1877,7 +1874,6 @@ class MusicService :
         request: QueuePlaybackRequest,
         stagedShouldCommit: (() -> Boolean)? = null,
     ): Boolean {
-        playbackBenchmark.cancel()
         (media3Player as? MediaSessionPlayer)?.setTerminalError(null)
         transitions.cancelAndroidCrossfade()
         transitions.cancelNextTrackPreload()
@@ -3028,7 +3024,6 @@ class MusicService :
         startPlaying: Boolean = true,
         startVideo: Boolean = false,
     ) {
-        playbackBenchmark.cancel()
         queueCoordinator.playQueue(
             songs,
             startIndex,
@@ -3077,7 +3072,6 @@ class MusicService :
         seed: SongItem,
         startPlaying: Boolean,
     ) {
-        playbackBenchmark.cancel()
         queueCoordinator.playMix(seed, startPlaying)
     }
 
@@ -3316,7 +3310,6 @@ class MusicService :
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (!::player.isInitialized) return
-        playbackBenchmark.cancel()
         saveFinalPlaybackState()
         flushPodcastProgress()
         taskRemoved.value = true
@@ -3329,7 +3322,6 @@ class MusicService :
             super.onDestroy()
             return
         }
-        playbackBenchmark.cancel()
         try {
             releasePlaybackState()
         } finally {
@@ -3489,11 +3481,6 @@ class MusicService :
         ): Int {
             if (AndroidListenTogetherManager.isGuestPlaybackLocked && isGuestRestrictedPlayerCommand(playerCommand)) {
                 return SessionError.ERROR_PERMISSION_DENIED
-            }
-            if (playerCommand in
-                setOf(Player.COMMAND_PLAY_PAUSE, Player.COMMAND_STOP, Player.COMMAND_SET_MEDIA_ITEM, Player.COMMAND_CHANGE_MEDIA_ITEMS)
-            ) {
-                playbackBenchmark.cancel()
             }
             return super.onPlayerCommandRequest(session, controller, playerCommand)
         }

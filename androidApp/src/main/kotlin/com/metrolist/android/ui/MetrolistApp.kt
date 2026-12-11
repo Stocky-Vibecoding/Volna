@@ -204,7 +204,6 @@ import com.metrolist.android.ui.screens.DownloadsScreen
 import com.metrolist.android.ui.screens.HistoryScreen
 import com.metrolist.android.ui.screens.HomeScreen
 import com.metrolist.android.ui.screens.HomeSectionScreen
-import com.metrolist.android.ui.screens.IntegrationsScreen
 import com.metrolist.android.ui.screens.LibraryScreen
 import com.metrolist.android.ui.screens.LoginScreen
 import com.metrolist.android.ui.screens.PlaylistScreen
@@ -215,20 +214,14 @@ import com.metrolist.android.ui.screens.SearchScreen
 import com.metrolist.android.ui.screens.SettingsScreen
 import com.metrolist.android.ui.screens.settings.AndroidAboutScreen
 import com.metrolist.android.ui.screens.settings.AndroidAutoScreen
-import com.metrolist.android.ui.screens.settings.BackupRestoreScreen
-import com.metrolist.android.ui.screens.settings.DevtoolsSettingsScreen
 import com.metrolist.android.ui.screens.settings.ListenTogetherBlockedUsersScreen
 import com.metrolist.android.ui.screens.settings.ListenTogetherLogsScreen
 import com.metrolist.android.ui.screens.settings.ListenTogetherScreen
 import com.metrolist.android.ui.screens.settings.ListenTogetherServerScreen
 import com.metrolist.android.ui.screens.settings.ListenTogetherSettingsScreen
-import com.metrolist.android.ui.screens.settings.PlaybackBenchmarkSettingsScreen
-import com.metrolist.android.ui.screens.settings.PlaylistImportScreen
 import com.metrolist.android.ui.screens.settings.StatsDetailScreen
 import com.metrolist.android.ui.screens.settings.StatsScreen
 import com.metrolist.android.ui.screens.settings.StorageSettingsScreen
-import com.metrolist.android.ui.screens.settings.UpdateDetailsScreen
-import com.metrolist.android.ui.screens.settings.UpdatesScreen
 import com.metrolist.android.ui.theme.MetrolistTheme
 import com.metrolist.android.ui.utils.appBarScrollBehavior
 import com.metrolist.android.ui.utils.resetHeightOffset
@@ -279,8 +272,6 @@ import com.metrolist.shared.model.BuiltinPlaylist
 import com.metrolist.shared.model.SearchFilter
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.playback.LocalPlayerSession
-import com.metrolist.shared.playlistimport.PlaylistImportProgressCard
-import com.metrolist.shared.playlistimport.PlaylistImportStatusManager
 import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.settings.MiniPlayerType
 import com.metrolist.shared.settings.Settings
@@ -379,7 +370,6 @@ import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import kotlin.time.Duration.Companion.milliseconds
 import coil3.compose.AsyncImage as CoilAsyncImage
-import com.metrolist.android.ui.screens.settings.IntegrationsScreen as SettingsIntegrationsScreen
 
 private const val NAVIGATION_ROUTE_METADATA_KEY = "metrolist:route"
 
@@ -1047,11 +1037,9 @@ fun MetrolistApp(
 
                     val isPlayerExpanded = playerBottomSheetState.isExpanded
                     var lyricsVisible by remember { mutableStateOf(false) }
-                    val activeImport by PlaylistImportStatusManager.activeImport.collectAsState()
                     val hostView = LocalView.current
                     val keepScreenOn =
-                        (isPlayerExpanded && Settings.shared.keepScreenOnMode.keepsAwake(isPlaying, lyricsVisible)) ||
-                            (currentRoute in setOf(Screen.PlaylistImport, Screen.BackupRestore) && activeImport?.isRunning == true)
+                        isPlayerExpanded && Settings.shared.keepScreenOnMode.keepsAwake(isPlaying, lyricsVisible)
                     DisposableEffect(hostView, keepScreenOn) {
                         hostView.keepScreenOn = keepScreenOn
                         onDispose { hostView.keepScreenOn = false }
@@ -1126,7 +1114,7 @@ fun MetrolistApp(
                             }
 
                             IncomingDestination.Updates -> {
-                                navigator.navigate(Screen.UpdateDetails)
+                                navigator.navigate(Screen.Settings)
                             }
 
                             IncomingDestination.Settings -> {
@@ -1138,7 +1126,7 @@ fun MetrolistApp(
                             }
 
                             IncomingDestination.BackupRestore -> {
-                                navigator.navigate(Screen.BackupRestore)
+                                navigator.navigate(Screen.Settings)
                             }
 
                             IncomingDestination.Recognition -> {
@@ -1204,7 +1192,7 @@ fun MetrolistApp(
                             }
 
                             is IncomingDestination.PlaylistImport -> {
-                                navigator.navigate(Screen.PlaylistImport)
+                                navigator.navigate(Screen.Settings)
                                 destination.resultMessage?.let { message ->
                                     coroutineScope.launch { snackbarHostState.showSnackbar(message) }
                                 }
@@ -1364,15 +1352,8 @@ fun MetrolistApp(
                                                 navigationBarContentInset =
                                                     calculateNavigationContentInset(maxHeight, with(density) { size.height.toDp() })
                                             }
-                                        }.then(
-                                            if (activeImport != null) {
-                                                Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-                                            } else {
-                                                Modifier
-                                            },
-                                        ),
+                                        },
                                 ) {
-                                    PlaylistImportProgressCard()
                                     Scaffold(
                                         containerColor = Color.Transparent,
                                         contentWindowInsets = WindowInsets(0),
@@ -1431,24 +1412,6 @@ fun MetrolistApp(
                                                             Icon(
                                                                 MetrolistIcons.Outlined.Download,
                                                                 contentDescription = stringResource(Res.string.downloads),
-                                                            )
-                                                        }
-                                                    }
-                                                    if (Settings.shared.devtoolsUnlocked) {
-                                                        TopBarIconButton(
-                                                            floating = useFloatingTopBar,
-                                                            onClick = { navigator.navigate(Screen.Devtools) },
-                                                            modifier =
-                                                                Modifier.tvFocusHighlight(
-                                                                    CircleShape,
-                                                                    scale = 1.08f,
-                                                                    bringIntoView = false,
-                                                                ),
-                                                        ) {
-                                                            Icon(
-                                                                MetrolistIcons.Outlined.Settings,
-                                                                contentDescription = stringResource(Res.string.devtools_title),
-                                                                modifier = Modifier.size(24.dp),
                                                             )
                                                         }
                                                     }
@@ -1814,7 +1777,7 @@ fun MetrolistApp(
                                 },
                                 onNavigateToIntegrations = {
                                     playerBottomSheetState.collapseSoft()
-                                    navigator.navigate(Screen.Integrations)
+                                    navigator.navigate(Screen.Settings)
                                 },
                             )
                         }
@@ -2350,7 +2313,7 @@ fun getEntryProvider(
                 onNavigateToArtist = { artistId -> navigator.navigate(Screen.Artist(artistId)) },
                 onNavigateToPlaylist = { id, thumbnail -> navigator.navigate(Screen.Playlist(id, thumbnailHint = thumbnail)) },
                 onNavigateToPodcast = { podcastId -> navigator.navigate(Screen.Podcast(podcastId)) },
-                onNavigateToPlaylistImport = { navigator.navigate(Screen.PlaylistImport) },
+                onNavigateToPlaylistImport = { navigator.navigate(Screen.Settings) },
                 onNavigateToAutoPlaylist = { type ->
                     navigator.navigate(Screen.Library)
                     navigator.navigate(Screen.AutoPlaylist(type))
@@ -2460,21 +2423,6 @@ fun getEntryProvider(
             }
         }
 
-        entry<Screen.Integrations>(metadata = navTabMetadata) {
-            IntegrationsScreen(
-                onNavigateBack = { navigator.goBack() },
-                onNavigateToListenTogether = { navigator.navigate(Screen.ListenTogetherSettings) },
-            )
-        }
-
-        entry<Screen.Discord>(metadata = navTabMetadata) {
-            SettingsIntegrationsScreen(
-                onNavigateBack = { navigator.goBack() },
-                onNavigateToListenTogether = { navigator.navigate(Screen.ListenTogetherSettings) },
-                initialPage = SettingsPageId.DISCORD,
-            )
-        }
-
         entry<Screen.Playlist>(metadata = navTabMetadata + detailViewModelMetadata) { playlist ->
             val builtin = BuiltinPlaylist.fromId(playlist.id)
             val collectionType = builtin?.collectionType
@@ -2526,34 +2474,7 @@ fun getEntryProvider(
         entry<Screen.About>(metadata = navTabMetadata) {
             AndroidAboutScreen(
                 onNavigateBack = { navigator.goBack() },
-                onDevtoolsUnlocked = { navigator.navigate(Screen.Devtools) },
-            )
-        }
-
-        entry<Screen.Updates>(metadata = navTabMetadata) {
-            UpdatesScreen(
-                onNavigateBack = { navigator.goBack() },
-                onOpenDetails = { navigator.navigate(Screen.UpdateDetails) },
-            )
-        }
-
-        entry<Screen.UpdateDetails>(metadata = navTabMetadata) {
-            UpdateDetailsScreen(onNavigateBack = { navigator.goBack() })
-        }
-
-        entry<Screen.LastFm>(metadata = navTabMetadata) {
-            SettingsIntegrationsScreen(
-                onNavigateBack = { navigator.goBack() },
-                onNavigateToListenTogether = { navigator.navigate(Screen.ListenTogetherSettings) },
-                initialPage = SettingsPageId.LISTEN_BRAINZ,
-            )
-        }
-
-        entry<Screen.ListenBrainz>(metadata = navTabMetadata) {
-            SettingsIntegrationsScreen(
-                onNavigateBack = { navigator.goBack() },
-                onNavigateToListenTogether = { navigator.navigate(Screen.ListenTogetherSettings) },
-                initialPage = SettingsPageId.LISTEN_BRAINZ,
+                onDevtoolsUnlocked = {},
             )
         }
 
@@ -2584,14 +2505,6 @@ fun getEntryProvider(
 
         entry<Screen.ListenTogetherLogs>(metadata = navTabMetadata) {
             ListenTogetherLogsScreen(onNavigateBack = { navigator.goBack() })
-        }
-
-        entry<Screen.BackupRestore>(metadata = navTabMetadata) {
-            BackupRestoreScreen(onNavigateBack = { navigator.goBack() })
-        }
-
-        entry<Screen.PlaylistImport>(metadata = navTabMetadata) {
-            PlaylistImportScreen(onNavigateBack = { navigator.goBack() })
         }
 
         entry<Screen.AndroidAuto>(metadata = navTabMetadata) {
@@ -2647,16 +2560,6 @@ fun getEntryProvider(
                 mode = detail.mode,
                 onNavigateBack = { navigator.goBack() },
             )
-        }
-
-        entry<Screen.Devtools>(metadata = navTabMetadata) {
-            DevtoolsSettingsScreen(
-                onNavigateBack = { navigator.goBack() },
-                onNavigateToPlaybackBenchmark = { navigator.navigate(Screen.PlaybackBenchmark) },
-            )
-        }
-        entry<Screen.PlaybackBenchmark>(metadata = navTabMetadata) {
-            PlaybackBenchmarkSettingsScreen(onNavigateBack = { navigator.goBack() })
         }
 
         entry<Screen.Downloads>(metadata = navTabMetadata) {
