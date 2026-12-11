@@ -197,3 +197,16 @@ internal fun SettingsUiRegistryBuilder.deviceConnectPage(host: DeviceConnectSett
         }
     }
 }
+
+@Composable
+internal fun integrationStatus(
+    enabled: Boolean,
+    account: String? = null,
+    requiresAccount: Boolean = false,
+): String =
+    when {
+        !enabled -> stringResource(Res.string.integration_off)
+        !account.isNullOrBlank() -> stringResource(Res.string.integration_on_account, account)
+        requiresAccount -> stringResource(Res.string.integration_on_signed_out)
+        else -> stringResource(Res.string.integration_on)
+    }

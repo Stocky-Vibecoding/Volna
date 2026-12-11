@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 
+private const val SABR_PREPARATION_TIMEOUT_MS = 120_000L
+
 @OptIn(ExperimentalSabrApi::class)
 internal suspend fun fetchSabrAudio(
     client: HttpClient,
@@ -21,7 +23,7 @@ internal suspend fun fetchSabrAudio(
     write: suspend (Long, ByteArray, Int) -> Unit,
 ): Long {
     val bootstrap = requireNotNull(resource.sabrBootstrap)
-    return withTimeoutOrNull(IOS_SABR_PREPARATION_TIMEOUT_MS) {
+    return withTimeoutOrNull(SABR_PREPARATION_TIMEOUT_MS) {
         collectSabrAudio(
             SabrAudioStream(
                 client,
