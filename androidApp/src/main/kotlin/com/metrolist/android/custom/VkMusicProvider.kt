@@ -391,6 +391,82 @@ class VkMusicProvider(
         token: String = configStore.current.vkToken,
     ): Boolean = checkTokenDetailed(token).isSuccess
 
+    /**
+     * Загружает персональные рекомендации ВКонтакте (audio.getRecommendations) для режима волны VK.
+     */
+    suspend fun fetchRecommendationTracks(limit: Int = 25): Result<List<AiTrackSuggestion>> {
+        val rawStored = configStore.current.vkToken.trim()
+        if (rawStored.isBlank()) {
+            return Result.failure(IllegalStateException("Войди во ВКонтакте в настройках, чтобы слушать волну VK"))
+        }
+        val accessToken =
+            VkWebSession.resolveAccessToken(rawStored)
+                ?: return Result.failure(IllegalStateException("Сессия ВКонтакте устарела — обнови вход в настройках"))
+        return try {
+            val params =
+                mapOf(
+                    "count" to limit.coerceIn(10, 50).toString(),
+                    "shuffle" to "1",
+                )
+            var resp =
+                VkWebSession.postApiMethod(
+                    host = WEB_API_RU_HOST,
+                    method = "audio.getRecommendations",
+                    apiVersion = "5.131",
+                    params = params,
+                    accessToken = accessToken,
+                    userAgent = VkWebSession.WEB_CHROME_UA,
+                    clientId = VkWebSession.WEB_APP_ID,
+                )
+            if (!resp.isSuccess || !resp.body.contains("\"items\"")) {
+                resp =
+                    VkWebSession.postApiMethod(
+                        host = API_VK_COM_HOST,
+                        method = "audio.getRecommendations",
+                        apiVersion = "5.131",
+                        params = params,
+                        accessToken = accessToken,
+                        userAgent = VkWebSession.WEB_CHROME_UA,
+                        clientId = VkWebSession.WEB_APP_ID,
+                    )
+            }
+            if (!resp.isSuccess) {
+                return Result.failure(IllegalStateException("VK рекомендации: HTTP ${resp.code}"))
+            }
+            val root = JSONObject(resp.body)
+            val errObj = root.optJSONObject("error")
+            if (errObj != null) {
+                return Result.failure(
+                    IllegalStateException("VK ошибка ${errObj.optInt("error_code")}: ${errObj.optString("error_msg")}"),
+                )
+            }
+            val items =
+                root.optJSONObject("response")?.optJSONArray("items")
+                    ?: return Result.failure(IllegalStateException("VK не вернул рекомендации"))
+            val suggestions =
+                buildList {
+                    for (i in 0 until items.length()) {
+                        val item = items.optJSONObject(i) ?: continue
+                        val artist = item.optString("artist").trim()
+                        val title = item.optString("title").trim()
+                        if (artist.isNotBlank() && title.isNotBlank()) {
+                            add(AiTrackSuggestion(artist = artist, title = title))
+                        }
+                        if (size >= limit) break
+                    }
+                }
+            if (suggestions.isEmpty()) {
+                Result.failure(IllegalStateException("Список рекомендаций VK пуст"))
+            } else {
+                Result.success(suggestions)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun checkTokenDetailed(
         token: String = configStore.current.vkToken,
     ): Result<String> {

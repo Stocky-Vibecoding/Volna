@@ -161,6 +161,16 @@ enum class WaveMood(
     SAD("Грусть", "меланхолично, лирично, эмоционально"),
 }
 
+enum class WaveSource(
+    val label: String,
+    val shortLabel: String,
+) {
+    GEMINI("ИИ (Gemini)", "ИИ"),
+    YANDEX("Яндекс.Музыка", "Яндекс"),
+    VK("ВКонтакте", "VK"),
+    YOUTUBE("YouTube Music", "YouTube"),
+}
+
 enum class NeonColorMode(
     val label: String,
 ) {
@@ -184,11 +194,14 @@ data class CustomAppConfig(
     val geminiModelMode: String = MODEL_MODE_AUTO,
     val aiPlaylistSize: Int = 25,
     val autoBackupEnabled: Boolean = true,
-    val telegramBackupEnabled: Boolean = false,
-    val telegramAutoBackupEnabled: Boolean = false,
+    val telegramBackupEnabled: Boolean = true,
+    val telegramAutoBackupEnabled: Boolean = true,
+    val telegramBackupIntervalDays: Int = 5,
     val telegramBackupIncludeTokens: Boolean = false,
-    val telegramBotToken: String = "",
-    val telegramChatId: String = "",
+    val telegramUserId: Long = 0L,
+    val telegramDisplayName: String = "",
+    val telegramUsername: String = "",
+    val telegramAvatarPath: String = "",
     val lastTelegramBackupMs: Long = 0L,
     val useWaveAsHome: Boolean = true,
     val mascotEnabled: Boolean = true,
@@ -197,6 +210,7 @@ data class CustomAppConfig(
     val waveCrossfadeDurationSec: Int = 3,
     val waveAutoPivotEnabled: Boolean = true,
     val neonColorMode: NeonColorMode = NeonColorMode.AUTO,
+    val waveSource: WaveSource = WaveSource.GEMINI,
     val waveCharacter: WaveCharacter = WaveCharacter.DEFAULT,
     val waveEra: WaveEra = WaveEra.ANY,
     val waveLanguage: WaveLanguage = WaveLanguage.ANY,
@@ -216,10 +230,13 @@ data class CustomAppConfig(
     fun waveFilterSummary(): String {
         val parts =
             buildList {
-                if (waveCharacter != WaveCharacter.DEFAULT) add(waveCharacter.label)
-                if (waveEra != WaveEra.ANY) add(waveEra.label)
-                if (waveLanguage != WaveLanguage.ANY) add(waveLanguage.label)
-                if (waveMood != WaveMood.ANY) add(waveMood.label)
+                if (waveSource != WaveSource.GEMINI) add(waveSource.shortLabel)
+                if (waveSource == WaveSource.GEMINI || waveSource == WaveSource.YANDEX) {
+                    if (waveCharacter != WaveCharacter.DEFAULT) add(waveCharacter.label)
+                    if (waveSource == WaveSource.GEMINI && waveEra != WaveEra.ANY) add(waveEra.label)
+                    if (waveLanguage != WaveLanguage.ANY) add(waveLanguage.label)
+                    if (waveMood != WaveMood.ANY) add(waveMood.label)
+                }
             }
         return if (parts.isEmpty()) "Настроить волну" else parts.joinToString(" • ")
     }
@@ -884,12 +901,16 @@ class CustomConfigStore(
                         yandexToken = parsedRaw.yandexToken.ifBlank { previous.yandexToken },
                         vkToken = parsedRaw.vkToken.ifBlank { previous.vkToken },
                         geminiApiKey = parsedRaw.geminiApiKey.ifBlank { previous.geminiApiKey },
-                        telegramBotToken = parsedRaw.telegramBotToken.ifBlank { previous.telegramBotToken },
-                        telegramChatId = parsedRaw.telegramChatId.ifBlank { previous.telegramChatId },
+                        telegramUserId = if (previous.telegramUserId != 0L) previous.telegramUserId else parsedRaw.telegramUserId,
+                        telegramDisplayName = previous.telegramDisplayName.ifBlank { parsedRaw.telegramDisplayName },
+                        telegramUsername = previous.telegramUsername.ifBlank { parsedRaw.telegramUsername },
+                        telegramAvatarPath = previous.telegramAvatarPath.ifBlank { parsedRaw.telegramAvatarPath },
                         telegramBackupEnabled =
                             if (root.has("telegramBackupEnabled")) parsedRaw.telegramBackupEnabled else previous.telegramBackupEnabled,
                         telegramAutoBackupEnabled =
                             if (root.has("telegramAutoBackupEnabled")) parsedRaw.telegramAutoBackupEnabled else previous.telegramAutoBackupEnabled,
+                        telegramBackupIntervalDays =
+                            if (root.has("telegramBackupIntervalDays")) parsedRaw.telegramBackupIntervalDays else previous.telegramBackupIntervalDays,
                         telegramBackupIncludeTokens =
                             if (root.has("telegramBackupIncludeTokens")) parsedRaw.telegramBackupIncludeTokens else previous.telegramBackupIncludeTokens,
                         lastTelegramBackupMs = maxOf(parsedRaw.lastTelegramBackupMs, previous.lastTelegramBackupMs),
@@ -993,9 +1014,12 @@ class CustomConfigStore(
             put("autoBackupEnabled", cfg.autoBackupEnabled)
             put("telegramBackupEnabled", cfg.telegramBackupEnabled)
             put("telegramAutoBackupEnabled", cfg.telegramAutoBackupEnabled)
+            put("telegramBackupIntervalDays", cfg.telegramBackupIntervalDays)
             put("telegramBackupIncludeTokens", cfg.telegramBackupIncludeTokens)
-            put("telegramBotToken", if (includeSecrets) cfg.telegramBotToken else "")
-            put("telegramChatId", if (includeSecrets) cfg.telegramChatId else "")
+            put("telegramUserId", cfg.telegramUserId)
+            put("telegramDisplayName", cfg.telegramDisplayName)
+            put("telegramUsername", cfg.telegramUsername)
+            put("telegramAvatarPath", cfg.telegramAvatarPath)
             put("lastTelegramBackupMs", cfg.lastTelegramBackupMs)
             put("useWaveAsHome", cfg.useWaveAsHome)
             put("mascotEnabled", cfg.mascotEnabled)
@@ -1004,6 +1028,7 @@ class CustomConfigStore(
             put("waveCrossfadeDurationSec", cfg.waveCrossfadeDurationSec)
             put("waveAutoPivotEnabled", cfg.waveAutoPivotEnabled)
             put("neonColorMode", cfg.neonColorMode.name)
+            put("waveSource", cfg.waveSource.name)
             put("waveCharacter", cfg.waveCharacter.name)
             put("waveEra", cfg.waveEra.name)
             put("waveLanguage", cfg.waveLanguage.name)
@@ -1265,9 +1290,13 @@ class CustomConfigStore(
             autoBackupEnabled = obj.optBoolean("autoBackupEnabled", defaults.autoBackupEnabled),
             telegramBackupEnabled = obj.optBoolean("telegramBackupEnabled", defaults.telegramBackupEnabled),
             telegramAutoBackupEnabled = obj.optBoolean("telegramAutoBackupEnabled", defaults.telegramAutoBackupEnabled),
+            telegramBackupIntervalDays =
+                obj.optInt("telegramBackupIntervalDays", defaults.telegramBackupIntervalDays).coerceIn(1, 30),
             telegramBackupIncludeTokens = obj.optBoolean("telegramBackupIncludeTokens", defaults.telegramBackupIncludeTokens),
-            telegramBotToken = obj.optString("telegramBotToken", defaults.telegramBotToken),
-            telegramChatId = obj.optString("telegramChatId", defaults.telegramChatId),
+            telegramUserId = obj.optLong("telegramUserId", 0L),
+            telegramDisplayName = obj.optString("telegramDisplayName", ""),
+            telegramUsername = obj.optString("telegramUsername", ""),
+            telegramAvatarPath = obj.optString("telegramAvatarPath", ""),
             lastTelegramBackupMs = obj.optLong("lastTelegramBackupMs", 0L).coerceAtLeast(0L),
             useWaveAsHome = obj.optBoolean("useWaveAsHome", defaults.useWaveAsHome),
             mascotEnabled = obj.optBoolean("mascotEnabled", defaults.mascotEnabled),
@@ -1276,6 +1305,7 @@ class CustomConfigStore(
             waveCrossfadeDurationSec = obj.optInt("waveCrossfadeDurationSec", defaults.waveCrossfadeDurationSec).coerceIn(2, 4),
             waveAutoPivotEnabled = obj.optBoolean("waveAutoPivotEnabled", defaults.waveAutoPivotEnabled),
             neonColorMode = enumByName(obj.optString("neonColorMode"), defaults.neonColorMode),
+            waveSource = enumByName(obj.optString("waveSource"), defaults.waveSource),
             waveCharacter = enumByName(obj.optString("waveCharacter"), defaults.waveCharacter),
             waveEra = enumByName(obj.optString("waveEra"), defaults.waveEra),
             waveLanguage = enumByName(obj.optString("waveLanguage"), defaults.waveLanguage),

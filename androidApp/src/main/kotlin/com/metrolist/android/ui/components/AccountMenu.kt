@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -28,18 +29,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import coil3.compose.AsyncImage
 import com.metrolist.android.BuildConfig
 import com.metrolist.android.custom.CustomConfigStore
 import com.metrolist.android.custom.LocalScrobbleHistory
+import com.metrolist.android.custom.TelegramSyncManager
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.tv.RequestTvFocus
 import com.metrolist.shared.ui.tv.tvFocusHighlight
 import org.koin.compose.koinInject
+import java.io.File
 
 @Composable
 fun AccountMenu(
@@ -55,17 +60,33 @@ fun AccountMenu(
 ) {
     val configStore: CustomConfigStore = koinInject()
     val cfg by configStore.config.collectAsState()
+    val tgProfile by TelegramSyncManager.profile.collectAsState()
     val likedIds by SongLikeState.likedSongIdsForDisplay.collectAsState(initial = SongLikeState.likedSongIds)
     val scrobblesCount by LocalScrobbleHistory.countFlow.collectAsState()
     val initialFocusRequester = remember { FocusRequester() }
     RequestTvFocus(initialFocusRequester)
 
     val likesCount = maxOf(cfg.likedTracksBackup.size, likedIds.size)
+    val isTgLinked = tgProfile != null || cfg.telegramUserId != 0L
+    val displayName =
+        tgProfile?.displayName?.takeIf { it.isNotBlank() }
+            ?: cfg.telegramDisplayName.takeIf { it.isNotBlank() }
+            ?: cfg.localAccountName.ifBlank { "Локальный профиль" }
+    val username =
+        (tgProfile?.username?.takeIf { it.isNotBlank() } ?: cfg.telegramUsername)
+            .takeIf { it.isNotBlank() }
+            ?.let { "@$it" }
+    val avatarFile =
+        remember(tgProfile?.avatarPath, cfg.telegramAvatarPath) {
+            val path = tgProfile?.avatarPath?.takeIf { it.isNotBlank() } ?: cfg.telegramAvatarPath
+            path.takeIf { it.isNotBlank() }?.let(::File)?.takeIf(File::exists)
+        }
     val tgStatus =
         when {
-            !cfg.telegramBackupEnabled -> null
-            cfg.telegramBotToken.isNotBlank() && cfg.telegramChatId.isNotBlank() -> "Telegram-бэкап активен"
-            else -> "Telegram-бэкап не настроен"
+            !isTgLinked -> "Локальный режим • войди в Telegram для синка"
+            !cfg.telegramBackupEnabled -> "Telegram подключён • синк выключен"
+            cfg.telegramAutoBackupEnabled -> "Избранное Telegram • раз в ${cfg.telegramBackupIntervalDays} дн."
+            else -> "Избранное Telegram • вручную"
         }
 
     Dialog(onDismissRequest = onClose) {
@@ -109,16 +130,25 @@ fun AccountMenu(
                                         .background(MaterialTheme.colorScheme.primaryContainer),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = MetrolistIcons.Outlined.Person,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(26.dp),
-                                )
+                                if (avatarFile != null) {
+                                    AsyncImage(
+                                        model = avatarFile,
+                                        contentDescription = displayName,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = MetrolistIcons.Outlined.Person,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                }
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = cfg.localAccountName.ifBlank { "Локальный профиль" },
+                                    text = if (username != null) "$displayName ($username)" else displayName,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -132,15 +162,13 @@ fun AccountMenu(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (tgStatus != null) {
-                                    Text(
-                                        text = tgStatus,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                                Text(
+                                    text = tgStatus,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isTgLinked && cfg.telegramBackupEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
@@ -159,7 +187,7 @@ fun AccountMenu(
 
                 AccountMenuActionRow(
                     icon = MetrolistIcons.Outlined.Settings,
-                    title = "Настройки и бэкап",
+                    title = "Настройки и синхронизация",
                     onClick = {
                         onClose()
                         onNavigateToSettings()

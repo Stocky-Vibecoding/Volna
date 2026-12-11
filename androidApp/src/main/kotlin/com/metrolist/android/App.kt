@@ -29,6 +29,7 @@ import com.metrolist.android.custom.CustomConfigStore
 import com.metrolist.android.custom.CustomMediaCacheManager
 import com.metrolist.android.custom.ExternalCatalogTrack
 import com.metrolist.android.custom.GeminiUsageTracker
+import com.metrolist.android.custom.TelegramSyncManager
 import com.metrolist.android.deviceconnect.AndroidDeviceConnect
 import com.metrolist.android.di.appModule
 import com.metrolist.android.locale.AppLocale
@@ -399,6 +400,7 @@ class App :
     private fun startDatabaseDependentServices() {
         get<CoroutineScope>().launch(Dispatchers.IO) {
             SongLikeState.recoverDatabaseLikes(get<MusicDatabase>())
+            TelegramSyncManager.initOnStartup(applicationContext, get<CustomConfigStore>())
             CustomAutoBackupManager.runIfDue(
                 appContext = applicationContext,
                 configStore = get<CustomConfigStore>(),

@@ -65,6 +65,102 @@ class YandexMusicProvider(
         limit: Int = 6,
     ): List<AiTrackSuggestion> = fetchArtistBriefGraph(artistName).second.take(limit)
 
+    /**
+     * Загружает порцию треков из нативной «Моей волны» Яндекс.Музыки (/rotor/station/user:onyourwave/tracks)
+     * с применением фильтров характера, языка и настроения через /settings2.
+     */
+    suspend fun fetchRotorWaveTracks(
+        character: WaveCharacter = WaveCharacter.DEFAULT,
+        language: WaveLanguage = WaveLanguage.ANY,
+        mood: WaveMood = WaveMood.ANY,
+        lastTrackId: String? = null,
+        limit: Int = 20,
+    ): Result<Pair<List<AiTrackSuggestion>, String?>> {
+        val token = sanitizeToken(configStore.current.yandexToken)
+        if (token.isBlank()) {
+            return Result.failure(IllegalStateException("Войди в Яндекс.Музыку в настройках, чтобы слушать волну Яндекса"))
+        }
+        val headers = authHeaders(token)
+        val diversity =
+            when (character) {
+                WaveCharacter.FAMILIAR -> "favorite"
+                WaveCharacter.DISCOVERY -> "discover"
+                WaveCharacter.DEFAULT -> "default"
+            }
+        val lang =
+            when (language) {
+                WaveLanguage.RU -> "russian"
+                WaveLanguage.FOREIGN -> "not-russian"
+                WaveLanguage.ANY -> "any"
+            }
+        val moodEnergy =
+            when (mood) {
+                WaveMood.DRIVE, WaveMood.HARD_BASS -> "active"
+                WaveMood.CHILL -> "calm"
+                WaveMood.SAD, WaveMood.NIGHT -> "sad"
+                WaveMood.ANY -> "all"
+            }
+        // Применяем параметры станции перед выдачей (ошибку настроек игнорируем, чтобы не рвать поток)
+        runCatching {
+            val settingsBody =
+                JSONObject()
+                    .put("diversity", diversity)
+                    .put("language", lang)
+                    .put("moodEnergy", moodEnergy)
+                    .toString()
+            CustomHttp.postJson(
+                url = "$API_BASE/rotor/station/user:onyourwave/settings2",
+                jsonBody = settingsBody,
+                headers = headers,
+                timeoutMs = 5_000,
+            )
+        }
+        return try {
+            val queueParam = lastTrackId?.takeIf { it.isNotBlank() }?.let { "&queue=${CustomHttp.urlEncode(it)}" }.orEmpty()
+            val url = "$API_BASE/rotor/station/user:onyourwave/tracks?settings2=true$queueParam"
+            val resp = CustomHttp.get(url = url, headers = headers, timeoutMs = 10_000)
+            if (!resp.isSuccess) {
+                return Result.failure(IllegalStateException("Яндекс Волна: HTTP ${resp.code}"))
+            }
+            val sequence = JSONObject(resp.body).optJSONObject("result")?.optJSONArray("sequence")
+                ?: return Result.failure(IllegalStateException("Яндекс Волна вернула пустой ответ"))
+            var nextLastId: String? = lastTrackId
+            val suggestions =
+                buildList {
+                    for (i in 0 until sequence.length()) {
+                        val entry = sequence.optJSONObject(i) ?: continue
+                        val track = entry.optJSONObject("track") ?: continue
+                        val id = track.optString("id").trim()
+                        if (id.isNotBlank()) nextLastId = id
+                        if (!track.optBoolean("available", true)) continue
+                        val title = track.optString("title").trim()
+                        if (title.isBlank()) continue
+                        val artistsArr = track.optJSONArray("artists")
+                        val artist =
+                            buildList {
+                                if (artistsArr != null) {
+                                    for (j in 0 until artistsArr.length()) {
+                                        artistsArr.optJSONObject(j)?.optString("name")?.takeIf { it.isNotBlank() }?.let(::add)
+                                    }
+                                }
+                            }.joinToString(", ")
+                        if (artist.isBlank()) continue
+                        add(AiTrackSuggestion(artist = artist, title = title))
+                        if (size >= limit) break
+                    }
+                }
+            if (suggestions.isEmpty()) {
+                Result.failure(IllegalStateException("Яндекс Волна не вернула треков"))
+            } else {
+                Result.success(suggestions to nextLastId)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     private suspend fun fetchArtistBriefGraph(artistName: String): Pair<List<String>, List<AiTrackSuggestion>> {
         val clean = TrackMatcher.cleanSearchTerm(artistName).trim()
         if (clean.length < 2) return emptyList<String>() to emptyList()

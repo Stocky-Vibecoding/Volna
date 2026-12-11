@@ -2,11 +2,11 @@ package com.metrolist.android.custom
 
 import android.content.Context
 import android.util.Log
-import com.metrolist.android.BuildConfig
 import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -20,18 +20,21 @@ data class AutoBackupInfo(
 )
 
 /**
- * Тихий автобэкап полного `.json`-профиля (лайки, порядок, вкус, локальные скробблы, источники, ЧС, цензура)
- * раз в 5 дней в приватную папку (ротация 3 файлов) и при включении — в личного Telegram-бота.
+ * Тихий автобэкап полного `.json`-профиля (лайки, порядок, вкус, локальные скробблы, источники, ЧС, цензура):
+ * - на устройство раз в 5 дней (ротация 3 файлов);
+ * - в «Избранное» Telegram (TDLib) с настраиваемым циклом (1 / 3 / 5 / 7 / 14 дней).
  * Оба режима можно полностью отключить в настройках.
  */
 object CustomAutoBackupManager {
     private const val TAG = "CustomAutoBackup"
     private const val DIR_NAME = "autobackups"
-    private const val FILE_PREFIX = "metrolist_auto_"
+    private const val FILE_PREFIX = "volna_auto_"
+    private const val LEGACY_FILE_PREFIX = "metrolist_auto_"
     private const val FILE_SUFFIX = ".json"
     private const val PREFS_NAME = "stocky_autobackup_prefs"
     private const val KEY_LAST_BACKUP_MS = "last_backup_ms"
-    private const val AUTO_BACKUP_INTERVAL_MS = 5L * 24L * 60L * 60L * 1_000L
+    private const val LOCAL_BACKUP_INTERVAL_MS = 5L * 24L * 60L * 60L * 1_000L
+    private const val DAY_MS = 24L * 60L * 60L * 1_000L
     private const val MAX_ROTATED_FILES = 3
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -58,27 +61,39 @@ object CustomAutoBackupManager {
             if (cfg.autoBackupEnabled) {
                 val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val last = prefs.getLong(KEY_LAST_BACKUP_MS, 0L)
-                if (now - last >= AUTO_BACKUP_INTERVAL_MS || listBackups(ctx).isEmpty()) {
+                if (now - last >= LOCAL_BACKUP_INTERVAL_MS || listBackups(ctx).isEmpty()) {
                     createBackupNow(ctx, configStore, extraLikedIds)
                 }
             }
 
-            val telegramReady =
+            val intervalMs = cfg.telegramBackupIntervalDays.coerceIn(1, 30).toLong() * DAY_MS
+            val telegramDue =
                 cfg.telegramBackupEnabled &&
                     cfg.telegramAutoBackupEnabled &&
-                    cfg.telegramBotToken.isNotBlank() &&
-                    cfg.telegramChatId.isNotBlank() &&
-                    PlaybackNetworkStateStore.current.connected
-            if (telegramReady && now - cfg.lastTelegramBackupMs >= AUTO_BACKUP_INTERVAL_MS) {
-                pushToTelegramNow(configStore = configStore, extraLikedIds = extraLikedIds)
+                    cfg.telegramUserId != 0L &&
+                    PlaybackNetworkStateStore.current.connected &&
+                    now - cfg.lastTelegramBackupMs >= intervalMs
+            if (telegramDue) {
+                // Даём TDLib пару секунд после запуска приложения, чтобы поднять сессию
+                if (!TelegramSyncManager.isAuthorized) {
+                    delay(4_000L)
+                }
+                if (TelegramSyncManager.isAuthorized) {
+                    pushToTelegramNow(
+                        appContext = ctx,
+                        configStore = configStore,
+                        extraLikedIds = extraLikedIds,
+                    )
+                }
             }
         }
     }
 
     suspend fun pushToTelegramNow(
+        appContext: Context,
         configStore: CustomConfigStore,
         extraLikedIds: Set<String> = emptySet(),
-    ): Result<TelegramUploadResult> {
+    ): Result<TelegramBackupUploadResult> {
         val cfg = configStore.current
         if (!cfg.telegramBackupEnabled) {
             return Result.failure(IllegalStateException("Копирование в Telegram отключено"))
@@ -90,20 +105,19 @@ object CustomAutoBackupManager {
             )
         val likesCount = maxOf(cfg.likedTracksBackup.size, extraLikedIds.size)
         val scrobblesCount = LocalScrobbleHistory.count()
-        return TelegramBackupClient
-            .uploadBackup(
-                botToken = cfg.telegramBotToken,
-                chatId = cfg.telegramChatId,
+        return TelegramSyncManager
+            .uploadBackupToSavedMessages(
+                context = appContext,
+                configStore = configStore,
                 jsonPayload = payload,
                 likesCount = likesCount,
                 scrobblesCount = scrobblesCount,
-                appVersion = BuildConfig.VERSION_NAME,
                 includesTokens = cfg.telegramBackupIncludeTokens,
             ).onSuccess { res ->
                 configStore.update { it.copy(lastTelegramBackupMs = System.currentTimeMillis()) }
-                Log.d(TAG, "Telegram backup uploaded: ${res.fileName} (${res.sizeBytes} bytes, pinned=${res.pinned})")
+                Log.d(TAG, "Telegram Saved Messages backup uploaded: ${res.fileName} (${res.sizeBytes} bytes)")
             }.onFailure { err ->
-                Log.w(TAG, "Telegram backup failed: ${err.message}")
+                Log.w(TAG, "Telegram Saved Messages backup failed: ${err.message}")
             }
     }
 
@@ -146,7 +160,7 @@ object CustomAutoBackupManager {
         if (!dir.exists()) return emptyList()
         return dir
             .listFiles()
-            ?.filter { it.isFile && it.name.startsWith(FILE_PREFIX) && it.name.endsWith(FILE_SUFFIX) && it.length() > 16L }
+            ?.filter { isAutoBackupFile(it) && it.length() > 16L }
             ?.sortedByDescending { it.lastModified() }
             ?.map {
                 AutoBackupInfo(
@@ -162,17 +176,22 @@ object CustomAutoBackupManager {
         val latest =
             dir
                 .listFiles()
-                ?.filter { it.isFile && it.name.startsWith(FILE_PREFIX) && it.name.endsWith(FILE_SUFFIX) && it.length() > 16L }
+                ?.filter { isAutoBackupFile(it) && it.length() > 16L }
                 ?.maxByOrNull { it.lastModified() }
                 ?: return null
         return runCatching { latest.readText(Charsets.UTF_8) }.getOrNull()
     }
 
+    private fun isAutoBackupFile(file: File): Boolean =
+        file.isFile &&
+            (file.name.startsWith(FILE_PREFIX) || file.name.startsWith(LEGACY_FILE_PREFIX)) &&
+            file.name.endsWith(FILE_SUFFIX)
+
     private fun rotateBackups(dir: File) {
         val files =
             dir
                 .listFiles()
-                ?.filter { it.isFile && it.name.startsWith(FILE_PREFIX) && it.name.endsWith(FILE_SUFFIX) }
+                ?.filter(::isAutoBackupFile)
                 ?.sortedByDescending { it.lastModified() }
                 .orEmpty()
         files.drop(MAX_ROTATED_FILES).forEach { it.delete() }

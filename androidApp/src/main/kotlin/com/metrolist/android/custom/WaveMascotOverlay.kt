@@ -41,6 +41,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -68,10 +69,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -123,6 +126,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -139,6 +144,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import coil3.compose.AsyncImage as CoilAsyncImage
 import com.metrolist.android.playback.PlayerConnection
 import com.metrolist.android.playback.SmartLoudnessController
 import com.metrolist.shared.model.SearchFilter
@@ -162,6 +168,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.net.URLDecoder
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -216,7 +223,6 @@ private const val VK_WEB_LOGIN_URL = "https://m.vk.ru/login"
 private const val YANDEX_OAUTH_URL =
     "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d"
 private const val GEMINI_AI_STUDIO_URL = "https://aistudio.google.com/apikey"
-private const val TELEGRAM_BOTFATHER_URL = "https://t.me/BotFather"
 
 private const val FALLBACK_MOBILE_CHROME_UA =
     "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
@@ -2614,10 +2620,19 @@ private fun WaveFilterSheetContent(
     onCancelWarmup: () -> Unit,
 ) {
     val hasCustomFilters =
-        config.waveCharacter != WaveCharacter.DEFAULT ||
+        config.waveSource != WaveSource.GEMINI ||
+            config.waveCharacter != WaveCharacter.DEFAULT ||
             config.waveEra != WaveEra.ANY ||
             config.waveLanguage != WaveLanguage.ANY ||
             config.waveMood != WaveMood.ANY
+
+    val sourceHint =
+        when (config.waveSource) {
+            WaveSource.GEMINI -> null
+            WaveSource.YANDEX -> "Нативная «Моя волна» Яндекса через ротор с вашими лайками и фильтрами"
+            WaveSource.VK -> "Персональные рекомендации ВКонтакте на базе вашей аудиотеки VK"
+            WaveSource.YOUTUBE -> "Бесконечное радио YouTube Music от ваших лайкнутых треков"
+        }
 
     val eraHint =
         when (config.waveEra) {
@@ -2648,54 +2663,78 @@ private fun WaveFilterSheetContent(
             fontWeight = FontWeight.SemiBold,
         )
 
-        FilterGroupTitle("Характер")
+        FilterGroupTitle("Источник волны")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            WaveCharacter.entries.forEach { item ->
+            WaveSource.entries.forEach { source ->
                 FilterChip(
-                    selected = config.waveCharacter == item,
-                    onClick = { onUpdate { it.copy(waveCharacter = item) } },
-                    label = { Text(item.label, maxLines = 1) },
+                    selected = config.waveSource == source,
+                    onClick = { onUpdate { it.copy(waveSource = source) } },
+                    label = { Text(source.label, maxLines = 1) },
                 )
             }
         }
-
-        FilterGroupTitle("Эпоха")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            WaveEra.entries.forEach { item ->
-                FilterChip(
-                    selected = config.waveEra == item,
-                    onClick = { onUpdate { it.copy(waveEra = item) } },
-                    label = { Text(item.label, maxLines = 1) },
-                )
-            }
-        }
-        if (!eraHint.isNullOrBlank()) {
+        if (!sourceHint.isNullOrBlank()) {
             Text(
-                text = eraHint,
+                text = sourceHint,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
-        FilterGroupTitle("Язык")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            WaveLanguage.entries.forEach { item ->
-                FilterChip(
-                    selected = config.waveLanguage == item,
-                    onClick = { onUpdate { it.copy(waveLanguage = item) } },
-                    label = { Text(item.label, maxLines = 1) },
+        if (config.waveSource == WaveSource.GEMINI || config.waveSource == WaveSource.YANDEX) {
+            FilterGroupTitle("Характер")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                WaveCharacter.entries.forEach { item ->
+                    FilterChip(
+                        selected = config.waveCharacter == item,
+                        onClick = { onUpdate { it.copy(waveCharacter = item) } },
+                        label = { Text(item.label, maxLines = 1) },
+                    )
+                }
+            }
+        }
+
+        if (config.waveSource == WaveSource.GEMINI) {
+            FilterGroupTitle("Эпоха")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                WaveEra.entries.forEach { item ->
+                    FilterChip(
+                        selected = config.waveEra == item,
+                        onClick = { onUpdate { it.copy(waveEra = item) } },
+                        label = { Text(item.label, maxLines = 1) },
+                    )
+                }
+            }
+            if (!eraHint.isNullOrBlank()) {
+                Text(
+                    text = eraHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
 
-        FilterGroupTitle("Настроение")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            WaveMood.entries.forEach { item ->
-                FilterChip(
-                    selected = config.waveMood == item,
-                    onClick = { onUpdate { it.copy(waveMood = item) } },
-                    label = { Text(item.label, maxLines = 1) },
-                )
+        if (config.waveSource == WaveSource.GEMINI || config.waveSource == WaveSource.YANDEX) {
+            FilterGroupTitle("Язык")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                WaveLanguage.entries.forEach { item ->
+                    FilterChip(
+                        selected = config.waveLanguage == item,
+                        onClick = { onUpdate { it.copy(waveLanguage = item) } },
+                        label = { Text(item.label, maxLines = 1) },
+                    )
+                }
+            }
+
+            FilterGroupTitle("Настроение")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                WaveMood.entries.forEach { item ->
+                    FilterChip(
+                        selected = config.waveMood == item,
+                        onClick = { onUpdate { it.copy(waveMood = item) } },
+                        label = { Text(item.label, maxLines = 1) },
+                    )
+                }
             }
         }
 
@@ -2708,6 +2747,7 @@ private fun WaveFilterSheetContent(
                     onClick = {
                         onUpdate {
                             it.copy(
+                                waveSource = WaveSource.GEMINI,
                                 waveCharacter = WaveCharacter.DEFAULT,
                                 waveEra = WaveEra.ANY,
                                 waveLanguage = WaveLanguage.ANY,
@@ -2879,6 +2919,8 @@ fun CustomEngineSettingsContent(
     val smartLoudnessEnabled by SmartLoudnessController.enabled.collectAsState()
     val likedIds by SongLikeState.likedSongIdsForDisplay.collectAsState(initial = SongLikeState.likedSongIds)
     val scrobblesCount by LocalScrobbleHistory.countFlow.collectAsState()
+    val tgAuthState by TelegramSyncManager.authState.collectAsState()
+    val tgProfile by TelegramSyncManager.profile.collectAsState()
     val catalogProvider = remember(configStore) { CustomCatalogProvider(configStore) }
 
     var autoBackups by remember { mutableStateOf<List<AutoBackupInfo>>(emptyList()) }
@@ -2897,7 +2939,18 @@ fun CustomEngineSettingsContent(
     var vkInput by remember(cfg.vkToken) { mutableStateOf(cfg.vkToken) }
     var geminiKeyInput by remember(cfg.geminiApiKey) { mutableStateOf(cfg.geminiApiKey) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var yandexCheckNote by remember { mutableStateOf<String?>(null) }
+    var vkCheckNote by remember { mutableStateOf<String?>(null) }
+    var geminiCheckNote by remember { mutableStateOf<String?>(null) }
     var isCheckingApis by remember { mutableStateOf(false) }
+
+    LaunchedEffect(statusMessage) {
+        val msg = statusMessage?.trim()
+        if (!msg.isNullOrBlank()) {
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            statusMessage = null
+        }
+    }
 
     var showGeminiSheet by remember { mutableStateOf(false) }
     var showManualTokensDialog by remember { mutableStateOf(false) }
@@ -2905,6 +2958,7 @@ fun CustomEngineSettingsContent(
     var showLogsSheet by remember { mutableStateOf(false) }
     var showCleanupSheet by remember { mutableStateOf(false) }
     var showTelegramBackupSheet by remember { mutableStateOf(false) }
+    var showLocalBackupSheet by remember { mutableStateOf(false) }
     var activeOAuthProvider by remember { mutableStateOf<OAuthProvider?>(null) }
 
     var importSyncLimit by remember { mutableIntStateOf(100) }
@@ -3059,7 +3113,7 @@ fun CustomEngineSettingsContent(
                             val bytes =
                                 context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                                     ?: error("Не удалось прочитать файл")
-                            TelegramBackupClient.decodeBackupBytes(bytes)
+                            TelegramSyncManager.decodeBackupBytes(bytes)
                         }
                     }
                 val raw =
@@ -3072,16 +3126,16 @@ fun CustomEngineSettingsContent(
         }
 
     val vkStatusLabel =
-        when {
+        vkCheckNote ?: when {
             vkInput.isBlank() -> "Не подключён"
             VkWebSession.isCookieSession(vkInput) -> "Подключён (веб-сессия)"
             else -> "Старый токен — нажми для обновления"
         }
     val yandexStatusLabel =
-        if (yandexInput.isNotBlank()) "Подключён" else "Не подключён"
+        yandexCheckNote ?: if (yandexInput.isNotBlank()) "Подключён" else "Не подключён"
     val geminiRequestsToday = geminiUsage.sumOf { it.requestsToday }
     val geminiStatusLabel =
-        if (geminiKeyInput.isBlank()) {
+        geminiCheckNote ?: if (geminiKeyInput.isBlank()) {
             "Ключ не указан"
         } else {
             val modelShort =
@@ -3116,23 +3170,6 @@ fun CustomEngineSettingsContent(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
             )
-        }
-
-        if (!statusMessage.isNullOrBlank()) {
-            Surface(
-                onClick = { statusMessage = null },
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            ) {
-                Text(
-                    text = statusMessage.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                )
-            }
         }
 
         // 1. Сервисы и ключи
@@ -3195,53 +3232,56 @@ fun CustomEngineSettingsContent(
                             onClick = {
                                 persistInputs()
                                 isCheckingApis = true
-                                statusMessage = "Проверяю Яндекс, VK и Gemini…"
+                                yandexCheckNote = "Проверяю…"
+                                vkCheckNote = "Проверяю…"
+                                geminiCheckNote = "Проверяю…"
                                 scope.launch {
                                     try {
-                                        val report =
-                                            coroutineScope {
-                                                val yandexTask =
-                                                    async {
-                                                        val token = yandexInput.trim()
-                                                        if (token.isBlank()) {
-                                                            "Я.Музыка: не указан"
-                                                        } else {
-                                                            when (yandexProvider.checkPlusStatus(token)) {
-                                                                YandexPlusStatus.ACTIVE -> "Я.Музыка: OK (Плюс активен)"
-                                                                YandexPlusStatus.NO_PLUS -> "Я.Музыка: нет Плюса (идёт на VK/YTM)"
-                                                                YandexPlusStatus.INVALID_TOKEN -> "Я.Музыка: невалидный токен"
-                                                                YandexPlusStatus.NO_TOKEN -> "Я.Музыка: не указан"
-                                                                YandexPlusStatus.UNKNOWN -> "Я.Музыка: ошибка сети"
-                                                            }
+                                        coroutineScope {
+                                            val yandexTask =
+                                                async {
+                                                    val token = yandexInput.trim()
+                                                    if (token.isBlank()) {
+                                                        "Не подключён"
+                                                    } else {
+                                                        when (yandexProvider.checkPlusStatus(token)) {
+                                                            YandexPlusStatus.ACTIVE -> "OK • Плюс активен"
+                                                            YandexPlusStatus.NO_PLUS -> "Нет Плюса (поток идёт на VK/YTM)"
+                                                            YandexPlusStatus.INVALID_TOKEN -> "Невалидный токен"
+                                                            YandexPlusStatus.NO_TOKEN -> "Не подключён"
+                                                            YandexPlusStatus.UNKNOWN -> "Ошибка сети"
                                                         }
                                                     }
-                                                val vkTask =
-                                                    async {
-                                                        val token = vkInput.trim()
-                                                        if (token.isBlank()) {
-                                                            "VK: не указан"
-                                                        } else {
-                                                            vkProvider.checkTokenDetailed(token).fold(
-                                                                onSuccess = { "VK: $it" },
-                                                                onFailure = { "VK: ${it.message ?: "ошибка"}" },
-                                                            )
-                                                        }
+                                                }
+                                            val vkTask =
+                                                async {
+                                                    val token = vkInput.trim()
+                                                    if (token.isBlank()) {
+                                                        "Не подключён"
+                                                    } else {
+                                                        vkProvider.checkTokenDetailed(token).fold(
+                                                            onSuccess = { "OK • $it" },
+                                                            onFailure = { "Ошибка: ${it.message ?: "проверка не прошла"}" },
+                                                        )
                                                     }
-                                                val geminiTask =
-                                                    async {
-                                                        val key = geminiKeyInput.trim()
-                                                        if (key.isBlank()) {
-                                                            "Gemini: не указан"
-                                                        } else {
-                                                            geminiClient.testConnection(key).fold(
-                                                                onSuccess = { "Gemini: OK ($it)" },
-                                                                onFailure = { "Gemini: ${it.message ?: "ошибка"}" },
-                                                            )
-                                                        }
+                                                }
+                                            val geminiTask =
+                                                async {
+                                                    val key = geminiKeyInput.trim()
+                                                    if (key.isBlank()) {
+                                                        "Ключ не указан"
+                                                    } else {
+                                                        geminiClient.testConnection(key).fold(
+                                                            onSuccess = { "OK • $it" },
+                                                            onFailure = { "Ошибка: ${it.message ?: "нет ответа"}" },
+                                                        )
                                                     }
-                                                listOf(yandexTask.await(), vkTask.await(), geminiTask.await()).joinToString("\n")
-                                            }
-                                        statusMessage = report
+                                                }
+                                            yandexCheckNote = yandexTask.await()
+                                            vkCheckNote = vkTask.await()
+                                            geminiCheckNote = geminiTask.await()
+                                        }
+                                        statusMessage = "Проверка API завершена"
                                     } finally {
                                         isCheckingApis = false
                                     }
@@ -3504,149 +3544,63 @@ fun CustomEngineSettingsContent(
                 },
         )
 
-        // 5. Полный бэкап (.json / Telegram)
+        // 5. Синхронизация и бэкап (2 компактных пункта вместо 7)
         val backupDateFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
-        val autoBackupDesc =
+        val isTgLinked = tgProfile != null || cfg.telegramUserId != 0L || tgAuthState is TelegramAuthUiState.Authorized
+        val tgDisplayName =
+            tgProfile?.displayName?.takeIf { it.isNotBlank() }
+                ?: cfg.telegramDisplayName.takeIf { it.isNotBlank() }
+                ?: "Telegram"
+        val telegramSyncDesc =
             when {
-                !cfg.autoBackupEnabled -> "Отключено — фоновые копии на устройство не создаются"
-                latestAutoBackup != null ->
-                    "Последний: ${backupDateFmt.format(Date(latestAutoBackup.timestampMs))} • копий: ${autoBackups.size}"
-                else -> "Создаётся тихо раз в 5 дней (хранятся 3 копии)"
-            }
-        val telegramConfigured = cfg.telegramBotToken.isNotBlank() && cfg.telegramChatId.isNotBlank()
-        val telegramBackupDesc =
-            when {
-                !cfg.telegramBackupEnabled -> "Отключено — данные не отправляются в Telegram"
-                !telegramConfigured -> "Укажи Bot Token из @BotFather и определи Chat ID"
+                !isTgLinked -> "Вход в аккаунт • автосинк бэкапа в «Избранное»"
+                !cfg.telegramBackupEnabled -> "$tgDisplayName • копирование отключено"
                 cfg.lastTelegramBackupMs > 0L -> {
-                    val mode = if (cfg.telegramAutoBackupEnabled) "авто раз в 5 дн." else "вручную"
-                    "Подключён ($mode) • ${backupDateFmt.format(Date(cfg.lastTelegramBackupMs))}"
+                    val mode =
+                        if (cfg.telegramAutoBackupEnabled) {
+                            "раз в ${cfg.telegramBackupIntervalDays} дн."
+                        } else {
+                            "вручную"
+                        }
+                    "$tgDisplayName ($mode) • ${backupDateFmt.format(Date(cfg.lastTelegramBackupMs))}"
                 }
-                cfg.telegramAutoBackupEnabled -> "Подключён • автоотправка раз в 5 дней"
-                else -> "Подключён • отправка только вручную"
+                cfg.telegramAutoBackupEnabled -> "$tgDisplayName • авто в «Избранное» раз в ${cfg.telegramBackupIntervalDays} дн."
+                else -> "$tgDisplayName • копирование в «Избранное» вручную"
+            }
+        val localBackupDesc =
+            buildString {
+                append("Лайков: $savedLikesCount • Скробблов: $scrobblesCount")
+                if (cfg.autoBackupEnabled && latestAutoBackup != null) {
+                    append(" • авто: ${backupDateFmt.format(Date(latestAutoBackup.timestampMs))}")
+                }
             }
         Material3SettingsGroup(
-            title = "Бэкап профиля (.json)",
+            title = "Синхронизация и бэкап",
             items =
-                buildList {
-                    add(
-                        Material3SettingsItem(
-                            icon = MetrolistIcons.Outlined.CloudUpload,
-                            title = { Text("Бэкап в Telegram-бота") },
-                            description = { Text(telegramBackupDesc) },
-                            trailingContent = {
-                                ValuePillBadge(
-                                    when {
-                                        !cfg.telegramBackupEnabled -> "Выкл"
-                                        telegramConfigured -> "Открыть"
-                                        else -> "Настроить"
-                                    },
-                                )
-                            },
-                            onClick = { showTelegramBackupSheet = true },
-                        ),
-                    )
-                    add(
-                        Material3SettingsItem(
-                            icon = MetrolistIcons.Outlined.Download,
-                            title = { Text("Сохранить бэкап в файл") },
-                            description = { Text("Лайки, скробблы ($scrobblesCount), вкус, ключи, ЧС и кэш цензуры") },
-                            onClick = {
-                                persistInputs()
-                                exportFileLauncher.launch("metrolist_backup.json")
-                            },
-                        ),
-                    )
-                    add(
-                        Material3SettingsItem(
-                            icon = MetrolistIcons.Outlined.SettingsBackupRestore,
-                            title = { Text("Загрузить бэкап из файла") },
-                            description = { Text("Восстановить настройки, лайки и скробблы из .json / .json.gz") },
-                            onClick = {
-                                importFileLauncher.launch(arrayOf("application/json", "application/gzip", "text/plain", "*/*"))
-                            },
-                        ),
-                    )
-                    add(
-                        Material3SettingsItem(
-                            icon = MetrolistIcons.Outlined.ContentCopy,
-                            title = { Text("Скопировать JSON в буфер") },
-                            description = { Text("Быстрый перенос конфигурации без файла") },
-                            onClick = {
-                                persistInputs()
-                                val likedSnapshot = SongLikeState.likedSongIds
-                                scope.launch {
-                                    val exported = withContext(Dispatchers.Default) { configStore.exportToJson(extraLikedIds = likedSnapshot) }
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("metrolist_custom_json", exported))
-                                    statusMessage = "JSON скопирован в буфер"
-                                }
-                            },
-                        ),
-                    )
-                    add(
-                        Material3SettingsItem(
-                            icon = MetrolistIcons.Outlined.SettingsBackupRestore,
-                            title = { Text("Тихий автобэкап на устройство") },
-                            description = { Text(autoBackupDesc) },
-                            trailingContent = {
-                                ExpressiveSwitch(
-                                    checked = cfg.autoBackupEnabled,
-                                    onCheckedChange = { enabled ->
-                                        configStore.update { it.copy(autoBackupEnabled = enabled) }
-                                    },
-                                )
-                            },
-                            onClick = {
-                                configStore.update { it.copy(autoBackupEnabled = !it.autoBackupEnabled) }
-                            },
-                        ),
-                    )
-                    add(
-                        Material3SettingsItem(
-                            icon = MetrolistIcons.Outlined.Backup,
-                            title = { Text("Создать локальную копию сейчас") },
-                            description = { Text("Сохранить снапшот в приватную папку приложения") },
-                            trailingContent = { ValuePillBadge("Сейчас") },
-                            onClick = {
-                                persistInputs()
-                                val likedSnapshot = SongLikeState.likedSongIds
-                                scope.launch {
-                                    val created =
-                                        withContext(Dispatchers.IO) {
-                                            CustomAutoBackupManager.createBackupNow(context, configStore, likedSnapshot)
-                                        }
-                                    autoBackups = withContext(Dispatchers.IO) { CustomAutoBackupManager.listBackups(context) }
-                                    statusMessage =
-                                        if (created != null) {
-                                            "Автобэкап создан (${created.fileName})"
-                                        } else {
-                                            "Не удалось создать автобэкап"
-                                        }
-                                }
-                            },
-                        ),
-                    )
-                    if (latestAutoBackup != null) {
-                        add(
-                            Material3SettingsItem(
-                                icon = MetrolistIcons.Outlined.SettingsBackupRestore,
-                                title = { Text("Восстановить из автобэкапа") },
-                                description = { Text(latestAutoBackup.fileName) },
-                                onClick = {
-                                    scope.launch {
-                                        val raw = withContext(Dispatchers.IO) { CustomAutoBackupManager.readLatestBackup(context) }
-                                        if (raw.isNullOrBlank()) {
-                                            statusMessage = "Автобэкап не найден"
-                                            return@launch
-                                        }
-                                        restoreBackupPayload(raw, latestAutoBackup.fileName)
-                                    }
+                listOf(
+                    Material3SettingsItem(
+                        icon = MetrolistIcons.Outlined.CloudUpload,
+                        title = { Text("Telegram и автосинк") },
+                        description = { Text(telegramSyncDesc) },
+                        trailingContent = {
+                            ValuePillBadge(
+                                when {
+                                    !isTgLinked -> "Войти"
+                                    !cfg.telegramBackupEnabled -> "Выкл"
+                                    else -> "Открыть"
                                 },
-                            ),
-                        )
-                    }
-                },
+                            )
+                        },
+                        onClick = { showTelegramBackupSheet = true },
+                    ),
+                    Material3SettingsItem(
+                        icon = MetrolistIcons.Outlined.Backup,
+                        title = { Text("Локальный бэкап (.json)") },
+                        description = { Text(localBackupDesc) },
+                        trailingContent = { ValuePillBadge("Открыть") },
+                        onClick = { showLocalBackupSheet = true },
+                    ),
+                ),
         )
     }
 
@@ -3892,30 +3846,39 @@ fun CustomEngineSettingsContent(
                     }
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        enabled = !isImporting,
-                        onClick = {
-                            launchLibraryImport("Запускаю импорт из Я.Музыки…") { limit, progress ->
-                                catalogProvider.importYandexLikes(limit, progress)
-                            }
-                        },
-                    ) { Text("Я.Музыка") }
-                    Button(
-                        enabled = !isImporting,
-                        onClick = {
-                            launchLibraryImport("Запускаю импорт из VK…") { limit, progress ->
-                                catalogProvider.importVkAudios(limit, progress)
-                            }
-                        },
-                    ) { Text("VK") }
-                    OutlinedButton(
-                        enabled = !isImporting,
-                        onClick = {
-                            launchLibraryImport("Запускаю импорт из YouTube…") { limit, progress ->
-                                catalogProvider.importYouTubeLikes(limit, progress)
-                            }
-                        },
-                    ) { Text("YouTube") }
+                    val yandexConnected = yandexInput.isNotBlank()
+                    val vkConnected = vkInput.isNotBlank()
+                    val importSources =
+                        listOf(
+                            Triple("Я.Музыка", yandexConnected) {
+                                launchLibraryImport("Запускаю импорт из Я.Музыки…") { limit, progress ->
+                                    catalogProvider.importYandexLikes(limit, progress)
+                                }
+                            },
+                            Triple("VK", vkConnected) {
+                                launchLibraryImport("Запускаю импорт из VK…") { limit, progress ->
+                                    catalogProvider.importVkAudios(limit, progress)
+                                }
+                            },
+                            Triple("YouTube", isYouTubeLoggedIn) {
+                                launchLibraryImport("Запускаю импорт из YouTube…") { limit, progress ->
+                                    catalogProvider.importYouTubeLikes(limit, progress)
+                                }
+                            },
+                        )
+                    importSources.forEach { (label, connected, onImportClick) ->
+                        if (connected) {
+                            FilledTonalButton(
+                                enabled = !isImporting,
+                                onClick = onImportClick,
+                            ) { Text(label) }
+                        } else {
+                            OutlinedButton(
+                                enabled = !isImporting,
+                                onClick = onImportClick,
+                            ) { Text(label) }
+                        }
+                    }
                     if (isImporting) {
                         OutlinedButton(
                             onClick = {
@@ -4106,31 +4069,45 @@ fun CustomEngineSettingsContent(
                 initialValue = SheetValue.Hidden,
                 enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
             )
-        var tgTokenInput by remember(cfg.telegramBotToken) { mutableStateOf(cfg.telegramBotToken) }
-        var tgChatIdInput by remember(cfg.telegramChatId) { mutableStateOf(cfg.telegramChatId) }
+        var phoneInput by remember { mutableStateOf("+7") }
+        var codeInput by remember { mutableStateOf("") }
+        var passwordInput by remember { mutableStateOf("") }
         var tgBusy by remember { mutableStateOf(false) }
         var tgSheetStatus by remember { mutableStateOf<String?>(null) }
+        var pendingAutoSyncAfterLogin by remember { mutableStateOf(false) }
 
-        fun saveTelegramInputs() {
-            configStore.update {
-                it.copy(
-                    telegramBotToken = tgTokenInput.trim(),
-                    telegramChatId = tgChatIdInput.trim(),
-                )
+        LaunchedEffect(Unit) {
+            if (TelegramSyncManager.isConfiguredInBuild() && tgAuthState is TelegramAuthUiState.Idle) {
+                TelegramSyncManager.ensureStarted(context, configStore, interactive = true)
             }
         }
 
-        fun readClipboardText(): String {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            return cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+        // При входе на новом устройстве автоматически ищем и подтягиваем свежий бэкап из «Избранного»
+        LaunchedEffect(tgAuthState, pendingAutoSyncAfterLogin) {
+            if (pendingAutoSyncAfterLogin && tgAuthState is TelegramAuthUiState.Authorized) {
+                pendingAutoSyncAfterLogin = false
+                tgBusy = true
+                tgSheetStatus = "Вход выполнен! Ищу бэкап в «Избранном»…"
+                val dl = TelegramSyncManager.downloadLatestBackupFromSavedMessages(context, configStore)
+                dl.onSuccess { res ->
+                    val ok = restoreBackupPayload(res.rawJson, "Telegram: ${res.fileName}")
+                    tgBusy = false
+                    tgSheetStatus =
+                        if (ok) {
+                            "Синхронизировано из «Избранного» (${res.fileName})"
+                        } else {
+                            "Вход выполнен, но файл бэкапа не удалось применить"
+                        }
+                }.onFailure {
+                    tgBusy = false
+                    tgSheetStatus = "Вход выполнен! В «Избранном» пока нет бэкапа — можно создать первую копию."
+                }
+            }
         }
 
         AdaptiveModalBottomSheet(
             onDismissRequest = {
-                if (!tgBusy) {
-                    saveTelegramInputs()
-                    showTelegramBackupSheet = false
-                }
+                if (!tgBusy) showTelegramBackupSheet = false
             },
             sheetState = sheetState,
         ) {
@@ -4143,235 +4120,562 @@ fun CustomEngineSettingsContent(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "Бэкап в Telegram-бота",
+                    text = "Telegram и автосинк",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Text(
-                    text = "Свой бот в @BotFather хранит сжатый .json.gz (лайки, порядок, вкус, скробблы) и закрепляет последний файл в чате для восстановления в 1 клик.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
 
-                Material3SettingsGroup(
-                    horizontalPadding = 0.dp,
-                    items =
-                        listOf(
-                            Material3SettingsItem(
-                                title = { Text("Копирование в Telegram") },
-                                description = { Text("Можно полностью отключить отправку копий в Telegram") },
-                                trailingContent = {
-                                    ExpressiveSwitch(
-                                        checked = cfg.telegramBackupEnabled,
-                                        onCheckedChange = { enabled ->
-                                            saveTelegramInputs()
-                                            configStore.update { it.copy(telegramBackupEnabled = enabled) }
-                                        },
-                                    )
-                                },
-                                onClick = {
-                                    saveTelegramInputs()
-                                    configStore.update { it.copy(telegramBackupEnabled = !it.telegramBackupEnabled) }
-                                },
-                            ),
-                            Material3SettingsItem(
-                                title = { Text("Автоотправка раз в 5 дней") },
-                                description = { Text("Выключи, чтобы отправлять бэкап только кнопкой вручную") },
-                                enabled = cfg.telegramBackupEnabled,
-                                trailingContent = {
-                                    ExpressiveSwitch(
-                                        checked = cfg.telegramAutoBackupEnabled,
-                                        onCheckedChange = { enabled ->
-                                            saveTelegramInputs()
-                                            configStore.update { it.copy(telegramAutoBackupEnabled = enabled) }
-                                        },
-                                    )
-                                },
-                                onClick = {
-                                    if (cfg.telegramBackupEnabled) {
-                                        saveTelegramInputs()
-                                        configStore.update { it.copy(telegramAutoBackupEnabled = !it.telegramAutoBackupEnabled) }
-                                    }
-                                },
-                            ),
-                            Material3SettingsItem(
-                                title = { Text("Включать токены сервисов") },
-                                description = { Text("Если выключено — токены VK, Яндекса, Gemini и бота не уходят в чат") },
-                                enabled = cfg.telegramBackupEnabled,
-                                trailingContent = {
-                                    ExpressiveSwitch(
-                                        checked = cfg.telegramBackupIncludeTokens,
-                                        onCheckedChange = { enabled ->
-                                            saveTelegramInputs()
-                                            configStore.update { it.copy(telegramBackupIncludeTokens = enabled) }
-                                        },
-                                    )
-                                },
-                                onClick = {
-                                    if (cfg.telegramBackupEnabled) {
-                                        saveTelegramInputs()
-                                        configStore.update { it.copy(telegramBackupIncludeTokens = !it.telegramBackupIncludeTokens) }
-                                    }
-                                },
-                            ),
-                        ),
-                )
+                val authorizedProfile = (tgAuthState as? TelegramAuthUiState.Authorized)?.profile ?: tgProfile
+                val showAuthorizedUi = authorizedProfile != null && tgAuthState !is TelegramAuthUiState.WaitPhone &&
+                    tgAuthState !is TelegramAuthUiState.WaitCode && tgAuthState !is TelegramAuthUiState.WaitPassword
 
-                OutlinedButton(
-                    onClick = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(TELEGRAM_BOTFATHER_URL))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        }.onFailure {
-                            Toast.makeText(context, "Не удалось открыть Telegram", Toast.LENGTH_SHORT).show()
+                if (showAuthorizedUi) {
+                    val avatarFile =
+                        remember(authorizedProfile?.avatarPath) {
+                            authorizedProfile?.avatarPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf(File::exists)
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Создать бота в @BotFather")
-                }
-
-                OutlinedTextField(
-                    value = tgTokenInput,
-                    onValueChange = { tgTokenInput = it },
-                    label = { Text("Bot Token") },
-                    placeholder = { Text("123456:ABC-DEF...") },
-                    singleLine = true,
-                    trailingIcon = {
-                        TextButton(onClick = {
-                            val clip = readClipboardText()
-                            if (clip.isNotBlank()) tgTokenInput = clip
-                        }) { Text("Вставить") }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                OutlinedTextField(
-                    value = tgChatIdInput,
-                    onValueChange = { tgChatIdInput = it },
-                    label = { Text("Chat ID (личка с ботом или приватный канал)") },
-                    placeholder = { Text("Например: 123456789 или -100...") },
-                    singleLine = true,
-                    trailingIcon = {
-                        TextButton(
-                            enabled = !tgBusy,
-                            onClick = {
-                                val token = tgTokenInput.trim()
-                                if (token.isBlank()) {
-                                    tgSheetStatus = "Сначала вставь Bot Token"
-                                    return@TextButton
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (avatarFile != null) {
+                                    CoilAsyncImage(
+                                        model = avatarFile,
+                                        contentDescription = authorizedProfile?.displayName,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = MetrolistIcons.Outlined.Person,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(22.dp),
+                                    )
                                 }
-                                tgBusy = true
-                                tgSheetStatus = "Ищу последний чат с ботом…"
-                                scope.launch {
-                                    val res = TelegramBackupClient.detectChatId(token)
-                                    tgBusy = false
-                                    res.onSuccess { chat ->
-                                        tgChatIdInput = chat.chatId
-                                        configStore.update {
-                                            it.copy(
-                                                telegramBotToken = token,
-                                                telegramChatId = chat.chatId,
-                                            )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = authorizedProfile?.displayName.orEmpty().ifBlank { "Telegram" },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val sub =
+                                    authorizedProfile?.username
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?.let { "@$it • Избранное подключено" }
+                                        ?: "Аккаунт подключён • Избранное"
+                                Text(
+                                    text = sub,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    Material3SettingsGroup(
+                        horizontalPadding = 0.dp,
+                        items =
+                            listOf(
+                                Material3SettingsItem(
+                                    title = { Text("Копирование в «Избранное»") },
+                                    description = { Text("Можно полностью отключить отправку бэкапов в Telegram") },
+                                    trailingContent = {
+                                        ExpressiveSwitch(
+                                            checked = cfg.telegramBackupEnabled,
+                                            onCheckedChange = { enabled ->
+                                                configStore.update { it.copy(telegramBackupEnabled = enabled) }
+                                            },
+                                        )
+                                    },
+                                    onClick = {
+                                        configStore.update { it.copy(telegramBackupEnabled = !it.telegramBackupEnabled) }
+                                    },
+                                ),
+                                Material3SettingsItem(
+                                    title = { Text("Автокопирование по расписанию") },
+                                    description = { Text("Тихо сохраняет .json.gz в «Избранное» по выбранному циклу") },
+                                    enabled = cfg.telegramBackupEnabled,
+                                    trailingContent = {
+                                        ExpressiveSwitch(
+                                            checked = cfg.telegramAutoBackupEnabled,
+                                            onCheckedChange = { enabled ->
+                                                configStore.update { it.copy(telegramAutoBackupEnabled = enabled) }
+                                            },
+                                        )
+                                    },
+                                    onClick = {
+                                        if (cfg.telegramBackupEnabled) {
+                                            configStore.update { it.copy(telegramAutoBackupEnabled = !it.telegramAutoBackupEnabled) }
                                         }
-                                        tgSheetStatus = "Чат найден: ${chat.title} (${chat.chatId})"
+                                    },
+                                ),
+                                Material3SettingsItem(
+                                    title = { Text("Включать токены сервисов") },
+                                    description = { Text("Если выключено — токены VK, Яндекса и Gemini не уходят в «Избранное»") },
+                                    enabled = cfg.telegramBackupEnabled,
+                                    trailingContent = {
+                                        ExpressiveSwitch(
+                                            checked = cfg.telegramBackupIncludeTokens,
+                                            onCheckedChange = { enabled ->
+                                                configStore.update { it.copy(telegramBackupIncludeTokens = enabled) }
+                                            },
+                                        )
+                                    },
+                                    onClick = {
+                                        if (cfg.telegramBackupEnabled) {
+                                            configStore.update { it.copy(telegramBackupIncludeTokens = !it.telegramBackupIncludeTokens) }
+                                        }
+                                    },
+                                ),
+                            ),
+                    )
+
+                    if (cfg.telegramBackupEnabled && cfg.telegramAutoBackupEnabled) {
+                        FilterGroupTitle("Цикл автокопирования")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(1, 3, 5, 7, 14).forEach { days ->
+                                val label = if (days == 1) "Каждый день" else "Раз в $days дн."
+                                FilterChip(
+                                    selected = cfg.telegramBackupIntervalDays == days,
+                                    onClick = { configStore.update { it.copy(telegramBackupIntervalDays = days) } },
+                                    label = { Text(label, maxLines = 1) },
+                                )
+                            }
+                        }
+                    }
+
+                    if (!tgSheetStatus.isNullOrBlank()) {
+                        Text(
+                            text = tgSheetStatus.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            enabled = !tgBusy && cfg.telegramBackupEnabled,
+                            onClick = {
+                                persistInputs()
+                                val likedSnapshot = SongLikeState.likedSongIds
+                                tgBusy = true
+                                tgSheetStatus = "Копирую бэкап в «Избранное»…"
+                                scope.launch {
+                                    val res =
+                                        CustomAutoBackupManager.pushToTelegramNow(
+                                            appContext = context,
+                                            configStore = configStore,
+                                            extraLikedIds = likedSnapshot,
+                                        )
+                                    tgBusy = false
+                                    res.onSuccess { up ->
+                                        val kb = (up.sizeBytes / 1024.0).coerceAtLeast(0.1)
+                                        val msg = String.format(Locale.US, "Сохранено в «Избранное» (%.1f КБ)", kb)
+                                        tgSheetStatus = msg
+                                        statusMessage = msg
                                     }.onFailure { err ->
-                                        tgSheetStatus = err.message ?: "Не удалось определить чат"
+                                        tgSheetStatus = "Ошибка: ${err.message}"
                                     }
                                 }
                             },
-                        ) { Text("Найти чат") }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                        ) {
+                            if (tgBusy) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            } else {
+                                Text("Скопировать сейчас")
+                            }
+                        }
 
-                if (!tgSheetStatus.isNullOrBlank()) {
+                        OutlinedButton(
+                            enabled = !tgBusy,
+                            onClick = {
+                                tgBusy = true
+                                tgSheetStatus = "Ищу последний бэкап в «Избранном»…"
+                                scope.launch {
+                                    val dl = TelegramSyncManager.downloadLatestBackupFromSavedMessages(context, configStore)
+                                    dl.onSuccess { res ->
+                                        val ok = restoreBackupPayload(res.rawJson, "Telegram: ${res.fileName}")
+                                        tgBusy = false
+                                        if (ok) {
+                                            tgSheetStatus = "Восстановлено из ${res.fileName}"
+                                            showTelegramBackupSheet = false
+                                        } else {
+                                            tgSheetStatus = "Не удалось применить бэкап"
+                                        }
+                                    }.onFailure { err ->
+                                        tgBusy = false
+                                        tgSheetStatus = "Ошибка: ${err.message}"
+                                    }
+                                }
+                            },
+                        ) {
+                            Text("Восстановить")
+                        }
+
+                        TextButton(
+                            enabled = !tgBusy,
+                            onClick = {
+                                tgBusy = true
+                                scope.launch {
+                                    TelegramSyncManager.logout(context, configStore)
+                                    tgBusy = false
+                                    tgSheetStatus = "Вы вышли из Telegram"
+                                }
+                            },
+                        ) {
+                            Text("Выйти")
+                        }
+                    }
+                } else {
                     Text(
-                        text = tgSheetStatus.orEmpty(),
+                        text = "Войди в свой Telegram — профиль появится в меню, а бэкап Volna будет автоматически сохраняться в «Избранное» и подтягиваться на новых устройствах.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        enabled = !tgBusy && cfg.telegramBackupEnabled,
-                        onClick = {
-                            persistInputs()
-                            saveTelegramInputs()
-                            val likedSnapshot = SongLikeState.likedSongIds
-                            tgBusy = true
-                            tgSheetStatus = "Отправляю бэкап в Telegram…"
-                            scope.launch {
-                                val res =
-                                    CustomAutoBackupManager.pushToTelegramNow(
-                                        configStore = configStore,
-                                        extraLikedIds = likedSnapshot,
-                                    )
-                                tgBusy = false
-                                res.onSuccess { up ->
-                                    val kb = (up.sizeBytes / 1024.0).coerceAtLeast(0.1)
-                                    val pinText = if (up.pinned) "закреплён" else "без закрепления"
-                                    val msg = String.format(Locale.US, "Отправлено в Telegram (%.1f КБ, %s)", kb, pinText)
-                                    tgSheetStatus = msg
-                                    statusMessage = msg
-                                }.onFailure { err ->
-                                    tgSheetStatus = "Ошибка: ${err.message}"
+                    when (val state = tgAuthState) {
+                        is TelegramAuthUiState.Initializing -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                Text("Подключаюсь к Telegram…", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+
+                        is TelegramAuthUiState.WaitCode -> {
+                            Text(
+                                text = "Код подтверждения отправлен в официальное приложение Telegram (${state.phoneNumber.ifBlank { phoneInput }}).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            OutlinedTextField(
+                                value = codeInput,
+                                onValueChange = { codeInput = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("Код из Telegram") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !tgBusy && codeInput.length >= 4,
+                                    onClick = {
+                                        tgBusy = true
+                                        tgSheetStatus = null
+                                        pendingAutoSyncAfterLogin = true
+                                        scope.launch {
+                                            val res = TelegramSyncManager.submitCode(codeInput)
+                                            tgBusy = false
+                                            res.onFailure { err ->
+                                                pendingAutoSyncAfterLogin = false
+                                                tgSheetStatus = "Ошибка: ${err.message}"
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Text("Подтвердить")
+                                }
+                                OutlinedButton(
+                                    enabled = !tgBusy,
+                                    onClick = {
+                                        tgBusy = true
+                                        scope.launch {
+                                            val res = TelegramSyncManager.resendCode()
+                                            tgBusy = false
+                                            tgSheetStatus =
+                                                res.fold(
+                                                    onSuccess = { "Код отправлен повторно" },
+                                                    onFailure = { "Ошибка: ${it.message}" },
+                                                )
+                                        }
+                                    },
+                                ) {
+                                    Text("Ещё раз")
                                 }
                             }
-                        },
-                    ) {
-                        if (tgBusy) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                        } else {
-                            Text("Отправить сейчас")
+                        }
+
+                        is TelegramAuthUiState.WaitPassword -> {
+                            val hintText = state.hint?.let { "Подсказка: $it" } ?: "Введи облачный пароль (2FA) от аккаунта Telegram"
+                            Text(
+                                text = hintText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            OutlinedTextField(
+                                value = passwordInput,
+                                onValueChange = { passwordInput = it },
+                                label = { Text("Облачный пароль (2FA)") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                enabled = !tgBusy && passwordInput.isNotEmpty(),
+                                onClick = {
+                                    tgBusy = true
+                                    tgSheetStatus = null
+                                    pendingAutoSyncAfterLogin = true
+                                    scope.launch {
+                                        val res = TelegramSyncManager.submitPassword(passwordInput)
+                                        tgBusy = false
+                                        res.onFailure { err ->
+                                            pendingAutoSyncAfterLogin = false
+                                            tgSheetStatus = "Ошибка: ${err.message}"
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text("Войти")
+                            }
+                        }
+
+                        is TelegramAuthUiState.Error -> {
+                            Text(
+                                text = state.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            OutlinedButton(
+                                enabled = !tgBusy,
+                                onClick = {
+                                    scope.launch {
+                                        TelegramSyncManager.ensureStarted(context, configStore, interactive = true)
+                                    }
+                                },
+                            ) {
+                                Text("Повторить подключение")
+                            }
+                        }
+
+                        else -> {
+                            OutlinedTextField(
+                                value = phoneInput,
+                                onValueChange = { phoneInput = it },
+                                label = { Text("Номер телефона") },
+                                placeholder = { Text("+79991234567") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !tgBusy && phoneInput.trim().length >= 6,
+                                    onClick = {
+                                        tgBusy = true
+                                        tgSheetStatus = null
+                                        pendingAutoSyncAfterLogin = true
+                                        scope.launch {
+                                            TelegramSyncManager.ensureStarted(context, configStore, interactive = true)
+                                            val res = TelegramSyncManager.submitPhoneNumber(phoneInput)
+                                            tgBusy = false
+                                            res.onFailure { err ->
+                                                pendingAutoSyncAfterLogin = false
+                                                tgSheetStatus = "Ошибка: ${err.message}"
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    if (tgBusy) {
+                                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                    } else {
+                                        Text("Отправить код")
+                                    }
+                                }
+                                TextButton(
+                                    enabled = !tgBusy,
+                                    onClick = { showTelegramBackupSheet = false },
+                                ) {
+                                    Text("Позже")
+                                }
+                            }
                         }
                     }
 
-                    OutlinedButton(
-                        enabled = !tgBusy,
-                        onClick = {
-                            saveTelegramInputs()
-                            val token = tgTokenInput.trim()
-                            val chatId = tgChatIdInput.trim()
-                            tgBusy = true
-                            tgSheetStatus = "Скачиваю последний закреплённый бэкап…"
-                            scope.launch {
-                                val dl = TelegramBackupClient.downloadLatestBackup(token, chatId)
-                                dl.onSuccess { res ->
-                                    val ok = restoreBackupPayload(res.rawJson, "Telegram: ${res.fileName}")
-                                    tgBusy = false
-                                    if (ok) {
-                                        tgSheetStatus = "Восстановлено из ${res.fileName}"
-                                        showTelegramBackupSheet = false
-                                    } else {
-                                        tgSheetStatus = statusMessage ?: "Ошибка восстановления"
-                                    }
-                                }.onFailure { err ->
-                                    tgBusy = false
-                                    tgSheetStatus = "Ошибка: ${err.message}"
-                                }
-                            }
-                        },
-                    ) {
-                        Text("Восстановить из Telegram")
-                    }
-
-                    TextButton(
-                        enabled = !tgBusy,
-                        onClick = {
-                            saveTelegramInputs()
-                            showTelegramBackupSheet = false
-                        },
-                    ) {
-                        Text("Готово")
+                    if (!tgSheetStatus.isNullOrBlank()) {
+                        Text(
+                            text = tgSheetStatus.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                     }
                 }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showLocalBackupSheet) {
+        val sheetState =
+            rememberModalSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            )
+        val localFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
+        val localAutoDesc =
+            when {
+                !cfg.autoBackupEnabled -> "Отключено — фоновые копии не создаются"
+                latestAutoBackup != null ->
+                    "Последний: ${localFmt.format(Date(latestAutoBackup.timestampMs))} • копий: ${autoBackups.size}"
+                else -> "Создаётся тихо раз в 5 дней (хранятся 3 копии)"
+            }
+        AdaptiveModalBottomSheet(
+            onDismissRequest = { showLocalBackupSheet = false },
+            sheetState = sheetState,
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Локальный бэкап (.json)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Material3SettingsGroup(
+                    horizontalPadding = 0.dp,
+                    items =
+                        buildList {
+                            add(
+                                Material3SettingsItem(
+                                    icon = MetrolistIcons.Outlined.Download,
+                                    title = { Text("Сохранить бэкап в файл") },
+                                    description = { Text("Лайки, скробблы ($scrobblesCount), вкус, ключи и ЧС") },
+                                    onClick = {
+                                        persistInputs()
+                                        showLocalBackupSheet = false
+                                        exportFileLauncher.launch("volna_backup.json")
+                                    },
+                                ),
+                            )
+                            add(
+                                Material3SettingsItem(
+                                    icon = MetrolistIcons.Outlined.SettingsBackupRestore,
+                                    title = { Text("Загрузить бэкап из файла") },
+                                    description = { Text("Поддерживаются .json и сжатые .json.gz") },
+                                    onClick = {
+                                        showLocalBackupSheet = false
+                                        importFileLauncher.launch(arrayOf("application/json", "application/gzip", "text/plain", "*/*"))
+                                    },
+                                ),
+                            )
+                            add(
+                                Material3SettingsItem(
+                                    icon = MetrolistIcons.Outlined.ContentCopy,
+                                    title = { Text("Скопировать JSON в буфер") },
+                                    description = { Text("Быстрый перенос конфигурации без файла") },
+                                    onClick = {
+                                        persistInputs()
+                                        val likedSnapshot = SongLikeState.likedSongIds
+                                        scope.launch {
+                                            val exported =
+                                                withContext(Dispatchers.Default) {
+                                                    configStore.exportToJson(extraLikedIds = likedSnapshot)
+                                                }
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("volna_backup_json", exported))
+                                            statusMessage = "JSON скопирован в буфер"
+                                        }
+                                    },
+                                ),
+                            )
+                            add(
+                                Material3SettingsItem(
+                                    icon = MetrolistIcons.Outlined.Backup,
+                                    title = { Text("Тихий автобэкап на устройство") },
+                                    description = { Text(localAutoDesc) },
+                                    trailingContent = {
+                                        ExpressiveSwitch(
+                                            checked = cfg.autoBackupEnabled,
+                                            onCheckedChange = { enabled ->
+                                                configStore.update { it.copy(autoBackupEnabled = enabled) }
+                                            },
+                                        )
+                                    },
+                                    onClick = {
+                                        configStore.update { it.copy(autoBackupEnabled = !it.autoBackupEnabled) }
+                                    },
+                                ),
+                            )
+                            add(
+                                Material3SettingsItem(
+                                    icon = MetrolistIcons.Outlined.CloudUpload,
+                                    title = { Text("Создать локальную копию сейчас") },
+                                    description = { Text("Сохранить снапшот в приватную папку приложения") },
+                                    trailingContent = { ValuePillBadge("Сейчас") },
+                                    onClick = {
+                                        persistInputs()
+                                        val likedSnapshot = SongLikeState.likedSongIds
+                                        scope.launch {
+                                            val created =
+                                                withContext(Dispatchers.IO) {
+                                                    CustomAutoBackupManager.createBackupNow(context, configStore, likedSnapshot)
+                                                }
+                                            autoBackups = withContext(Dispatchers.IO) { CustomAutoBackupManager.listBackups(context) }
+                                            statusMessage =
+                                                if (created != null) {
+                                                    "Локальная копия создана (${created.fileName})"
+                                                } else {
+                                                    "Не удалось создать копию"
+                                                }
+                                        }
+                                    },
+                                ),
+                            )
+                            if (latestAutoBackup != null) {
+                                add(
+                                    Material3SettingsItem(
+                                        icon = MetrolistIcons.Outlined.SettingsBackupRestore,
+                                        title = { Text("Восстановить из автокопии") },
+                                        description = { Text(latestAutoBackup.fileName) },
+                                        onClick = {
+                                            scope.launch {
+                                                val raw = withContext(Dispatchers.IO) { CustomAutoBackupManager.readLatestBackup(context) }
+                                                if (raw.isNullOrBlank()) {
+                                                    statusMessage = "Локальная автокопия не найдена"
+                                                    return@launch
+                                                }
+                                                showLocalBackupSheet = false
+                                                restoreBackupPayload(raw, latestAutoBackup.fileName)
+                                            }
+                                        },
+                                    ),
+                                )
+                            }
+                        },
+                )
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }

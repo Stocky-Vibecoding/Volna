@@ -80,6 +80,7 @@ class AiWaveEngine(
     private val configStore: CustomConfigStore,
     private val geminiClient: GeminiClient,
     private val yandexProvider: YandexMusicProvider,
+    private val vkProvider: VkMusicProvider,
     private val deezerClient: DeezerReferenceClient,
 ) {
     private val waveMutex = Mutex()
@@ -88,6 +89,12 @@ class AiWaveEngine(
     private val recentDislikedSongIds = ConcurrentHashMap<String, Long>()
     private val sessionPositiveLabels = ArrayDeque<String>()
     private val sessionLock = Any()
+
+    @Volatile
+    private var lastYandexRotorTrackId: String? = null
+
+    @Volatile
+    private var lastYouTubeRadioContinuation: String? = null
 
     @Volatile
     private var consecutiveQuickSkips: Int = 0
@@ -628,11 +635,15 @@ class AiWaveEngine(
             val showUiProgress = !backgroundLabel || pivotVibe
             _isWaveRequestInFlight.value = true
             if (showUiProgress) {
+                val activeSource = configStore.current.waveSource
                 _isGeneratingWave.value = true
                 _statusText.value =
                     when {
                         pivotVibe -> "Меняю настрой волны…"
                         seedSong != null -> "Собираю волну от «${seedSong.title}»…"
+                        activeSource == WaveSource.YANDEX -> "Загружаю «Мою волну» Яндекса…"
+                        activeSource == WaveSource.VK -> "Загружаю рекомендации VK…"
+                        activeSource == WaveSource.YOUTUBE -> "Загружаю радио YouTube Music…"
                         else -> "Подбираю волну…"
                     }
             }
@@ -653,6 +664,52 @@ class AiWaveEngine(
                         keepErrorStatus = true
                     }
                     return@withLock Result.failure(err)
+                }
+
+                // Если выбран внешний источник волны (Яндекс / VK / YouTube), берём рекомендации напрямую оттуда
+                if (seedSong == null && cfg.waveSource != WaveSource.GEMINI) {
+                    val externalResult =
+                        generateExternalSourceWaveSongs(
+                            cfg = cfg,
+                            targetCount = targetCount,
+                            pivotVibe = pivotVibe,
+                            excludeIds = excludeIds,
+                            excludeTrackKeys = excludeTrackKeys,
+                            showUiProgress = showUiProgress,
+                            onEarlyBatchReady = onEarlyBatchReady,
+                        )
+                    val externalSongs = externalResult.getOrNull().orEmpty()
+                    if (externalSongs.isNotEmpty()) {
+                        if (pivotVibe) {
+                            markAutoPivotTriggered(emitAutoEvent = !isManualPivot)
+                        }
+                        val savedWave =
+                            externalSongs.map { song ->
+                                LikedTrackBackup(
+                                    id = song.id,
+                                    artist = song.artists.joinToString(", ") { it.name }.trim(),
+                                    title = song.title,
+                                    thumbnail = song.thumbnail?.takeUnless { it == CustomMascotAssets.fallbackCoverUri },
+                                )
+                            }
+                        configStore.saveLastWaveTracks(savedWave)
+                        if (PlaybackNetworkStateStore.current.connected) {
+                            CustomMediaCacheManager.preloadUpcomingTracks(
+                                songs = externalSongs,
+                                vibeTag = currentVibeTag(cfg),
+                            )
+                        }
+                        return@withLock Result.success(externalSongs)
+                    } else {
+                        val err =
+                            externalResult.exceptionOrNull()
+                                ?: IllegalStateException("Источник «${cfg.waveSource.label}» не вернул треки")
+                        if (!backgroundLabel) {
+                            _statusText.value = err.message
+                            keepErrorStatus = true
+                        }
+                        return@withLock Result.failure(err)
+                    }
                 }
 
                 val profile = collectStructuredTasteProfile(cfg)
@@ -1415,6 +1472,191 @@ class AiWaveEngine(
     }
 
     /** Резервная дозагрузка похожих треков через автономный граф Яндекс.Музыки + Deezer (при 429/сбое Gemini). */
+    private suspend fun generateExternalSourceWaveSongs(
+        cfg: CustomAppConfig,
+        targetCount: Int,
+        pivotVibe: Boolean,
+        excludeIds: Set<String>,
+        excludeTrackKeys: Set<String>,
+        showUiProgress: Boolean,
+        onEarlyBatchReady: ((List<SongItem>) -> Unit)?,
+    ): Result<List<SongItem>> =
+        when (cfg.waveSource) {
+            WaveSource.YANDEX -> {
+                if (pivotVibe) lastYandexRotorTrackId = null
+                val rotor =
+                    yandexProvider.fetchRotorWaveTracks(
+                        character = cfg.waveCharacter,
+                        language = cfg.waveLanguage,
+                        mood = cfg.waveMood,
+                        lastTrackId = lastYandexRotorTrackId,
+                        limit = (targetCount + 8).coerceAtMost(28),
+                    )
+                rotor.map { (rawSuggestions, nextLastId) ->
+                    lastYandexRotorTrackId = nextLastId
+                    resolveExternalSuggestions(
+                        rawSuggestions = rawSuggestions,
+                        cfg = cfg,
+                        targetCount = targetCount,
+                        excludeIds = excludeIds,
+                        excludeTrackKeys = excludeTrackKeys,
+                        showUiProgress = showUiProgress,
+                        onEarlyBatchReady = onEarlyBatchReady,
+                    )
+                }
+            }
+
+            WaveSource.VK -> {
+                val vkRecs = vkProvider.fetchRecommendationTracks(limit = (targetCount + 10).coerceAtMost(35))
+                vkRecs.map { rawSuggestions ->
+                    resolveExternalSuggestions(
+                        rawSuggestions = rawSuggestions,
+                        cfg = cfg,
+                        targetCount = targetCount,
+                        excludeIds = excludeIds,
+                        excludeTrackKeys = excludeTrackKeys,
+                        showUiProgress = showUiProgress,
+                        onEarlyBatchReady = onEarlyBatchReady,
+                    )
+                }
+            }
+
+            WaveSource.YOUTUBE -> {
+                runCatching {
+                    val repo = GlobalYouTubeRepository.instance
+                    val page =
+                        if (!pivotVibe && !lastYouTubeRadioContinuation.isNullOrBlank()) {
+                            runCatching { repo.continueRadioQueue(lastYouTubeRadioContinuation!!) }.getOrNull()
+                        } else {
+                            null
+                        } ?: run {
+                            val seedId =
+                                SongLikeState.likedSongs
+                                    .shuffled()
+                                    .firstOrNull { it.id.isNotBlank() && it.id !in excludeIds }
+                                    ?.id
+                                    ?: cfg.likedTracksBackup
+                                        .shuffled()
+                                        .firstOrNull { it.id.isNotBlank() && it.id !in excludeIds }
+                                        ?.id
+                                    ?: cfg.lastWaveTracks
+                                        .shuffled()
+                                        .firstOrNull { it.id.isNotBlank() && it.id !in excludeIds }
+                                        ?.id
+                                    ?: error("Добавь хотя бы один лайк для старта радио YouTube Music")
+                            repo.startRadioQueue(seedId)
+                        }
+                    lastYouTubeRadioContinuation = page.continuation
+                    val filtered =
+                        page.songs
+                            .filter { song ->
+                                val art = song.artists.joinToString(", ") { it.name }.trim()
+                                val key = CustomConfigStore.buildCanonicalTrackKey(art, song.title)
+                                !song.isUnavailable &&
+                                    song.id !in excludeIds &&
+                                    (key.isBlank() || key !in excludeTrackKeys) &&
+                                    isCandidateFeedbackClean(song, respectPlayedCooldown = true)
+                            }.distinctBy { it.id }
+                            .map(::withFallbackCover)
+                            .take(targetCount)
+                    if (filtered.isEmpty()) {
+                        error("YouTube Music радио не вернуло новых треков")
+                    }
+                    filtered
+                }
+            }
+
+            WaveSource.GEMINI -> Result.success(emptyList())
+        }
+
+    private suspend fun resolveExternalSuggestions(
+        rawSuggestions: List<AiTrackSuggestion>,
+        cfg: CustomAppConfig,
+        targetCount: Int,
+        excludeIds: Set<String>,
+        excludeTrackKeys: Set<String>,
+        showUiProgress: Boolean,
+        onEarlyBatchReady: ((List<SongItem>) -> Unit)?,
+    ): List<SongItem> {
+        val clean =
+            filterSuggestionsByFeedback(rawSuggestions, respectPlayedCooldown = true)
+                .filter { sug ->
+                    val k = CustomConfigStore.buildCanonicalTrackKey(sug.artist, sug.title)
+                    k.isBlank() || k !in excludeTrackKeys
+                }
+        if (clean.isEmpty()) return emptyList()
+
+        if (onEarlyBatchReady != null && clean.size >= EARLY_BATCH_TRIGGER_MIN) {
+            val starterBatch = clean.take(EARLY_STARTER_COUNT + 2)
+            val tailBatch = clean.drop(starterBatch.size)
+            val starterResolved =
+                resolveWaveCandidates(
+                    suggestions = starterBatch,
+                    maxResults = EARLY_STARTER_COUNT + 2,
+                    strictEra = WaveEra.ANY,
+                    maxAgeDays = ANY_FRESH_QUOTA_MAX_AGE_DAYS,
+                    knownReleaseDates = emptyMap(),
+                    balanceLanguages = false,
+                ).filter { cand ->
+                    val art = cand.song.artists.joinToString(", ") { it.name }.trim()
+                    val k = CustomConfigStore.buildCanonicalTrackKey(art, cand.song.title)
+                    cand.song.id !in excludeIds &&
+                        (k.isBlank() || k !in excludeTrackKeys) &&
+                        isCandidateFeedbackClean(cand.song, respectPlayedCooldown = true)
+                }
+            val earlyPicked = starterResolved.map { withFallbackCover(it.song) }.take(EARLY_STARTER_COUNT)
+            if (earlyPicked.size >= 2) {
+                isEarlyBatchPending = true
+                if (showUiProgress) {
+                    _statusText.value = null
+                    _isGeneratingWave.value = false
+                }
+                onEarlyBatchReady(earlyPicked)
+            }
+            val earlyIds = earlyPicked.mapTo(HashSet()) { it.id }
+            val tailResolved =
+                if (tailBatch.isNotEmpty()) {
+                    resolveWaveCandidates(
+                        suggestions = tailBatch,
+                        maxResults = (targetCount - earlyPicked.size + 4).coerceAtLeast(6),
+                        strictEra = WaveEra.ANY,
+                        maxAgeDays = ANY_FRESH_QUOTA_MAX_AGE_DAYS,
+                        knownReleaseDates = emptyMap(),
+                        balanceLanguages = false,
+                    ).filter { cand ->
+                        val art = cand.song.artists.joinToString(", ") { it.name }.trim()
+                        val k = CustomConfigStore.buildCanonicalTrackKey(art, cand.song.title)
+                        cand.song.id !in excludeIds &&
+                            cand.song.id !in earlyIds &&
+                            (k.isBlank() || k !in excludeTrackKeys) &&
+                            isCandidateFeedbackClean(cand.song, respectPlayedCooldown = true)
+                    }
+                } else {
+                    emptyList()
+                }
+            val remainingStarter = starterResolved.filter { it.song.id !in earlyIds }
+            val tailSongs = (remainingStarter + tailResolved).distinctBy { it.song.id }.map { withFallbackCover(it.song) }
+            return (earlyPicked + tailSongs).distinctBy { it.id }.take(targetCount)
+        }
+
+        return resolveWaveCandidates(
+            suggestions = clean,
+            maxResults = targetCount + 2,
+            strictEra = WaveEra.ANY,
+            maxAgeDays = ANY_FRESH_QUOTA_MAX_AGE_DAYS,
+            knownReleaseDates = emptyMap(),
+            balanceLanguages = false,
+        ).filter { cand ->
+            val art = cand.song.artists.joinToString(", ") { it.name }.trim()
+            val k = CustomConfigStore.buildCanonicalTrackKey(art, cand.song.title)
+            cand.song.id !in excludeIds &&
+                (k.isBlank() || k !in excludeTrackKeys) &&
+                isCandidateFeedbackClean(cand.song, respectPlayedCooldown = true)
+        }.map { withFallbackCover(it.song) }
+            .distinctBy { it.id }
+            .take(targetCount)
+    }
+
     private suspend fun generateGraphFallbackSongs(
         cfg: CustomAppConfig,
         seedSong: SongItem?,

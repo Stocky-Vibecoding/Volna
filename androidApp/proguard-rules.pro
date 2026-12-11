@@ -22,3 +22,9 @@
 
 # Keep custom fork classes and enums used dynamically or via Koin/serialization.
 -keep class com.metrolist.android.custom.** { *; }
+
+# TDLib is reached through JNI, so its classes and native callbacks must survive R8.
+-keep class org.drinkless.tdlib.** { *; }
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}

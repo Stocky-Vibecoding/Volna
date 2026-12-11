@@ -266,7 +266,7 @@ android {
 
         buildConfigField("Long", "DISCORD_APP_ID", "1447278780795064401L")
         buildConfigField("Boolean", "UPDATER_ENABLED", "false")
-        buildConfigField("Int", "TG_API_ID", tgApiId.toString())
+        buildConfigField("int", "TG_API_ID", tgApiId.toString())
         buildConfigField("String", "TG_API_HASH", "\"$tgApiHash\"")
         buildConfigField("String", "BUNDLED_LANGUAGE_TAGS", "\"${bundledLanguageTags.joinToString(",")}\"")
     }
@@ -495,6 +495,7 @@ dependencies {
     implementation(libs.ktor.client.cio)
     implementation(libs.ktor.client.websockets)
     implementation(libs.okhttp)
+    implementation(libs.tdlib)
     implementation(libs.splashscreen)
 
     releaseImplementation(libs.sentry.android.ndk)
