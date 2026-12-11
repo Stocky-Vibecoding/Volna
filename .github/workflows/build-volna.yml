@@ -1,0 +1,158 @@
+name: Build & Release Volna APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Опубликовать APK в GitHub Releases'
+        type: boolean
+        default: true
+      release_tag:
+        description: 'Тег релиза (опционально, по умолчанию v<appVersion>)'
+        type: string
+        required: false
+        default: ''
+      release_name:
+        description: 'Заголовок релиза (опционально)'
+        type: string
+        required: false
+        default: ''
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: build-volna-${{ github.ref }}
+      cancel-in-progress: true
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare persistent Volna signing keystore
+        run: |
+          mkdir -p ~/.android .github/signing
+          if [ -f .github/signing/volna.keystore ]; then
+            cp .github/signing/volna.keystore ~/.android/debug.keystore
+          else
+            keytool -genkey -v \
+              -keystore .github/signing/volna.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Volna Release,O=Volna,C=RU"
+            cp .github/signing/volna.keystore ~/.android/debug.keystore
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f .github/signing/volna.keystore
+            git commit -m "chore: persist Volna signing keystore [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+
+      - name: Build Volna APK (customRelease)
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :androidApp:assembleCustomRelease
+
+      - name: Package APK files
+        run: |
+          APK_SRC=$(find androidApp/build/outputs/apk/customRelease -type f -name "*.apk" | head -n 1)
+          if [ -z "$APK_SRC" ]; then
+            echo "Volna APK not found!"
+            exit 1
+          fi
+          APP_VERSION=$(grep -E '^appVersion=' gradle.properties | cut -d'=' -f2 | tr -d '\r')
+          mkdir -p dist
+          cp "$APK_SRC" "dist/Volna.apk"
+          cp "$APK_SRC" "dist/Volna-v${APP_VERSION}.apk"
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
+          ls -lh dist/
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: volna-apk
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: >-
+          github.event_name == 'push' ||
+          (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_TITLE: ${{ inputs.release_name }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v${APP_VERSION}"
+          fi
+
+          if [ -n "$INPUT_TITLE" ]; then
+            TITLE="$INPUT_TITLE"
+          else
+            TITLE="Volna ${TAG}"
+          fi
+
+          cat <<'EOF' > release_notes.md
+          ## Volna v1.0.0 — первый самостоятельный релиз
+
+          **Яндекс.Музыка · ВКонтакте · Deezer · YouTube Music · «Моя волна» · Динамический цвет интерфейса · Офлайн-кэш 4 ГБ**
+
+          ### Что в релизе `v1.0.0`
+          - **Новый бренд и отдельное приложение (`com.stocky.volna`):** собственный пакет (ставится рядом с прежними сборками без конфликта), новые векторные иконки Volna (адаптивная, монохром Android 13+, белая иконка уведомлений) и чистая нумерация с `v1.0.0`.
+          - **Android-only чистка репозитория:** вырезаны `iosApp`, `desktopApp`, Linux/macOS-упаковка и 56 лишних локалей (оставлены только русский и английский).
+          - **Гибридный аудиодвижок и волна:** Яндекс.Музыка 320, ВКонтакте (с антицензурой и исправленным входом `m.vk.ru/login`), YouTube Music, эталон Deezer, ИИ-волна с маскотом и динамическая тема от обложки трека.
+          - **Распознавание внутреннего звука (Android 10+):** шазам треков прямо из других приложений и в наушниках через `MediaProjection` с автофолбэком на микрофон.
+          - **Фиксы звука:** запоминание сбоя audio offload по прошивке и автоматический переход на PCM при зависании AAC-трека.
+
+          ### Установка
+          1. Скачай `Volna.apk` (или `Volna-v1.0.0.apk`) ниже и установи на Android 7.0+.
+          2. Для переноса данных со старой сборки экспортируй `.json` бэкап и загрузи его в настройках **Volna**.
+
+          ---
+          <sub>Основано на <a href="https://github.com/MetrolistGroup/Metrolist">Metrolist</a> (GPL-3.0).</sub>
+          EOF
+          printf '\n<sub>Сборка #%s · Коммит `%s`</sub>\n' "${GITHUB_RUN_NUMBER}" "${GITHUB_SHA:0:7}" >> release_notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "dist/Volna.apk" "dist/Volna-v${APP_VERSION}.apk" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file release_notes.md --latest
+          else
+            gh release create "$TAG" "dist/Volna.apk" "dist/Volna-v${APP_VERSION}.apk" \
+              --title "$TITLE" \
+              --notes-file release_notes.md \
+              --latest
+          fi

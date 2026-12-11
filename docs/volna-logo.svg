@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E1442" />
+      <stop offset="52%" stop-color="#0E1838" />
+      <stop offset="100%" stop-color="#071022" />
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="46%" r="44%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.28" />
+      <stop offset="58%" stop-color="#8B5CF6" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#071022" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="wave" x1="0%" y1="30%" x2="100%" y2="70%">
+      <stop offset="0%" stop-color="#2EE6D6" />
+      <stop offset="50%" stop-color="#4FA8FF" />
+      <stop offset="100%" stop-color="#B36BFF" />
+    </linearGradient>
+    <linearGradient id="crest" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#67F5E8" />
+      <stop offset="100%" stop-color="#C084FC" />
+    </linearGradient>
+  </defs>
+
+  <rect width="256" height="256" rx="60" fill="url(#bg)" />
+  <circle cx="128" cy="120" r="106" fill="url(#glow)" />
+
+  <path
+    d="M52 122 C68 92 86 92 100 124 L119 162 C124 172 133 172 138 162 L160 112 C172 88 188 92 204 122"
+    fill="none"
+    stroke="#38BDF8"
+    stroke-opacity="0.28"
+    stroke-width="26"
+    stroke-linecap="round"
+    stroke-linejoin="round" />
+
+  <path
+    d="M56 116 C70 90 86 92 98 118 L120 163 C124 172 133 172 137 163 L164 107 C175 84 189 88 200 113"
+    fill="none"
+    stroke="url(#wave)"
+    stroke-width="16"
+    stroke-linecap="round"
+    stroke-linejoin="round" />
+
+  <path
+    d="M101 91 C112 77 126 77 137 91"
+    fill="none"
+    stroke="url(#crest)"
+    stroke-opacity="0.92"
+    stroke-width="9.5"
+    stroke-linecap="round" />
+</svg>
