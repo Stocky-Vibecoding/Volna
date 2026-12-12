@@ -179,7 +179,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
-private object WaveRoadWarmupRunner {
+internal object WaveRoadWarmupRunner {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _progress = MutableStateFlow(WaveWarmupProgress(done = 0, total = 0, isRunning = false))
     val progress: StateFlow<WaveWarmupProgress> = _progress.asStateFlow()
