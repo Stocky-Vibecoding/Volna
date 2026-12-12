@@ -291,9 +291,9 @@ internal fun FullscreenThumbnailBackground(
     var canvasFrame by remember(animatedCoverUrl, canvasKey, canvasContent != null) { mutableStateOf<ImageBitmap?>(null) }
     // Reading the bitmap here would recompose the whole background for every video frame.
     val hasClipFrame by remember(animatedCoverUrl, canvasKey, canvasContent != null) { derivedStateOf { canvasFrame != null } }
-    val clipBleedAlpha by animateFloatAsState(if (hasClipFrame) 1f else 0f, tween(CANVAS_CROSSFADE_DURATION_MS))
+    val clipBleedAlpha by animateFloatAsState(if (hasClipFrame) 1f else 0f, tween(300))
     val videoVisible by key(thumbnailUrl, canvasKey, animatedCoverUrl) {
-        animateFloatAsState(if (canvasReady || coverReady) 1f else 0f, tween(CANVAS_CROSSFADE_DURATION_MS))
+        animateFloatAsState(if (canvasReady || coverReady) 1f else 0f, tween(300))
     }
     val hasVideo = animatedCoverUrl != null || canvasContent != null
     val rawStart = transitionBounds?.bottomTransitionStartFraction ?: 0.58f
@@ -509,7 +509,7 @@ private fun LandscapeFullscreenThumbnailBackground(
     var coverReady by remember(thumbnailUrl, animatedCoverUrl) { mutableStateOf(false) }
     var canvasFrame by remember(animatedCoverUrl, canvasKey, canvasContent != null) { mutableStateOf<ImageBitmap?>(null) }
     val videoVisible by key(thumbnailUrl, canvasKey, animatedCoverUrl) {
-        animateFloatAsState(if (canvasReady || coverReady) 1f else 0f, tween(CANVAS_CROSSFADE_DURATION_MS))
+        animateFloatAsState(if (canvasReady || coverReady) 1f else 0f, tween(300))
     }
     val hasVideo = animatedCoverUrl != null || canvasContent != null
 

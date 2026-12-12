@@ -6,7 +6,6 @@ import androidx.media3.common.Player
 import com.metrolist.android.custom.AiWaveEngine
 import com.metrolist.android.custom.CustomConfigStore
 import com.metrolist.android.custom.CustomMediaCacheManager
-import com.metrolist.shared.api.musicvideo.MusicVideoResolver
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.canSwitchToAudioTrack
 import com.metrolist.shared.model.isPodcast
@@ -54,7 +53,6 @@ internal class AndroidQueueTransitions(
     private val player: AndroidPlaybackPlayer,
     private val scope: CoroutineScope,
     private val audioCacheManager: AudioCacheManager,
-    private val musicVideoResolver: MusicVideoResolver,
     private val queue: AndroidQueueCoordinator,
     private val fetchPlaybackResource: suspend (SongItem, Boolean) -> PlaybackResource?,
     private val onPreloadFailure: suspend (PlaybackResource, SongItem, Boolean, Throwable) -> Unit,
@@ -343,7 +341,6 @@ internal class AndroidQueueTransitions(
                                 guestPlaybackLocked = false,
                             ),
                         isCounterpartAllowed = { !BlockedContent.isBlocked(it) },
-                        resolveMusicTrack = musicVideoResolver::resolveMusicTrack,
                     )
                 var playbackSong = selection.song
                 var playbackPositionMs = selection.positionMs

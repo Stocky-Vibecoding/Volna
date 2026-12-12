@@ -1644,23 +1644,7 @@ fun PlayerScreen(
                                                                 onSeek = onArtworkSeek,
                                                             ),
                                                 ) {
-                                                    if (showVideoSurface) {
-                                                        platform.MusicVideoSurface(
-                                                            cornerRadius = 0.dp,
-                                                            fillContainer = true,
-                                                            showControls = true,
-                                                            useSurfaceView = false,
-                                                            onFullscreenClick = onToggleFullscreen,
-                                                            onPiPClick = {
-                                                                platform.enterPictureInPicture(
-                                                                    isPlaying = isPlaying,
-                                                                    hasVideo = true,
-                                                                )
-                                                            },
-                                                            modifier =
-                                                                Modifier.requiredWidthIn(max = windowWidth),
-                                                        )
-                                                    } else if (
+                                                    if (
                                                         !usesFullscreenThumbnail &&
                                                         !usesCanvasThumbnail &&
                                                         !artworkBesideTitle &&

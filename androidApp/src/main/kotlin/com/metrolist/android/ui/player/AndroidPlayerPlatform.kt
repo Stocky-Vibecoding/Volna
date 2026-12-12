@@ -82,7 +82,7 @@ class AndroidPlayerPlatform(
     private val playerConnection: PlayerConnection,
 ) : PlayerPlatform {
     override val supportsPictureInPicture = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-    override val supportsVideoPlayback = true
+    override val supportsVideoPlayback = false
 
     @Composable
     override fun isTouchExplorationEnabled(): Boolean {
@@ -176,31 +176,6 @@ class AndroidPlayerPlatform(
             isPlaying = isPlaying,
             videoSize = videoPlayer?.videoSize,
             hasVideo = hasVideo && videoPlayer != null,
-        )
-    }
-
-    @Composable
-    override fun MusicVideoSurface(
-        modifier: Modifier,
-        cornerRadius: Dp,
-        fillContainer: Boolean,
-        showControls: Boolean,
-        useSurfaceView: Boolean,
-        onFullscreenClick: (() -> Unit)?,
-        onPiPClick: (() -> Unit)?,
-    ) {
-        val isConnected by playerConnection.isConnected.collectAsState()
-        val song by playerConnection.currentSong.collectAsState()
-        MusicVideoSurface(
-            player = if (isConnected) playerConnection.videoPlayer else null,
-            artworkUrl = song?.thumbnail,
-            modifier = modifier,
-            cornerRadius = cornerRadius,
-            fillContainer = fillContainer,
-            useSurfaceView = useSurfaceView,
-            showControls = showControls,
-            onFullscreenClick = onFullscreenClick,
-            onPiPClick = onPiPClick.takeIf { supportsPictureInPicture },
         )
     }
 

@@ -87,7 +87,6 @@ val viewModelsModule =
                 platformContext = androidContext().applicationContext,
                 platform = AndroidPlayerPlatformServices(androidContext().applicationContext, get()),
                 lyricsRepository = get(),
-                musicVideoResolver = get(),
                 viewModelScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
             )
         }

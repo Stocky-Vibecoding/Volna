@@ -1,7 +1,6 @@
 package com.metrolist.android.playback
 
 import com.metrolist.shared.api.SongPlayerInformation
-import com.metrolist.shared.api.musicvideo.MusicTrackResult
 import com.metrolist.shared.model.ArtistTiny
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.canSwitchToAudioTrack
@@ -148,40 +147,10 @@ internal fun isCurrentQueuePlaybackTarget(
 internal suspend fun resolveAndroidAudioTrackSelection(
     sourceSong: SongItem,
     positionMs: Long,
-    wantVideo: Boolean,
+    @Suppress("UNUSED_PARAMETER") wantVideo: Boolean,
     cachedAudio: PlaybackResource? = null,
-    sourceIsDownloaded: Boolean = false,
-    allowCounterpartLookup: Boolean = true,
-    isCounterpartAllowed: (SongItem) -> Boolean = { true },
-    lookupTimeoutMs: Long = ANDROID_MUSIC_TRACK_LOOKUP_TIMEOUT_MS,
-    resolveMusicTrack: suspend (SongItem) -> MusicTrackResult,
-): AndroidAudioTrackSelection {
-    val sourceSelection = AndroidAudioTrackSelection(sourceSong, positionMs.coerceAtLeast(0L), cachedAudio)
-    if (wantVideo || !allowCounterpartLookup || !sourceSong.canSwitchToAudioTrack ||
-        (sourceIsDownloaded && cachedAudio?.videoId == sourceSong.id)
-    ) {
-        return sourceSelection
-    }
-
-    val counterpart =
-        try {
-            withTimeoutOrNull(lookupTimeoutMs) { resolveMusicTrack(sourceSong) } as? MusicTrackResult.Found
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            null
-        } ?: return sourceSelection
-    if (!isCounterpartAllowed(counterpart.song)) return sourceSelection
-
-    val song =
-        applyAudioTrackMetadata(
-            song = counterpart.song,
-            queueSourceTitle = sourceSong.queueSourceTitle,
-            customTitle = sourceSong.customTitle ?: counterpart.song.customTitle,
-            customArtist = sourceSong.customArtist ?: counterpart.song.customArtist,
-        )
-    val mappedPositionMs = counterpart.positionMap?.mapPosition(positionMs) ?: positionMs.coerceAtLeast(0L)
-    val targetDurationMs = song.duration?.takeIf { it > 0L }?.times(1_000L)
-    val targetPositionMs = targetDurationMs?.let { mappedPositionMs.coerceIn(0L, it - 1L) } ?: mappedPositionMs
-    return AndroidAudioTrackSelection(song, targetPositionMs, cachedAudio?.takeIf { it.videoId == song.id })
-}
+    @Suppress("UNUSED_PARAMETER") sourceIsDownloaded: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") allowCounterpartLookup: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") isCounterpartAllowed: (SongItem) -> Boolean = { true },
+    @Suppress("UNUSED_PARAMETER") lookupTimeoutMs: Long = ANDROID_MUSIC_TRACK_LOOKUP_TIMEOUT_MS,
+): AndroidAudioTrackSelection = AndroidAudioTrackSelection(sourceSong, positionMs.coerceAtLeast(0L), cachedAudio)

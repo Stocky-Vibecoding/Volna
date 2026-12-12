@@ -189,7 +189,6 @@ import com.metrolist.android.ui.components.calculateNavigationContentInset
 import com.metrolist.android.ui.components.shouldUseDesktopCaption
 import com.metrolist.android.ui.components.shouldUseDesktopMiniPlayer
 import com.metrolist.android.ui.player.AndroidPlayerPlatform
-import com.metrolist.android.ui.player.MusicVideoSurface
 import com.metrolist.android.ui.player.PictureInPictureHelper
 import com.metrolist.android.ui.screens.AboutArtistScreen
 import com.metrolist.android.ui.screens.AlbumScreen
@@ -1769,25 +1768,12 @@ fun MetrolistApp(
                                     .background(Color.Black),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (hasVideo && videoPlayer != null) {
-                                MusicVideoSurface(
-                                    player = videoPlayer,
-                                    artworkUrl = currentSong?.thumbnail,
-                                    modifier = Modifier.fillMaxSize(),
-                                    fillContainer = true,
-                                    useSurfaceView = true,
-                                    showControls = false,
-                                    isPip = true,
-                                    cornerRadius = 0.dp,
-                                )
-                            } else {
-                                AsyncImage(
-                                    url = currentSong?.thumbnail,
-                                    contentDescription = currentSong?.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
+                            AsyncImage(
+                                url = currentSong?.thumbnail,
+                                contentDescription = currentSong?.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
                     }
                 }

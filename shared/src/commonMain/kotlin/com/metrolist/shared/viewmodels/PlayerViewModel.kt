@@ -13,12 +13,7 @@ import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.shared.api.isLiveLyricsVideo
 import com.metrolist.shared.api.lyrics.LyricsTranslationFailure
 import com.metrolist.shared.api.lyrics.LyricsUtils
-import com.metrolist.shared.api.lyrics.MusicVideoLyricsRetimer
 import com.metrolist.shared.api.lyrics.lyricsTimingKind
-import com.metrolist.shared.api.musicvideo.CounterpartPositionMap
-import com.metrolist.shared.api.musicvideo.MusicTrackResult
-import com.metrolist.shared.api.musicvideo.MusicVideoResolver
-import com.metrolist.shared.api.musicvideo.MusicVideoResult
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.unknown
 import com.metrolist.shared.model.AgentInfo
@@ -134,7 +129,6 @@ class PlayerViewModel(
     private val platformContext: PlatformContext,
     private val platform: PlayerPlatformServices,
     private val lyricsRepository: LyricsRepository,
-    private val musicVideoResolver: MusicVideoResolver,
     private val viewModelScope: CoroutineScope,
 ) {
     private val _uiState = MutableStateFlow(PlayerUiState())
@@ -224,20 +218,11 @@ class PlayerViewModel(
                     manualAiTranslationEnabled = if (isNewSong) false else _uiState.value.manualAiTranslationEnabled,
                     lyricsTranslationProgress = if (isNewSong) LyricsTranslationProgress() else _uiState.value.lyricsTranslationProgress,
                     mvVideoId = if (isNewSong) null else _uiState.value.mvVideoId,
-                    mvPositionMap = if (isNewSong) null else _uiState.value.mvPositionMap,
-                    mvLyricsRetimed = if (isNewSong) false else _uiState.value.mvLyricsRetimed,
+                    mvLyricsRetimed = false,
                     counterpartTrackId = if (isNewSong) null else _uiState.value.counterpartTrackId,
-                    isVideoAvailable =
-                        if (isNewSong) {
-                            song?.let {
-                                it.isVideoSong || it.canSwitchToMusicVideo || it.isPodcast
-                            } == true
-                        } else {
-                            _uiState.value.isVideoAvailable
-                        },
+                    isVideoAvailable = false,
                 )
             if (isNewSong) {
-                song?.takeIf { it.isVideoSong }?.let { fetchCounterpart(it) }
                 song?.takeIf { it.album?.id == null }?.let(::fetchAlbum)
             }
         }.launchIn(viewModelScope)
@@ -396,35 +381,6 @@ class PlayerViewModel(
                                     album = album.name,
                                 ),
                         )
-                }
-            }
-    }
-
-    private fun fetchCounterpart(song: SongItem) {
-        counterpartFetchJob?.cancel()
-        counterpartFetchJob =
-            viewModelScope.launch {
-                if (song.isVideoSong) {
-                    _uiState.value = _uiState.value.copy(isVideoAvailable = true)
-                    val result = musicVideoResolver.resolveMusicTrack(song)
-                    if (result is MusicTrackResult.Found && _uiState.value.currentSong?.id == song.id) {
-                        val track = result.song
-                        _uiState.value =
-                            _uiState.value.copy(
-                                counterpartTrackId = track.id,
-                                mvVideoId = song.id,
-                                mvPositionMap = result.positionMap?.reversed(),
-                                currentSong =
-                                    _uiState.value.currentSong?.copy(
-                                        album = track.album?.name ?: _uiState.value.currentSong?.album,
-                                        albumId = track.album?.id ?: _uiState.value.currentSong?.albumId,
-                                    ),
-                            )
-                        if (!_uiState.value.isVideoModeActive) {
-                            syncLyricsOffsetForVideoMode(song.id, false)
-                        }
-                    }
-                    retimeLyricsIfVideoModeActive(song.id)
                 }
             }
     }
@@ -997,204 +953,11 @@ class PlayerViewModel(
     ): Boolean = requestId == lyricsRequestId && _uiState.value.currentSong?.id == songId
 
     private fun retimeLyricsIfVideoModeActive(
-        songId: String,
-        forceAiTranslation: Boolean = _uiState.value.manualAiTranslationEnabled,
-        requestId: Long = lyricsRequestId,
-        skipCache: Boolean = false,
-    ) {
-        if (lyricsRequestCacheOnly || !isCurrentLyricsRequest(songId, requestId)) return
-        val currentSong = _uiState.value.currentSong ?: return
-        val rawLyrics = _uiState.value.rawLyrics ?: return
-        val isVideoContext = _uiState.value.isVideoModeActive || currentSong.isVideoSong
-        val isUserSelected = _uiState.value.lyricsUserSelected
-        retimeLyricsJob?.cancel()
-        if (isUserSelected && currentSong.isVideoSong) return
-
-        Logger.d(
-            TAG,
-            "[LyricsRetimer] retimeLyricsIfVideoModeActive: songId=$songId, isVideoContext=$isVideoContext, " +
-                "isVideoModeActive=${_uiState.value.isVideoModeActive}, isVideoSong=${currentSong.isVideoSong}, " +
-                "alreadyRetimed=${_uiState.value.mvLyricsRetimed}",
-        )
-
-        if (!isVideoContext) {
-            if (_uiState.value.mvLyricsRetimed && !currentSong.isVideoSong) {
-                Logger.d(
-                    TAG,
-                    "[LyricsRetimer] restoring original studio lyrics timing for $songId",
-                )
-                retimeLyricsJob =
-                    viewModelScope.launch {
-                        val lyricsDoc =
-                            withContext(Dispatchers.Default) {
-                                LyricsUtils.parseMlxDocument(rawLyrics)
-                            } ?: return@launch
-                        val parsedLyrics = lyricsDoc.lines
-                        val enrichedLyrics =
-                            enrichLyrics(songId, parsedLyrics, requestId, forceAiTranslation)
-                        currentCoroutineContext().ensureActive()
-                        if (isCurrentLyricsRequest(songId, requestId)) {
-                            _uiState.value =
-                                _uiState.value.copy(
-                                    lyrics = enrichedLyrics,
-                                    lyricsProvider = lyricsProviderLabel(_uiState.value.rawLyricsProvider, lyricsDoc),
-                                    lyricsMeta = lyricsDoc.meta,
-                                    lyricsAgents = lyricsDoc.agents,
-                                    lyricsSongwriters =
-                                        lyricsDoc.song.songwriters.takeIf { it.isNotEmpty() } ?: _uiState.value.lyricsSongwriters,
-                                    mvLyricsRetimed = false,
-                                )
-                        }
-                    }
-            }
-            return
-        }
-
-        retimeLyricsJob =
-            viewModelScope.launch {
-                val lyricsDoc =
-                    withContext(Dispatchers.Default) {
-                        LyricsUtils.parseMlxDocument(rawLyrics)
-                    } ?: return@launch
-                if (lyricsDoc.meta.ignoreRetiming) {
-                    Logger.d(TAG, "[LyricsRetimer] skipping retiming because ignoreRetiming is true")
-                    return@launch
-                }
-                var positionMap = _uiState.value.mvPositionMap
-                if (positionMap == null && _uiState.value.mvVideoId == null && !currentSong.isVideoSong) {
-                    val resolved = runCatching { musicVideoResolver.resolveMusicVideo(currentSong.toSongItem()) }.getOrNull()
-                    if (resolved is MusicVideoResult.Found) {
-                        positionMap = resolved.positionMap
-                        if (isCurrentLyricsRequest(songId, requestId)) {
-                            _uiState.value =
-                                _uiState.value.copy(
-                                    mvVideoId = resolved.videoId,
-                                    mvPositionMap = resolved.positionMap,
-                                )
-                            if (_uiState.value.isVideoModeActive) {
-                                syncLyricsOffsetForVideoMode(songId, true)
-                            }
-                        }
-                    }
-                }
-
-                val videoId =
-                    if (currentSong.isVideoSong) {
-                        currentSong.id
-                    } else {
-                        _uiState.value.mvVideoId ?: currentSong.id
-                    }
-                val videoLyrics =
-                    if (isUserSelected) {
-                        null
-                    } else {
-                        lyricsRepository.getVideoSpecificLyrics(
-                            videoId = videoId,
-                            title = currentSong.title,
-                            artist = currentSong.artists.joinToString { it.name },
-                            duration = currentSong.duration,
-                            album = currentSong.album,
-                            skipCache = skipCache,
-                        )
-                    }
-                val videoLyricsDoc =
-                    videoLyrics?.let { result ->
-                        withContext(Dispatchers.Default) { LyricsUtils.parseMlxDocument(result.lyrics) }
-                    }
-                if (videoLyrics != null && videoLyricsDoc?.lines?.isNotEmpty() == true &&
-                    (
-                        videoLyrics.isUserSelected || isLocalLyricsProvider(videoLyrics.provider) ||
-                            (videoLyrics.lyrics == rawLyrics && videoLyrics.provider == _uiState.value.rawLyricsProvider) ||
-                            prefersLyrics(videoLyrics, LyricsWithProvider(rawLyrics, _uiState.value.rawLyricsProvider.orEmpty()))
-                    )
-                ) {
-                    val enrichedVideoLyrics = enrichLyrics(songId, videoLyricsDoc.lines, requestId, forceAiTranslation)
-                    currentCoroutineContext().ensureActive()
-                    if (isCurrentLyricsRequest(songId, requestId)) {
-                        _uiState.value =
-                            _uiState.value.copy(
-                                lyrics = enrichedVideoLyrics,
-                                lyricsAgents = videoLyricsDoc.agents,
-                                lyricsSongwriters =
-                                    videoLyricsDoc.song.songwriters.takeIf { it.isNotEmpty() } ?: _uiState.value.lyricsSongwriters,
-                                lyricsProvider = lyricsProviderLabel(videoLyrics.provider, videoLyricsDoc),
-                                lyricsMeta = videoLyricsDoc.meta,
-                                mvLyricsRetimed = true,
-                            )
-                    }
-                    Logger.d(TAG, "[LyricsRetimer] using video-specific lyrics from ${videoLyrics.provider} for $videoId")
-                    return@launch
-                }
-
-                if (lyricsTimingKind(lyricsDoc.lines) == LyricsTimingKind.UNSYNCED) return@launch
-
-                val mapRetimedDoc =
-                    positionMap?.let {
-                        Logger.d(
-                            TAG,
-                            "[LyricsRetimer] applying CounterpartPositionMap",
-                        )
-                        withContext(Dispatchers.Default) {
-                            MusicVideoLyricsRetimer.retimeLyricsWithPositionMap(lyricsDoc, it)
-                        }
-                    }
-
-                if (mapRetimedDoc != null) {
-                    applyRetimedLyrics(songId, requestId, forceAiTranslation, mapRetimedDoc)
-                }
-
-                val subtitleRetimedDoc =
-                    lyricsRepository.getRetimedMvLyrics(
-                        videoId = videoId,
-                        richLyrics = lyricsDoc,
-                        title = currentSong.title,
-                        artist = currentSong.artists.joinToString { it.name },
-                        duration = currentSong.duration,
-                        album = currentSong.album,
-                        minimumScore =
-                            if (mapRetimedDoc != null) {
-                                MusicVideoLyricsRetimer.SCORE_PRECISE_CONFIDENCE
-                            } else {
-                                MusicVideoLyricsRetimer.SCORE_MEDIUM_CONFIDENCE
-                            },
-                    )
-
-                if (subtitleRetimedDoc != null) {
-                    applyRetimedLyrics(songId, requestId, forceAiTranslation, subtitleRetimedDoc)
-                } else if (mapRetimedDoc == null) {
-                    Logger.d(
-                        TAG,
-                        "[LyricsRetimer] retimedDoc is null or song changed (currentSong=${_uiState.value.currentSong?.id})",
-                    )
-                }
-            }
-    }
-
-    private suspend fun applyRetimedLyrics(
-        songId: String,
-        requestId: Long,
-        forceAiTranslation: Boolean,
-        retimedDoc: MlxDocument,
-    ) {
-        if (!isCurrentLyricsRequest(songId, requestId)) return
-        Logger.d(
-            TAG,
-            "[LyricsRetimer] successfully retimed ${retimedDoc.lines.size} lines for $songId",
-        )
-        val enrichedRetimed = enrichLyrics(songId, retimedDoc.lines, requestId, forceAiTranslation)
-        currentCoroutineContext().ensureActive()
-        if (isCurrentLyricsRequest(songId, requestId)) {
-            _uiState.value =
-                _uiState.value.copy(
-                    lyrics = enrichedRetimed,
-                    lyricsAgents = retimedDoc.agents,
-                    lyricsMeta = retimedDoc.meta,
-                    lyricsSongwriters =
-                        retimedDoc.song.songwriters.takeIf { it.isNotEmpty() } ?: _uiState.value.lyricsSongwriters,
-                    mvLyricsRetimed = true,
-                )
-        }
-    }
+        @Suppress("UNUSED_PARAMETER") songId: String,
+        @Suppress("UNUSED_PARAMETER") forceAiTranslation: Boolean = false,
+        @Suppress("UNUSED_PARAMETER") requestId: Long = lyricsRequestId,
+        @Suppress("UNUSED_PARAMETER") skipCache: Boolean = false,
+    ) = Unit
 
     fun loadLyricsProviderResults(
         songId: String,
@@ -1491,7 +1254,6 @@ class PlayerViewModel(
         val isVideoAvailable: Boolean = false,
         val isSubtitleActive: Boolean = false,
         val mvVideoId: String? = null,
-        val mvPositionMap: CounterpartPositionMap? = null,
         val counterpartTrackId: String? = null,
         val mvLyricsRetimed: Boolean = false,
     ) {

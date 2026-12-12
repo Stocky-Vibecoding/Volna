@@ -42,17 +42,6 @@ interface PlayerPlatform {
     )
 
     @Composable
-    fun MusicVideoSurface(
-        modifier: Modifier,
-        cornerRadius: Dp,
-        fillContainer: Boolean,
-        showControls: Boolean,
-        useSurfaceView: Boolean,
-        onFullscreenClick: (() -> Unit)?,
-        onPiPClick: (() -> Unit)?,
-    )
-
-    @Composable
     fun PlayerMenu(
         viewModel: PlayerViewModel,
         onDismiss: () -> Unit,

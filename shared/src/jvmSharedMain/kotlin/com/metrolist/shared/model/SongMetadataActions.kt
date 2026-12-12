@@ -1,6 +1,5 @@
 package com.metrolist.shared.model
 
-import com.metrolist.shared.api.musicvideo.MusicVideoResolver
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.daos.SongCustomMetadata
 import com.metrolist.shared.db.entities.ArtistEntity
@@ -42,7 +41,6 @@ suspend fun editSongMetadata(
 
 suspend fun refetchSongMetadata(
     database: MusicDatabase,
-    musicVideoResolver: MusicVideoResolver,
     song: SongItem,
     metadataLoader: suspend (String) -> SongItem? = GlobalYouTubeRepository.instance::getSongMetadata,
 ): SongItem? {
@@ -50,7 +48,6 @@ suspend fun refetchSongMetadata(
         database.dao().songCustomMetadata(song.id)
             ?: SongCustomMetadata(song.customTitle, song.customArtist)
     val refreshed = metadataLoader(song.id) ?: return null
-    musicVideoResolver.evictMapping(song)
     val stored =
         database.withDatabaseTransaction {
             val dao = database.dao()

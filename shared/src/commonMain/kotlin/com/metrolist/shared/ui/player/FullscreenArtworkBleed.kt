@@ -142,8 +142,8 @@ internal fun FullscreenArtworkBleed(
                 if (bleedCache.size > BLEED_CACHE_SIZE) bleedCache.remove(bleedCache.keys.first())
             }
     }
-    val previewAlpha by animateFloatAsState(if (bleed?.preview != null) 1f else 0f, tween(CANVAS_CROSSFADE_DURATION_MS))
-    val bleedAlpha by animateFloatAsState(if (bleed?.detail != null) 1f else 0f, tween(CANVAS_CROSSFADE_DURATION_MS))
+    val previewAlpha by animateFloatAsState(if (bleed?.preview != null) 1f else 0f, tween(300))
+    val bleedAlpha by animateFloatAsState(if (bleed?.detail != null) 1f else 0f, tween(300))
 
     Canvas(Modifier.fillMaxSize()) {
         bleed?.let { drawRect(it.tone) }

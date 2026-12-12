@@ -4,7 +4,6 @@ import com.metrolist.shared.api.lyrics.LyprioLyricsProvider
 import com.metrolist.shared.api.lyrics.LyricsFetcher
 import com.metrolist.shared.api.lyrics.LyricsTranslationFailure
 import com.metrolist.shared.api.lyrics.LyricsUtils
-import com.metrolist.shared.api.lyrics.MusicVideoLyricsRetimer
 import com.metrolist.shared.api.lyrics.YouTubeLyricsApi
 import com.metrolist.shared.api.lyrics.YouTubeLyricsProvider
 import com.metrolist.shared.api.lyrics.YouTubeSubtitleLyricsProvider
@@ -767,92 +766,6 @@ class LyricsRepository(
 
     private suspend fun savedLyricsOffset(videoId: String): Int =
         databaseDao?.lyricsOffset(videoId) ?: databaseDao?.legacyLyricsOffset(videoId) ?: 0
-
-    suspend fun getRetimedMvLyrics(
-        videoId: String,
-        richLyrics: MlxDocument,
-        title: String? = null,
-        artist: String? = null,
-        duration: Long? = null,
-        album: String? = null,
-        minimumScore: Float = MusicVideoLyricsRetimer.SCORE_MEDIUM_CONFIDENCE,
-    ): MlxDocument? {
-        if (richLyrics.meta.ignoreRetiming || lyricsTimingKind(richLyrics.lines) == LyricsTimingKind.UNSYNCED) return null
-        val unisonResult =
-            try {
-                lyricsClient.getLyrics(
-                    title = title ?: richLyrics.song.title.orEmpty(),
-                    artist = artist ?: richLyrics.song.artist.orEmpty(),
-                    duration = duration,
-                    album = album,
-                    videoId = videoId,
-                    provider = LyricsProvider.UNISON,
-                    isVideoContext = true,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-
-        if (unisonResult != null) {
-            val unisonDoc = withContext(Dispatchers.Default) { LyricsUtils.parseMlxDocument(unisonResult.lyrics) }
-            if (unisonDoc != null) {
-                val retimed =
-                    withContext(Dispatchers.Default) {
-                        MusicVideoLyricsRetimer.retimeLyrics(richLyrics, unisonDoc.toTranscriptCues())
-                    }
-                if (retimed != null && retimed.score >= minimumScore) {
-                    return retimed.document
-                }
-            }
-        }
-
-        val api = youtubeLyricsApi ?: return null
-        val subtitleProvider = YouTubeSubtitleLyricsProvider(api)
-
-        val allCueTracks = subtitleProvider.getAllTranscriptCueTracks(videoId)
-        if (allCueTracks.isEmpty()) return null
-
-        val finalResult =
-            withContext(Dispatchers.Default) {
-                var bestResult: MusicVideoLyricsRetimer.RetimedLyricsResult? = null
-                for (cues in allCueTracks) {
-                    currentCoroutineContext().ensureActive()
-                    val result = MusicVideoLyricsRetimer.retimeLyrics(richLyrics, cues) ?: continue
-                    if (result.score >= minimumScore &&
-                        (bestResult == null || result.score > bestResult.score)
-                    ) {
-                        bestResult = result
-                    }
-                    if (result.score >= MusicVideoLyricsRetimer.SCORE_PRECISE_CONFIDENCE) break
-                }
-                bestResult
-            } ?: return null
-
-        return finalResult.document
-    }
-
-    private fun MlxDocument.toTranscriptCues(): List<YouTubeTranscriptCue> =
-        lines.mapIndexedNotNull { index, line ->
-            val text =
-                line.words
-                    ?.filterNot { it.isBackground }
-                    ?.joinToString("") { it.text + if (it.hasTrailingSpace) " " else "" }
-                    ?.trim()
-                    ?.ifBlank { line.text }
-                    ?: line.text
-            if (text.isBlank() || line.time < 0L) {
-                null
-            } else {
-                val endMs = line.endTime ?: lines.getOrNull(index + 1)?.time ?: (line.time + 5_000L)
-                YouTubeTranscriptCue(
-                    text = text,
-                    startMs = line.time,
-                    durationMs = (endMs - line.time).coerceAtLeast(1L),
-                )
-            }
-        }
 
     suspend fun enrichLyricsEntries(
         @Suppress("UNUSED_PARAMETER") videoId: String,

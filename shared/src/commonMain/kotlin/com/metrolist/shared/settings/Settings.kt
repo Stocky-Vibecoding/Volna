@@ -356,7 +356,7 @@ class Settings(
     var playerThumbnailStyle by preference(PlayerThumbnailStyle.COMPACT)
     var castEnabled by preference(CastEnabledKey, false)
     var showPlayerCastButton by preference(ShowPlayerCastButtonKey, false)
-    var showPlayerVideoButton by preference(ShowPlayerVideoButtonKey, true)
+    var showPlayerVideoButton by preference(ShowPlayerVideoButtonKey, false)
 
     val isPlayerCastButtonVisible: Boolean
         get() = castEnabled && showPlayerCastButton
@@ -707,7 +707,7 @@ class Settings(
     var animatedArtworkCacheSize by preference(AnimatedArtworkCacheSizeKey, 2048)
 
     var musicVideoCacheJson by preference(MusicVideoCacheJsonKey, "{}")
-    var musicVideoPlaybackEnabled by preference(MusicVideoPlaybackEnabledKey, true)
+    var musicVideoPlaybackEnabled by preference(MusicVideoPlaybackEnabledKey, false)
     var musicVideoQuality by preference(MusicVideoQualityKey, MusicVideoQuality.AUTO)
     var youtubeCanvasQuality by preference(YouTubeCanvasQualityKey, MusicVideoQuality.P480)
     var youtubeCanvasMode by preference(YouTubeCanvasModeKey, YouTubeCanvasMode.SHORT_CLIPS)

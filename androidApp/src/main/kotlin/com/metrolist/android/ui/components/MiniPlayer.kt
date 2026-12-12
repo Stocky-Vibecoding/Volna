@@ -111,7 +111,6 @@ import coil3.request.allowHardware
 import coil3.toBitmap
 import com.metrolist.android.LocalPlaylistAdder
 import com.metrolist.android.playback.LocalPlayerConnection
-import com.metrolist.android.ui.player.MusicVideoSurface
 import com.metrolist.android.ui.theme.PlayerColorExtractor
 import com.metrolist.shared.constants.MiniPlayerHeight
 import com.metrolist.shared.constants.ModernMiniPlayerHorizontalPadding
@@ -944,25 +943,15 @@ private fun MiniPlayerContent(
             secondaryContentColor = secondaryContentColor,
             modifier = modifier,
             artwork = {
-                if (showVideo) {
-                    MusicVideoSurface(
-                        player = videoPlayer,
-                        artworkUrl = artworkUrl,
-                        fillContainer = true,
-                        showControls = false,
-                        modifier = Modifier.size(48.dp),
-                    )
-                } else {
-                    CrossfadeArtwork(
-                        currentUrl = artworkUrl,
-                        nextUrl = nextArtworkUrl,
-                        progress = artworkCrossfadeProgress,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
-                        animate = active,
-                    )
-                }
+                CrossfadeArtwork(
+                    currentUrl = artworkUrl,
+                    nextUrl = nextArtworkUrl,
+                    progress = artworkCrossfadeProgress,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
+                    animate = active,
+                )
             },
             actions = {
                 MiniPlayerActions(
@@ -1172,24 +1161,14 @@ private fun VintageMiniPlayerContent(
                     .size(44.dp)
                     .clip(RoundedCornerShape(8.dp)),
         ) {
-            if (showVideo) {
-                MusicVideoSurface(
-                    player = videoPlayer,
-                    artworkUrl = artworkUrl,
-                    modifier = Modifier.fillMaxSize(),
-                    cornerRadius = 8.dp,
-                    fillContainer = true,
-                )
-            } else {
-                CrossfadeArtwork(
-                    currentUrl = artworkUrl,
-                    nextUrl = nextArtworkUrl,
-                    progress = artworkCrossfadeProgress,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            CrossfadeArtwork(
+                currentUrl = artworkUrl,
+                nextUrl = nextArtworkUrl,
+                progress = artworkCrossfadeProgress,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
         Spacer(modifier = Modifier.width(12.dp))
@@ -1354,24 +1333,14 @@ private fun PlayButtonWithProgress(
                     .semantics { contentDescription = actionLabel }
                     .clickable(role = Role.Button, onClick = onClick),
         ) {
-            if (showVideo) {
-                MusicVideoSurface(
-                    player = videoPlayer,
-                    artworkUrl = thumbnailUrl,
-                    modifier = Modifier.fillMaxSize(),
-                    cornerRadius = 18.dp,
-                    fillContainer = true,
-                )
-            } else {
-                CrossfadeArtwork(
-                    currentUrl = thumbnailUrl,
-                    nextUrl = nextThumbnailUrl,
-                    progress = artworkCrossfadeProgress,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            CrossfadeArtwork(
+                currentUrl = thumbnailUrl,
+                nextUrl = nextThumbnailUrl,
+                progress = artworkCrossfadeProgress,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
 
             if (isLoading) {
                 Box(

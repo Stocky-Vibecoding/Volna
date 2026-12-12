@@ -24,7 +24,6 @@ import com.metrolist.android.ui.menu.SongDetailsSheet
 import com.metrolist.android.ui.menu.SongMenu
 import com.metrolist.android.ui.utils.playSong
 import com.metrolist.android.utils.startActivitySafely
-import com.metrolist.shared.api.musicvideo.MusicVideoResolver
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.home_load_item_failed
@@ -75,7 +74,6 @@ internal fun HomeItemMenu(
     val context = LocalContext.current
     val playerConnection = LocalPlayerConnection.current
     val database: MusicDatabase = koinInject()
-    val musicVideoResolver: MusicVideoResolver = koinInject()
     val imageLoader: ImageLoader = koinInject()
     val scope = rememberCoroutineScope()
     var detailsSong by remember { mutableStateOf<SongItem?>(null) }
@@ -158,7 +156,7 @@ internal fun HomeItemMenu(
                     onShowInfo = { detailsSong = song },
                     onRefetch = {
                         scope.launch {
-                            val refreshed = refetchSongMetadata(database, musicVideoResolver, song)
+                            val refreshed = refetchSongMetadata(database, song)
                             if (refreshed != null) {
                                 imageLoader.evictArtworkCache(song.thumbnail)
                                 imageLoader.evictArtworkCache(refreshed.thumbnail)

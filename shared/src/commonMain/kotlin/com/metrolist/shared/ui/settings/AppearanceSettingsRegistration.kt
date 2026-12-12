@@ -213,20 +213,6 @@ internal fun SettingsUiRegistryBuilder.registerAppearanceSettings(host: SharedSe
                         description = stringResource(Res.string.settings_mini_player_overview),
                     )
                 }
-                switch(
-                    id = "playVideosInMiniPlayer",
-                    title = stringResource(Res.string.appearance_play_videos_in_mini_player),
-                    description =
-                        stringResource(
-                            if (settings.musicVideoPlaybackEnabled) {
-                                Res.string.appearance_play_videos_in_mini_player_desc
-                            } else {
-                                Res.string.mini_player_video_prerequisite
-                            },
-                        ),
-                    enabled = settings.musicVideoPlaybackEnabled,
-                    checked = settings.playVideosInMiniPlayer,
-                ) { settings.playVideosInMiniPlayer = it }
                 inlineSlider(
                     id = "swipeSensitivity",
                     title = stringResource(Res.string.appearance_mini_player_swipe_sensitivity),
@@ -435,15 +421,6 @@ internal fun SettingsUiRegistryBuilder.registerAppearanceSettings(host: SharedSe
             tone = SettingsTone.ROSE,
         ) {
             group("layout", stringResource(Res.string.layout)) {
-                videoPlaybackSettings(host)
-                switch(
-                    id = "showPlayerVideoButton",
-                    title = stringResource(Res.string.show_player_video_button),
-                    checked = settings.showPlayerVideoButton,
-                    enabled = settings.musicVideoPlaybackEnabled,
-                    description = stringResource(Res.string.settings_player_control_summary),
-                ) { settings.showPlayerVideoButton = it }
-
                 choice(
                     id = "playerThumbnailStyle",
                     title = stringResource(Res.string.player_thumbnail_style),
@@ -646,40 +623,4 @@ internal fun SettingsUiRegistryBuilder.registerAppearanceSettings(host: SharedSe
     }
 }
 
-@Composable
-private fun SettingsGroupRegistryBuilder.videoPlaybackSettings(host: SharedSettingsHost) {
-    val settings = Settings.shared
-    val musicVideoQualityChoices =
-        MusicVideoQuality.entries.map { quality ->
-            SettingsChoice(
-                quality.name,
-                if (quality == MusicVideoQuality.AUTO) {
-                    stringResource(Res.string.music_video_quality_auto)
-                } else {
-                    stringResource(Res.string.music_video_quality_resolution, quality.name.drop(1))
-                },
-            )
-        }
-    switch(
-        id = "musicVideoPlaybackEnabled",
-        title = stringResource(Res.string.play_music_videos),
-        description = stringResource(Res.string.play_music_videos_description),
-        checked = settings.musicVideoPlaybackEnabled,
-    ) { enabled ->
-        settings.musicVideoPlaybackEnabled = enabled
-        host.onSettingChanged(SettingsChangeEffect.VIDEO_PLAYBACK, enabled)
-    }
-    choice(
-        id = "musicVideoQuality",
-        title = stringResource(Res.string.music_video_quality),
-        description = stringResource(Res.string.music_video_quality_desc),
-        valueLabel = musicVideoQualityChoices.firstOrNull { it.id == settings.musicVideoQuality.name }?.label,
-        choices = musicVideoQualityChoices,
-        selectedChoiceId = settings.musicVideoQuality.name,
-        enabled = settings.musicVideoPlaybackEnabled,
-    ) { choiceId ->
-        runCatching { MusicVideoQuality.valueOf(choiceId) }.getOrNull()?.let {
-            settings.musicVideoQuality = it
-        }
-    }
-}
+

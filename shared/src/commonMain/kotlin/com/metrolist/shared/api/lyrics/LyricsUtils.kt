@@ -6,7 +6,6 @@
 package com.metrolist.shared.api.lyrics
 
 import androidx.compose.ui.text.style.TextAlign
-import com.metrolist.shared.api.musicvideo.MusicVideoMatcher
 import com.metrolist.shared.model.AgentInfo
 import com.metrolist.shared.model.AgentType
 import com.metrolist.shared.model.LyricsEntry
@@ -64,8 +63,8 @@ object LyricsUtils {
         songTitle: String,
         songArtist: String,
     ): Boolean =
-        MusicVideoMatcher.normalizeTitle(queryTitle) != MusicVideoMatcher.normalizeTitle(songTitle) ||
-            MusicVideoMatcher.normalizeName(queryArtist) != MusicVideoMatcher.normalizeName(songArtist)
+        LyricsTextMatcher.normalizeTitle(queryTitle) != LyricsTextMatcher.normalizeTitle(songTitle) ||
+            LyricsTextMatcher.normalizeName(queryArtist) != LyricsTextMatcher.normalizeName(songArtist)
 
     fun lyricsArtistsMatch(
         requestedArtist: String,
@@ -76,13 +75,13 @@ object LyricsUtils {
         if (requested.isEmpty() || result.isEmpty()) return true
         // Romanized and native-script spellings of one artist cannot be compared by spelling.
         if ((requested + result).any { name -> name.any { it.isLetter() && it.code > LAST_LATIN_LETTER } }) return true
-        return requested.any { name -> result.any { MusicVideoMatcher.levenshteinSimilarity(name, it) >= ARTIST_NAME_SIMILARITY } }
+        return requested.any { name -> result.any { LyricsTextMatcher.levenshteinSimilarity(name, it) >= ARTIST_NAME_SIMILARITY } }
     }
 
     private fun lyricsArtistNames(artist: String): Set<String> =
         artist
             .split(ARTIST_SEPARATOR)
-            .map { MusicVideoMatcher.normalizeName(it).removePrefix("the ").trim() }
+            .map { LyricsTextMatcher.normalizeName(it).removePrefix("the ").trim() }
             .filter { it.isNotEmpty() }
             .toSet()
 

@@ -231,17 +231,7 @@ fun FullscreenPlayerContent(
                             },
                         )
 
-                if (showVideoSurface) {
-                    LocalPlayerPlatform.current.MusicVideoSurface(
-                        modifier = videoModifier,
-                        cornerRadius = if (isSplitScreen) uiEnhanced(16.dp, 24.dp) else 0.dp,
-                        fillContainer = false,
-                        showControls = false,
-                        useSurfaceView = false,
-                        onFullscreenClick = null,
-                        onPiPClick = null,
-                    )
-                } else if (currentSong?.displayThumbnail != null) {
+                if (currentSong?.displayThumbnail != null) {
                     AsyncImage(
                         url = currentSong.displayThumbnail,
                         contentDescription = stringResource(Res.string.album_art),

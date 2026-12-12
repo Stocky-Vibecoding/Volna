@@ -70,7 +70,6 @@ import com.metrolist.innertubex.extraction.TokenProvider
 import com.metrolist.innertubex.sabr.findSabrProtocolException
 import com.metrolist.shared.BuildConfig
 import com.metrolist.shared.api.PlaylistPage
-import com.metrolist.shared.api.musicvideo.MusicVideoResolver
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.playback_unable_to_play_queued_track
@@ -255,7 +254,6 @@ class MusicService :
     private val streamResolver: StreamResolver by inject()
     private val tokenProvider: TokenProvider by inject()
     private val audioCacheManager: AudioCacheManager by inject()
-    private val musicVideoResolver: MusicVideoResolver by inject()
     private val database: MusicDatabase by inject()
     private val widgetManager: MetrolistWidgetManager by inject()
     private val customConfigStore: CustomConfigStore by inject()
@@ -312,10 +310,9 @@ class MusicService :
     internal fun setQueueTitleFromRemote(title: String?) = queueCoordinator.setTitle(title)
 
     val queueChips: StateFlow<List<RadioQueueChip>> get() = queueCoordinator.queueChips
-    private lateinit var videoMode: AndroidVideoModeController
-    val isVideoModeActive: StateFlow<Boolean> get() = videoMode.isVideoModeActive
-    val isVideoModeResolving: StateFlow<Boolean> get() = videoMode.isVideoModeResolving
-    val isVideoViewerVisible: StateFlow<Boolean> get() = videoMode.isVideoViewerVisible
+    val isVideoModeActive: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
+    val isVideoModeResolving: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
+    val isVideoViewerVisible: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
 
     private var streamRecoveryVideoId: String? = null
     private var streamRecoveryBudget: PlaybackRecoveryBudget? = null
@@ -399,7 +396,7 @@ class MusicService :
             ExoPlaybackPlayer(
                 this,
                 onPlaybackCommand = ::onPlaybackCommand,
-                isVideoTransitionPending = { ::videoMode.isInitialized && videoMode.isVideoModeResolving.value },
+                isVideoTransitionPending = { false },
                 isCasting = { false },
                 sabrPlaybackCache = audioCacheManager.sabrPlaybackCache,
             )
@@ -416,14 +413,13 @@ class MusicService :
                     streamRecoveryVideoId = null
                     streamRecoveryBudget = null
                 },
-                onVideoSelected = { song -> videoMode.selectVideoForQueue(song) },
+                onVideoSelected = {},
             )
         transitions =
             AndroidQueueTransitions(
                 player = player,
                 scope = serviceScope,
                 audioCacheManager = audioCacheManager,
-                musicVideoResolver = musicVideoResolver,
                 queue = queueCoordinator,
                 fetchPlaybackResource = { song, wantVideo -> fetchPlaybackResource(song, wantVideo).resource },
                 episodeResumePosition = { _, _ -> 0L },
@@ -440,18 +436,6 @@ class MusicService :
                 onAdvance = { advanceQueueAfterCurrent() },
             )
         queueCoordinator.transitions = transitions
-        videoMode =
-            AndroidVideoModeController(
-                context = this,
-                player = player,
-                scope = serviceScope,
-                musicVideoResolver = musicVideoResolver,
-                withPlaybackLoading = { block -> withQueueLoading(isPlaybackLoading = true, block = block) },
-                fetchPlaybackResource = { song, wantVideo -> fetchPlaybackResource(song, wantVideo).resource },
-                onError = ::showPlaybackErrorToast,
-                isDownloaded = audioCacheManager::isDownloaded,
-            )
-        player.onPreloadedPlaybackCommitted = videoMode::onPreloadedPlaybackCommitted
         automotiveLibrary = AutomotiveMediaLibrary(this, database)
         media3Player =
             MediaSessionPlayer(
@@ -891,12 +875,6 @@ class MusicService :
         }
 
         serviceScope.launch {
-            player.currentSong.collectLatest { song ->
-                videoMode.onSongChanged(song)
-            }
-        }
-
-        serviceScope.launch {
             player.queuePlaybackRequests.collectLatest { request ->
                 try {
                     playQueueRequest(request)
@@ -1128,7 +1106,7 @@ class MusicService :
         }
         if (freshAudioSession) {
             val resource = player.currentPlaybackResource.value ?: return
-            if (transitions.crossfadeState.value != null || videoMode.isVideoModeResolving.value) return
+            if (transitions.crossfadeState.value != null) return
             transitions.cancelNextTrackPreload()
             val previousSessionId = player.getAudioSessionId()
             val recovered =
@@ -1144,7 +1122,7 @@ class MusicService :
                             player.currentPlaybackInstanceId == failedPlaybackInstanceId &&
                                 player.latestQueuePlaybackRequestId == queueRequestId &&
                                 player.currentPlaybackResource.value === resource &&
-                                transitions.crossfadeState.value == null && !videoMode.isVideoModeResolving.value
+                                transitions.crossfadeState.value == null
                         },
                         recoveryPlaybackInstanceId = failedPlaybackInstanceId,
                         freshAudioSession = true,
@@ -1352,7 +1330,6 @@ class MusicService :
                     seekSource = PlaybackSeekSource("recovery", mapOf("reason" to failure.stage, "category" to failure.category.name)),
                 )
             if (recovered) {
-                videoMode.onQueuePlaybackStarted(song, freshResource.hasVideo, freshResource)
                 PlaybackEventLog.info(
                     kind = PlaybackEventKind.RECOVERY,
                     message = "Android playback recovered.",
@@ -1527,7 +1504,6 @@ class MusicService :
         (media3Player as? MediaSessionPlayer)?.setTerminalError(null)
         transitions.cancelAndroidCrossfade()
         transitions.cancelNextTrackPreload()
-        videoMode.clearVideoMode(resetViewerPreference = false)
         val sessionId = queueCoordinator.queueSessionId
 
         fun isCurrentRequest(
@@ -1625,7 +1601,6 @@ class MusicService :
                                 guestPlaybackLocked = false,
                             ),
                         isCounterpartAllowed = { !BlockedContent.isBlocked(it) },
-                        resolveMusicTrack = musicVideoResolver::resolveMusicTrack,
                     )
                 playbackSong = selection.song
                 playbackPosition = selection.positionMs
@@ -1728,9 +1703,6 @@ class MusicService :
                     val mergedSong = mergeSelectedQueueSong(playbackSong, sourceSong, currentQueueSong)
                     playbackSong = mergedSong.matchingLiveState(resource)
                     var prepareFailure: Throwable? = null
-                    if (wantVideo && resource.hasVideo) {
-                        videoMode.markQueueTarget(playbackSong.id)
-                    }
                     if (
                         player.prepareAndPlay(
                             song = playbackSong,
@@ -1891,12 +1863,6 @@ class MusicService :
 
         streamRecoveryVideoId = playbackSong.id.takeIf { urlRecoveryBudget != null }
         streamRecoveryBudget = urlRecoveryBudget
-        val hasVideo =
-            shouldActivateQueueVideoMode(
-                videoRequested = wantVideo,
-                resolvedResourceHasVideo = player.currentPlaybackResource.value?.hasVideo == true,
-            )
-        videoMode.onQueuePlaybackStarted(playbackSong, hasVideo, player.currentPlaybackResource.value)
         if (stagedShouldCommit != null) return true
         if ((!queueCoordinator.isFiniteQueue || Settings.shared.autoLoadMore) && queueCoordinator.recommendationBootstrapJob == null) {
             bootstrapRecommendations(queueCoordinator.recommendationSeedSongId ?: request.song.id)
@@ -2599,11 +2565,11 @@ class MusicService :
 
     private suspend fun extendRadioQueue(shouldCommit: () -> Boolean): Boolean = queueCoordinator.extendRadioQueue(shouldCommit)
 
-    fun toggleVideoMode() = videoMode.toggleVideoMode()
+    fun toggleVideoMode() = Unit
 
-    fun setVideoMode(wantVideo: Boolean) = videoMode.setVideoMode(wantVideo)
+    fun setVideoMode(@Suppress("UNUSED_PARAMETER") wantVideo: Boolean) = Unit
 
-    fun changeMusicVideoResolution(quality: MusicVideoQuality) = videoMode.changeMusicVideoResolution(quality)
+    fun changeMusicVideoResolution(@Suppress("UNUSED_PARAMETER") quality: MusicVideoQuality) = Unit
 
     private suspend fun <T> withQueueLoading(
         isPlaybackLoading: Boolean = false,

@@ -3,7 +3,6 @@ package com.metrolist.shared.youtube.playback
 import com.metrolist.innertubex.extraction.PlaybackTrackingData
 import com.metrolist.innertubex.extraction.StreamDiagnostics
 import com.metrolist.innertubex.sabr.SabrBootstrap
-import com.metrolist.shared.api.musicvideo.CounterpartPositionMap
 import com.metrolist.shared.model.MUSIC_VIDEO_TYPE_LIVE
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.isLive
@@ -43,7 +42,6 @@ data class PlaybackResource(
     val availableVideoHeights: List<Int> = emptyList(),
     val counterpartSource: String? = null,
     val musicVideoId: String? = null,
-    val musicVideoPositionMap: CounterpartPositionMap? = null,
     val allowPlaybackTrackingFallback: Boolean = false,
     val sabrTokenSupplier: (suspend () -> ByteArray?)? = null,
     val onSabrAttestationPending: (() -> Unit)? = null,

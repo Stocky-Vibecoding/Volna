@@ -5,7 +5,6 @@
 
 package com.metrolist.shared.api.lyrics
 
-import com.metrolist.shared.api.musicvideo.MusicVideoMatcher
 import io.ktor.client.HttpClient
 import io.ktor.client.request.parameter
 import io.ktor.client.request.prepareGet
@@ -82,11 +81,11 @@ class LrcLibLyricsProvider(
                 }.readLyricsText() ?: return null
 
         val response = json.decodeFromString<List<LrcLibResponse>>(responseText)
-        val normTitle = MusicVideoMatcher.normalizeTitle(queryTitle)
-        val coreTitle = MusicVideoMatcher.cleanCoreTitle(stripFeatAndDecorators(queryTitle))
-        val normArtist = MusicVideoMatcher.normalizeName(artist)
+        val normTitle = LyricsTextMatcher.normalizeTitle(queryTitle)
+        val coreTitle = LyricsTextMatcher.cleanCoreTitle(stripFeatAndDecorators(queryTitle))
+        val normArtist = LyricsTextMatcher.normalizeName(artist)
         val artistTokens = splitArtistTokens(artist)
-        val normAlbum = album?.let(MusicVideoMatcher::normalizeTitle).orEmpty()
+        val normAlbum = album?.let(LyricsTextMatcher::normalizeTitle).orEmpty()
 
         return response
             .filter { candidate ->
@@ -97,12 +96,12 @@ class LrcLibLyricsProvider(
                     (!candidate.syncedLyrics.isNullOrBlank() || !candidate.plainLyrics.isNullOrBlank())
             }.sortedWith(
                 compareByDescending<LrcLibResponse> { candidate ->
-                    MusicVideoMatcher.normalizeTitle(candidate.name) == normTitle
+                    LyricsTextMatcher.normalizeTitle(candidate.name) == normTitle
                 }.thenByDescending { candidate ->
-                    normArtist.isEmpty() || MusicVideoMatcher.normalizeName(candidate.artistName) == normArtist
+                    normArtist.isEmpty() || LyricsTextMatcher.normalizeName(candidate.artistName) == normArtist
                 }.thenByDescending { candidate ->
                     normAlbum.isNotEmpty() &&
-                        MusicVideoMatcher.normalizeTitle(candidate.albumName.orEmpty()) == normAlbum
+                        LyricsTextMatcher.normalizeTitle(candidate.albumName.orEmpty()) == normAlbum
                 }.thenBy { candidate -> knownDuration?.let { abs(candidate.duration * 1000 - it) } ?: 0f }
                     .thenByDescending { !it.syncedLyrics.isNullOrBlank() },
             ).firstOrNull()
@@ -114,11 +113,11 @@ class LrcLibLyricsProvider(
         coreTitle: String,
         candidateTitle: String,
     ): Boolean {
-        val normCandidate = MusicVideoMatcher.normalizeTitle(candidateTitle)
+        val normCandidate = LyricsTextMatcher.normalizeTitle(candidateTitle)
         if (normCandidate.isEmpty()) return false
         if (normCandidate == normTitle) return true
-        if (MusicVideoMatcher.isDisqualifiedVariant(rawTitle, candidateTitle)) return false
-        val coreCandidate = MusicVideoMatcher.cleanCoreTitle(stripFeatAndDecorators(candidateTitle))
+        if (LyricsTextMatcher.isDisqualifiedVariant(rawTitle, candidateTitle)) return false
+        val coreCandidate = LyricsTextMatcher.cleanCoreTitle(stripFeatAndDecorators(candidateTitle))
         return coreTitle.isNotEmpty() && coreCandidate == coreTitle
     }
 
@@ -128,7 +127,7 @@ class LrcLibLyricsProvider(
         candidateArtist: String,
     ): Boolean {
         if (normArtist.isEmpty()) return true
-        val normCandidate = MusicVideoMatcher.normalizeName(candidateArtist)
+        val normCandidate = LyricsTextMatcher.normalizeName(candidateArtist)
         if (normCandidate == normArtist) return true
         val candidateTokens = splitArtistTokens(candidateArtist)
         if (artistTokens.isEmpty() || candidateTokens.isEmpty()) return false
@@ -143,7 +142,7 @@ class LrcLibLyricsProvider(
     private fun splitArtistTokens(raw: String): List<String> =
         raw
             .split(ARTIST_DELIMITER_REGEX)
-            .map(MusicVideoMatcher::normalizeName)
+            .map(LyricsTextMatcher::normalizeName)
             .filter { it.isNotEmpty() }
 
     private fun stripFeatAndDecorators(raw: String): String =

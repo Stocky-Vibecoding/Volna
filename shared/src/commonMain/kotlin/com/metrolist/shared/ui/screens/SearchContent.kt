@@ -1820,7 +1820,7 @@ private fun TopResultCard(
                                         ) {
                                             Surface(
                                                 onClick = onPlay,
-                                                enabled = podcastActions?.isLoading != true,
+                                                enabled = true,
                                                 modifier = Modifier.height(40.dp),
                                                 shape = RoundedCornerShape(100.dp),
                                                 color = MaterialTheme.colorScheme.primary,
@@ -1897,7 +1897,7 @@ private fun TopResultCard(
                                 ) {
                                     Surface(
                                         onClick = onPlay,
-                                        enabled = podcastActions?.isLoading != true,
+                                        enabled = true,
                                         modifier = Modifier.height(36.dp).weight(1f),
                                         shape = RoundedCornerShape(100.dp),
                                         color = MaterialTheme.colorScheme.primary,
@@ -1954,7 +1954,6 @@ private fun TopResultCard(
                     }
                 }
             }
-            podcastActions?.let { SnackbarHost(it.snackbar, Modifier.align(Alignment.BottomCenter)) }
         }
     }
 }

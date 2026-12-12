@@ -33,8 +33,6 @@ import com.metrolist.shared.api.YouTubeResponseParser.runText
 import com.metrolist.shared.api.YouTubeResponseParser.sectionListRenderer
 import com.metrolist.shared.api.YouTubeResponseParser.textContent
 import com.metrolist.shared.api.YouTubeResponseParser.uploadShelfObjects
-import com.metrolist.shared.api.musicvideo.MusicVideoCounterpart
-import com.metrolist.shared.api.musicvideo.parseMusicVideoCounterpart
 import com.metrolist.shared.auth.YouTubeSessionState
 import com.metrolist.shared.auth.YouTubeSyncState
 import com.metrolist.shared.auth.invalidateYouTubeSession
@@ -2443,18 +2441,6 @@ class YouTubeRepository(
     suspend fun continueRadioQueue(continuation: String): RadioQueuePage {
         val page = parseRadioQueueResponse(nextResponse(continuation = continuation))
         return page.copy(songs = BlockedContent.filterSongs(page.songs))
-    }
-
-    suspend fun getMusicVideoCounterpart(
-        videoId: String,
-        params: String? = null,
-    ): MusicVideoCounterpart? {
-        val response = nextResponse(videoId = videoId, params = params)
-        return parseMusicVideoCounterpart(response, videoId).also { counterpart ->
-            if (counterpart == null) {
-                YtLogger.d(TAG, "No authoritative music video counterpart in /next response")
-            }
-        }
     }
 
     suspend fun startArtistRadio(channelId: String): List<SongItem> {

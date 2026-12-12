@@ -27,7 +27,6 @@ import com.metrolist.innertubex.extraction.TokenProvider
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.extraction.strategy.ContentAwareFallbackStrategy
 import com.metrolist.shared.api.YouTubeRepository
-import com.metrolist.shared.api.musicvideo.MusicVideoResolver
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.daos.DatabaseDao
 import com.metrolist.shared.db.entities.toSongItem
@@ -133,7 +132,6 @@ val appModule =
                     tokenProvider = getOrNull(),
                     clientHealthTracker = get(),
                     playerConfigRefresh = { get<YouTubeCipherService>().refreshAfterStreamRejection() },
-                    musicVideoResolver = get(),
                     localAudioSource = getOrNull<LocalAudioSource>(),
                 )
             HybridStreamResolver(

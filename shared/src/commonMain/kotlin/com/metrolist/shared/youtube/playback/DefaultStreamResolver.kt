@@ -20,9 +20,6 @@ import com.metrolist.shared.api.YouTubeResponseParser.asObject
 import com.metrolist.shared.api.YouTubeResponseParser.primitiveText
 import com.metrolist.shared.api.bodyLimited
 import com.metrolist.shared.api.isLivePlayerResponse
-import com.metrolist.shared.api.musicvideo.CounterpartPositionMap
-import com.metrolist.shared.api.musicvideo.MusicVideoResolver
-import com.metrolist.shared.api.musicvideo.MusicVideoResult
 import com.metrolist.shared.deviceconnect.DeviceCrypto
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.isLive
@@ -77,7 +74,6 @@ class DefaultStreamResolver(
     private val tokenProvider: TokenProvider? = null,
     private val clientHealthTracker: ClientHealthTracker = ClientHealthTracker(),
     private val playerConfigRefresh: suspend () -> Boolean = { false },
-    private val musicVideoResolver: MusicVideoResolver? = null,
     private val resolveTimeoutMs: Long = DEFAULT_RESOLVE_TIMEOUT_MS,
     private val networkState: () -> PlaybackNetworkState = { PlaybackNetworkStateStore.current },
     networkStateFlow: StateFlow<PlaybackNetworkState>? = PlaybackNetworkStateStore.state,
@@ -671,54 +667,9 @@ class DefaultStreamResolver(
                 },
         )
 
-        val extractVideoId: String
-        var counterpartSource: String? = null
-        var counterpartPositionMap: CounterpartPositionMap? = null
-        var extractWantVideo: Boolean = hints.wantVideo
-        val shouldLookupMv =
-            hints.wantVideo &&
-                sourceSong != null &&
-                !sourceSong.isVideoSong &&
-                !sourceSong.isLocal &&
-                !sourceSong.isPodcast &&
-                musicVideoResolver != null
-        if (shouldLookupMv) {
-            YtLogger.d(TAG, "resolving music video counterpart type=${sourceSong.musicVideoType}")
-            val mvResult =
-                try {
-                    musicVideoResolver.resolveMusicVideo(sourceSong)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    YtLogger.w(TAG, "music video lookup failed type=${e::class.simpleName ?: "unknown"}")
-                    MusicVideoResult.Error
-                }
-            when (mvResult) {
-                is MusicVideoResult.Found -> {
-                    YtLogger.d(TAG, "resolved music video counterpart source=${mvResult.source}")
-                    extractVideoId = mvResult.videoId
-                    counterpartSource = mvResult.source.displayName
-                    counterpartPositionMap = mvResult.positionMap
-                }
-
-                is MusicVideoResult.NotFound, is MusicVideoResult.Error -> {
-                    YtLogger.d(
-                        TAG,
-                        "no counterpart music video found in video mode, falling back to audio stream",
-                    )
-                    extractVideoId = videoId
-                    counterpartSource = null
-                    extractWantVideo = false
-                }
-            }
-        } else {
-            extractVideoId = videoId
-            if (sourceSong?.isVideoSong == true) {
-                counterpartSource = "Direct Video Track"
-            } else if (sourceSong != null && !sourceSong.isVideoSong && hints.wantVideo && !sourceSong.isPodcast) {
-                extractWantVideo = false
-            }
-        }
+        val extractVideoId = videoId
+        val counterpartSource: String? = null
+        val extractWantVideo = false
 
         val isLive = (hints.isLive == true || sourceSong?.isLive == true) && sourceSong?.duration?.let { it > 0L } != true
         if (isLive) {
@@ -729,7 +680,6 @@ class DefaultStreamResolver(
                     extractWantVideo,
                     counterpartSource,
                     hints.maxVideoHeight,
-                    counterpartPositionMap,
                     sourceSong?.duration,
                 )
             if (hlsResource != null) {
@@ -911,7 +861,6 @@ class DefaultStreamResolver(
                             extractWantVideo,
                             counterpartSource,
                             hints.maxVideoHeight,
-                            counterpartPositionMap,
                             sourceSong?.duration,
                         )
                     if (hlsResource != null) {
@@ -958,7 +907,6 @@ class DefaultStreamResolver(
                     extractWantVideo,
                     counterpartSource,
                     hints.maxVideoHeight,
-                    counterpartPositionMap,
                     stream.finiteDurationSeconds ?: sourceSong?.duration,
                 )
             if (hlsResource != null) {
@@ -998,8 +946,7 @@ class DefaultStreamResolver(
         val resource =
             stream.toPlaybackResource(videoId, sourceSong?.duration, confirmedLive = false, hints.isLive != false).copy(
                 counterpartSource = counterpartSource,
-                musicVideoId = if (extractVideoId != videoId) extractVideoId else null,
-                musicVideoPositionMap = counterpartPositionMap.takeIf { extractVideoId != videoId },
+                musicVideoId = null,
                 onSabrAttestationPending =
                     if (stream.sabrBootstrap != null) {
                         {
@@ -1086,7 +1033,6 @@ class DefaultStreamResolver(
         extractWantVideo: Boolean,
         counterpartSource: String?,
         maxVideoHeight: Int?,
-        counterpartPositionMap: CounterpartPositionMap?,
         sourceDurationSeconds: Long?,
     ): PlaybackResource? =
         try {
@@ -1181,8 +1127,7 @@ class DefaultStreamResolver(
                     videoHeight = resolvedHeight,
                     videoBitrate = resolvedBitrate?.toInt(),
                     counterpartSource = counterpartSource,
-                    musicVideoId = if (extractVideoId != videoId) extractVideoId else null,
-                    musicVideoPositionMap = counterpartPositionMap.takeIf { extractVideoId != videoId },
+                    musicVideoId = null,
                 )
             } else {
                 null
