@@ -17,7 +17,6 @@ import com.metrolist.android.viewmodels.PlaybackViewModel
 import com.metrolist.android.viewmodels.PlaylistViewModel
 import com.metrolist.android.viewmodels.SearchViewModel
 import com.metrolist.android.viewmodels.StatsViewModel
-import com.metrolist.shared.api.artwork.AnimatedArtworkService
 import com.metrolist.shared.viewmodels.PlayerViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,14 +42,12 @@ val viewModelsModule =
             )
         }
 
-        singleOf(::AnimatedArtworkService)
-
         viewModel { params ->
             BrowseViewModel(params[0], params[1], params[2])
         }
 
         viewModel { params ->
-            ArtistViewModel(params.getOrNull(), get(), get(), get<CoroutineScope>())
+            ArtistViewModel(params.getOrNull(), get(), get<CoroutineScope>())
         }
 
         viewModel { (id: String, name: String) -> AboutArtistViewModel(id, name) }
@@ -90,7 +87,6 @@ val viewModelsModule =
                 platformContext = androidContext().applicationContext,
                 platform = AndroidPlayerPlatformServices(androidContext().applicationContext, get()),
                 lyricsRepository = get(),
-                animatedArtworkService = get(),
                 musicVideoResolver = get(),
                 viewModelScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
             )

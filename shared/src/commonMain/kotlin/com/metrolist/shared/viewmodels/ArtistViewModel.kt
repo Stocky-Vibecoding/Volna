@@ -2,8 +2,6 @@ package com.metrolist.shared.viewmodels
 
 import androidx.compose.runtime.snapshotFlow
 import com.metrolist.shared.api.artistSectionsWithLatestRelease
-import com.metrolist.shared.api.artwork.AnimatedArtworkService
-import com.metrolist.shared.api.artwork.ArtistArtworkFetchResult
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.model.AlbumItem
 import com.metrolist.shared.model.ArtistItem
@@ -57,7 +55,6 @@ fun artistCatalogTitles(sections: Map<String, List<YTItem>>): List<String> =
 class ArtistViewModel(
     private val artistId: String?,
     private val scope: CoroutineScope,
-    private val animatedArtworkService: AnimatedArtworkService,
     private val database: MusicDatabase,
     private val mutationScope: CoroutineScope = scope,
 ) {
@@ -65,8 +62,6 @@ class ArtistViewModel(
     private val _uiState = MutableStateFlow(ArtistUiState(isLoading = artistId != null))
     private var loadGeneration = 0L
     private val tracksLoader = ArtistTracksLoader(artistId, scope, _uiState)
-    private var appleMusicArtworkRequestKey: String? = null
-    private var appleMusicArtworkJob: Job? = null
     val uiState: StateFlow<ArtistUiState> = _uiState.asStateFlow()
 
     init {
@@ -75,14 +70,6 @@ class ArtistViewModel(
                 applyBlockedContentFilter()
             }
         }
-        combine(
-            PlaybackNetworkStateStore.state,
-            snapshotFlow { Settings.shared.disableAnimatedArtworkOnMobileData },
-        ) { network, _ -> Settings.shared.isAnimatedArtworkAllowedOnNetwork(network) }
-            .distinctUntilChanged()
-            .drop(1)
-            .onEach { refreshAppleMusicArtwork() }
-            .launchIn(scope)
         loadArtist()
     }
 
@@ -120,10 +107,6 @@ class ArtistViewModel(
                     )
                 }
                 loadItemMetadata(filteredSections.values.flatten().filter { it.id in metadataToReload })
-                val artistName = artistInfo?.title
-                if (artistName != null) {
-                    fetchAppleMusicArtwork(artistName)
-                }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -153,11 +136,7 @@ class ArtistViewModel(
 
     fun refresh(onComplete: () -> Unit) = loadArtist(onComplete)
 
-    fun refreshAppleMusicArtwork() {
-        _uiState.value.artistInfo
-            ?.title
-            ?.let(::fetchAppleMusicArtwork)
-    }
+    fun refreshAppleMusicArtwork() = Unit
 
     fun refreshLastFmForLanguage() = Unit
 
@@ -169,64 +148,6 @@ class ArtistViewModel(
                 artistInfo = sections["header"]?.filterIsInstance<ArtistItem>()?.firstOrNull(),
             )
         }
-    }
-
-    private fun fetchAppleMusicArtwork(artistName: String) {
-        val requestKey =
-            listOf(
-                artistId,
-                artistName,
-                Settings.shared.enableAppleMusicArtistImages,
-                Settings.shared.enableAppleMusicArtistVideos,
-                Settings.shared.isAnimatedArtworkAllowedOnNetwork(),
-                Settings.shared.appleMusicArtistVideoResolution,
-                Settings.shared.lastResolvedContentCountry,
-                Settings.shared.lastResolvedContentLanguage,
-            ).joinToString("|")
-        if (appleMusicArtworkRequestKey == requestKey) return
-        appleMusicArtworkRequestKey = requestKey
-        appleMusicArtworkJob?.cancel()
-        val includeImage = Settings.shared.enableAppleMusicArtistImages
-        _uiState.update {
-            it.copy(
-                appleMusicArtworkUrl = it.appleMusicArtworkUrl.takeIf { includeImage },
-                appleMusicVideoUrl = null,
-                isAppleMusicImageLookupComplete = !includeImage || it.appleMusicArtworkUrl != null,
-            )
-        }
-        appleMusicArtworkJob =
-            scope.launch {
-                when (val result = animatedArtworkService.fetchArtistArtwork(artistName)) {
-                    is ArtistArtworkFetchResult.Found -> {
-                        if (appleMusicArtworkRequestKey != requestKey) return@launch
-                        _uiState.update {
-                            it.copy(
-                                appleMusicArtworkUrl = result.artwork.imageUrl,
-                                appleMusicVideoUrl = result.artwork.videoUrl,
-                                isAppleMusicImageLookupComplete = true,
-                            )
-                        }
-                    }
-
-                    ArtistArtworkFetchResult.Missing -> {
-                        if (appleMusicArtworkRequestKey != requestKey) return@launch
-                        _uiState.update {
-                            it.copy(
-                                appleMusicArtworkUrl = null,
-                                appleMusicVideoUrl = null,
-                                isAppleMusicImageLookupComplete = true,
-                            )
-                        }
-                    }
-
-                    ArtistArtworkFetchResult.Unavailable -> {
-                        if (appleMusicArtworkRequestKey == requestKey) {
-                            appleMusicArtworkRequestKey = null
-                            _uiState.update { it.copy(isAppleMusicImageLookupComplete = true) }
-                        }
-                    }
-                }
-            }
     }
 
     data class ArtistUiState(

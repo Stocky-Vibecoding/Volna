@@ -46,8 +46,6 @@ import com.metrolist.android.ui.component.AdaptiveModalBottomSheet
 import com.metrolist.android.ui.download.rememberDownloadPermissionGate
 import com.metrolist.android.ui.theme.SystemBarAppearance
 import com.metrolist.android.utils.shareImage
-import com.metrolist.shared.api.artwork.CanvasContentSource
-import com.metrolist.shared.api.artwork.YouTubeCanvasClip
 import com.metrolist.shared.api.lyrics.LyricsUtils
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.entities.KIND_DOWNLOAD
@@ -72,7 +70,6 @@ import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.getPluralString
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
-import com.metrolist.android.ui.components.AnimatedCoverVideo as AndroidAnimatedCoverVideo
 import com.metrolist.android.ui.menu.LyricsMenu as AndroidLyricsMenu
 import com.metrolist.android.ui.menu.PlayerMenu as AndroidPlayerMenu
 import com.metrolist.android.ui.menu.QueueMenu as AndroidQueueMenu
@@ -206,39 +203,6 @@ class AndroidPlayerPlatform(
             onPiPClick = onPiPClick.takeIf { supportsPictureInPicture },
         )
     }
-
-    override fun canvasCacheKey(
-        songId: String,
-        source: CanvasContentSource,
-        quality: String,
-    ): String = CanvasCache.key(songId, source.name, quality)
-
-    @Composable
-    override fun AnimatedCoverVideo(
-        url: String,
-        headers: Map<String, String>,
-        playbackResource: PlaybackResource?,
-        cacheKey: String?,
-        videoBytes: ByteArray?,
-        clips: List<YouTubeCanvasClip>,
-        playing: Boolean,
-        onError: (() -> Unit)?,
-        onReadyChanged: ((Boolean) -> Unit)?,
-        onFrame: ((ImageBitmap?) -> Unit)?,
-        modifier: Modifier,
-    ) = AndroidAnimatedCoverVideo(
-        url = url,
-        modifier = modifier,
-        headers = headers,
-        playbackResource = playbackResource,
-        cacheKey = cacheKey,
-        playing = playing,
-        clips = clips,
-        dataSourceFactory = remember(videoBytes) { videoBytes?.let { bytes -> DataSource.Factory { ByteArrayDataSource(bytes) } } },
-        onError = onError,
-        onReadyChanged = onReadyChanged,
-        onFrame = onFrame,
-    )
 
     @Composable
     override fun PlayerMenu(

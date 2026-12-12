@@ -5004,7 +5004,7 @@
     <!-- Translators: Imperative action label for try again in the music recognition. -->
     <string name="try_again">Try again</string>
     <!-- Translators: Imperative action label for play on app in the music recognition. -->
-    <string name="play_on_app">Play in Metrolist</string>
+    <string name="play_on_app">Play in Volna</string>
     <!-- Translators: Imperative action label for re-listen in the music recognition. -->
     <string name="re_listen">Re-listen</string>
 
@@ -5086,7 +5086,7 @@
     <string name="import_error_playlist_tracks_unavailable">Could not load the playlist's tracks from %1$s. Export the playlist and paste the track list.</string>
     <string name="import_error_album_tracks_unavailable">Could not load the album's tracks from %1$s. Export the album and paste the track list.</string>
 <string name="audio_boost">Preamp</string>
-<string name="equalizer_usage_warning">The Metrolist team assumes no responsibility for your use of MetroEQ.</string>
+<string name="equalizer_usage_warning">Use the equalizer responsibly — excessive gain can damage speakers or hearing.</string>
 <string name="playlist_cover_updated">Playlist cover updated</string>
 <string name="playlist_cover_removed">Custom cover removed</string>
 <string name="login">Login</string>
@@ -5211,7 +5211,7 @@
     <string name="video_stats_latency_value">%1$s ms</string>
     <string name="video_stats_media_stream_value">%1$s / %2$s MB (%3$s%)</string>
     <string name="video_stats_position_volume_value">%1$s | Vol: %2$s</string>
-    <string name="download_folder_unavailable">Could not use this folder. Choose a writable folder that your system or sandbox allows Metrolist to access.</string>
+    <string name="download_folder_unavailable">Could not use this folder. Choose a writable folder that your system allows Volna to access.</string>
     <string name="window_maximize">Maximize</string>
     <string name="window_restore">Restore window</string>
     <string name="equalizer_stream_unavailable">Equalizer and preamp are unavailable for this stream. Changes apply when a supported track plays.</string>
@@ -5438,7 +5438,7 @@
     <string name="settings_listen_together_overview">Server, join requests and song suggestions</string>
     <string name="settings_device_connect_overview">Nearby devices, pairing and remote playback</string>
     <string name="settings_release_overview">Release notes and installation options</string>
-    <string name="settings_notification_access_summary">Choose which notifications Android allows for Metrolist</string>
+    <string name="settings_notification_access_summary">Choose which notifications Android allows for Volna</string>
     <string name="settings_crash_reports_summary">Read and share saved crash reports</string>
     <string name="settings_content_language_summary">Language used for YouTube Music search and recommendations</string>
     <string name="settings_content_country_summary">Region used for YouTube Music charts and recommendations</string>
@@ -5459,7 +5459,7 @@
     <string name="settings_canvas_playback_summary">Play short clips or the full music video behind the player</string>
     <string name="settings_normalization_summary">Balance volume between songs to avoid large changes</string>
     <string name="settings_loudness_target_summary">Set the target loudness when audio normalization is on</string>
-    <string name="settings_stop_on_close_summary">Stop playback when Metrolist is swiped out of recent apps</string>
+    <string name="settings_stop_on_close_summary">Stop playback when Volna is swiped out of recent apps</string>
     <string name="settings_screen_awake_summary">Choose whether the player or lyrics keep the display awake</string>
     <string name="settings_translation_mode_summary">Translate words or transcribe pronunciation into the target script</string>
     <string name="settings_translation_provider_summary">Choose the service that translates lyrics</string>

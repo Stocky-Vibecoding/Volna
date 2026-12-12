@@ -1978,7 +1978,7 @@
     <string name="video_stats_latency_value">%1$s мс</string>
     <string name="video_stats_media_stream_value">%1$s / %2$s МБ (%3$s%)</string>
     <string name="video_stats_position_volume_value">%1$s | Громкость: %2$s</string>
-    <string name="download_folder_unavailable">Не удалось использовать эту папку. Выберите папку с правом записи, к которой система или песочница разрешает доступ Metrolist.</string>
+    <string name="download_folder_unavailable">Не удалось использовать эту папку. Выберите папку с правом записи, к которой система разрешает доступ Volna.</string>
     <string name="window_maximize">Развернуть</string>
     <string name="window_restore">Восстановить размер окна</string>
     <string name="equalizer_stream_unavailable">Эквалайзер и предусилитель недоступны для этого потока. Изменения применятся при воспроизведении поддерживаемого трека.</string>
@@ -2066,7 +2066,7 @@
     <string name="settings_listen_together_overview">Сервер, запросы на вход и предложения песен</string>
     <string name="settings_device_connect_overview">Устройства поблизости, сопряжение и удалённое воспроизведение</string>
     <string name="settings_release_overview">Сведения о версии и варианты установки</string>
-    <string name="settings_notification_access_summary">Выберите, какие уведомления Android разрешает для Metrolist</string>
+    <string name="settings_notification_access_summary">Выберите, какие уведомления Android разрешает для Volna</string>
     <string name="settings_crash_reports_summary">Читайте сохранённые отчёты о сбоях и делитесь ими</string>
     <string name="settings_content_language_summary">Язык поиска и рекомендаций YouTube Music</string>
     <string name="settings_content_country_summary">Регион чартов и рекомендаций YouTube Music</string>
@@ -2086,7 +2086,7 @@
     <string name="settings_canvas_playback_summary">Воспроизводить короткие фрагменты или полный клип за плеером</string>
     <string name="settings_normalization_summary">Выравнивать громкость песен, чтобы избежать резких перепадов</string>
     <string name="settings_loudness_target_summary">Задайте целевую громкость при включённой нормализации звука</string>
-    <string name="settings_stop_on_close_summary">Останавливать воспроизведение при удалении Metrolist из недавних приложений</string>
+    <string name="settings_stop_on_close_summary">Останавливать воспроизведение при удалении Volna из недавних приложений</string>
     <string name="settings_screen_awake_summary">Выберите, будет ли плеер или текст песни удерживать экран включённым</string>
     <string name="settings_translation_mode_summary">Переводить слова или записывать их произношение в целевой системе письма</string>
     <string name="settings_translation_provider_summary">Выберите сервис для перевода текстов</string>
@@ -2428,7 +2428,7 @@
     <string name="no_match_found">Соответствий не найдено</string>
     <string name="recognition_error">Ошибка распознавания</string>
     <string name="try_again">Попробуйте ещё раз</string>
-    <string name="play_on_app">Воспроизвести в Metrolist</string>
+    <string name="play_on_app">Воспроизвести в Volna</string>
     <string name="re_listen">Прослушать ещё раз</string>
     <string name="stands_with_palestine">Этот проект поддерживает Палестину</string>
     <string name="about_play_favorite_song">Хотите включить их любимую песню?</string>
@@ -2464,7 +2464,7 @@
     <string name="playback_event_log_raw_description">Постоянная диагностика воспроизведения. При сбое воспроизведения скопируйте или экспортируйте этот необработанный журнал.</string>
     <string name="playback_event_log_raw_empty">События воспроизведения пока не зарегистрированы. Воспроизведите трек, чтобы собрать диагностические данные.</string>
     <string name="audio_boost">Предусилитель</string>
-    <string name="equalizer_usage_warning">Команда Metrolist не несёт никакой ответственности за использование вами MetroEQ.</string>
+    <string name="equalizer_usage_warning">Вы используете эквалайзер на свой страх и риск — слишком высокое усиление может повредить динамики или слух.</string>
     <string name="playlist_cover_updated">Обновлена обложка плейлиста</string>
     <string name="playlist_cover_removed">Удалена обложка плейлиста</string>
     <string name="login">Войти</string>

@@ -155,7 +155,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import com.metrolist.shared.api.artwork.CanvasContentSource
 import com.metrolist.shared.constants.QueuePeekHeight
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.action_like
@@ -645,70 +644,8 @@ fun PlayerScreen(
 
     val playerType = Settings.shared.playerType
     val usesFullscreenThumbnail = playerThumbnailStyle == PlayerThumbnailStyle.FULLSCREEN
-    val prefersTallCover = usesFullscreenThumbnail && !isLandscape
-    val playbackNetwork by PlaybackNetworkStateStore.state.collectAsState()
-    val artworkAllowedOnNetwork = Settings.shared.isAnimatedArtworkAllowedOnNetwork(playbackNetwork)
-    val canvasLayers = remember(artworkAllowedOnNetwork) { CanvasLayers() }
-    LaunchedEffect(
-        playerThumbnailStyle,
-        Settings.shared.enableAnimatedCovers,
-        Settings.shared.isCanvasEnabled,
-        Settings.shared.canvasEnabledSources,
-        Settings.shared.canvasContentOrder,
-        Settings.shared.youtubeCanvasMode,
-        Settings.shared.youtubeCanvasQuality,
-        Settings.shared.animatedCoverResolution,
-    ) { canvasLayers.failed = emptySet() }
-    LaunchedEffect(currentSong?.musicVideoCanvas) { canvasLayers.failed = emptySet() }
-    val currentCanvasLayer =
-        remember(
-            currentSong,
-            platform,
-            canvasLayers.failed,
-            artworkAllowedOnNetwork,
-            Settings.shared.isCanvasEnabled,
-            Settings.shared.enableAnimatedCovers,
-            Settings.shared.canvasContentOrder,
-            Settings.shared.canvasEnabledSources,
-            Settings.shared.musicVideoPlaybackEnabled,
-            Settings.shared.animatedCoverResolution,
-            prefersTallCover,
-        ) { if (artworkAllowedOnNetwork) canvasLayers.select(currentSong, platform, preferTall = prefersTallCover) else null }
-    val canRenderCanvasThumbnail =
-        Settings.shared.isCanvasEnabled && currentCanvasLayer != null && currentCanvasLayer.source != CanvasContentSource.APPLE_MUSIC
-    val isArtworkCover = currentCanvasLayer?.source == CanvasContentSource.APPLE_MUSIC
-    val renderAnimatedCover = artworkAllowedOnNetwork && canvasLayers.shouldRender(currentCanvasLayer, playerContentState)
-    val artworkOverlayContent by rememberUpdatedState<@Composable (Modifier) -> Unit> { artworkModifier ->
-        if (renderAnimatedCover && isArtworkCover && (!isTv || !uiState.isLyricsVisible)) {
-            canvasLayers.Render(
-                current = currentCanvasLayer,
-                playing = isPlaying && !uiState.isLyricsVisible,
-                onError = { layer -> viewModel.retryMusicVideoCanvas(layer.songId, layer.url) },
-                modifier = artworkModifier,
-            )
-        }
-    }
-    // Move the same video renderer with the shared artwork so lyrics toggles keep its frame.
-    val artworkOverlay =
-        remember {
-            movableContentOf<Modifier> { artworkModifier -> artworkOverlayContent(artworkModifier) }
-        }
-    val animatedCoverReady = renderAnimatedCover && (currentCanvasLayer?.key in canvasLayers.ready || canvasLayers.isVisible)
-    val usesCanvasThumbnail = canRenderCanvasThumbnail && (animatedCoverReady || canvasLayers.hasPresented(currentCanvasLayer))
-    LaunchedEffect(currentSong?.id, uiState.nextCanvasSongId, uiState.previousCanvasSongId) {
-        canvasLayers.failed =
-            canvasLayers.failed
-                .filter {
-                    it.first == currentSong?.id || it.first == uiState.nextCanvasSongId ||
-                        it.first == uiState.previousCanvasSongId || it.first == CanvasContentSource.APPLE_MUSIC.name
-                }.toSet()
-    }
-    LaunchedEffect(currentSong?.id) {
-        canvasLayers.failed = canvasLayers.failed.filterNot { it.first == currentSong?.id }.toSet()
-    }
-    LaunchedEffect(currentSong?.appleMusicAnimatedCoverUrl) {
-        canvasLayers.failed = canvasLayers.failed.filterNot { it.first == CanvasContentSource.APPLE_MUSIC.name }.toSet()
-    }
+    val artworkOverlay = remember { movableContentOf<Modifier> { _ -> } }
+    val usesCanvasThumbnail = false
     val playerBackground = Settings.shared.playerBackgroundStyle
     val useRoundedRectPlayButton = Settings.shared.useRoundedRectPlayButton
     val playPauseFocusRequester = remember { FocusRequester() }
@@ -1007,12 +944,6 @@ fun PlayerScreen(
             val crossfadeNextArtworkUrl = artworkCrossfade.nextArtworkUrl
             val artworkCrossfadeProgress = artworkCrossfade.progressProvider
 
-            val canvasVisible = artworkAllowedOnNetwork && contentActive && !showVideoSurface && !uiState.isLyricsVisible
-            DisposableEffect(viewModel, canvasVisible) {
-                viewModel.setCanvasVisible(canvasVisible)
-                onDispose { viewModel.setCanvasVisible(false) }
-            }
-
             val canvasSpatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntSize>()
             val canvasSlideSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
             val canvasEffectsSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
@@ -1140,24 +1071,11 @@ fun PlayerScreen(
                                             alpha = 1f,
                                             transitionBounds = transitionBounds,
                                             isLandscape = useLandscapeLayout,
-                                            canvasReady = animatedCoverReady && isArtworkCover,
-                                            canvasKey = currentCanvasLayer?.key,
-                                            canvasTall = currentCanvasLayer?.tall == true,
+                                            canvasReady = false,
+                                            canvasKey = null,
+                                            canvasTall = false,
                                             artworkCrossfade = artworkCrossfade,
-                                            canvasContent =
-                                                if (renderAnimatedCover && !uiState.isLyricsVisible && isArtworkCover) {
-                                                    { modifier, onFrame ->
-                                                        canvasLayers.Render(
-                                                            current = currentCanvasLayer,
-                                                            playing = true,
-                                                            onError = { layer -> viewModel.retryMusicVideoCanvas(layer.songId, layer.url) },
-                                                            modifier = modifier,
-                                                            onFrame = onFrame,
-                                                        )
-                                                    }
-                                                } else {
-                                                    null
-                                                },
+                                            canvasContent = null,
                                         )
                                     }
                                 } else if (
@@ -1199,33 +1117,6 @@ fun PlayerScreen(
                                             .drawBehind { drawRect(Brush.verticalGradient(colorStops = stops())) }
                                             .background(Color.Black.copy(alpha = 0.2f)),
                                     )
-                                }
-
-                                if (canRenderCanvasThumbnail && renderAnimatedCover && !showVideoSurface) {
-                                    Box(Modifier.fillMaxSize()) {
-                                        canvasLayers.Render(
-                                            current = currentCanvasLayer,
-                                            playing = true,
-                                            onError = { layer -> viewModel.retryMusicVideoCanvas(layer.songId, layer.url) },
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                        if (usesCanvasThumbnail) {
-                                            Box(
-                                                Modifier
-                                                    .fillMaxSize()
-                                                    .background(
-                                                        Brush.verticalGradient(
-                                                            0f to Color.Black.copy(alpha = 0.65f),
-                                                            0.12f to Color.Black.copy(alpha = 0.45f),
-                                                            0.3f to Color.Black.copy(alpha = 0.2f),
-                                                            0.48f to Color.Black.copy(alpha = 0.2f),
-                                                            0.64f to Color.Black.copy(alpha = 0.65f),
-                                                            1f to Color.Black.copy(alpha = 0.8f),
-                                                        ),
-                                                    ),
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }

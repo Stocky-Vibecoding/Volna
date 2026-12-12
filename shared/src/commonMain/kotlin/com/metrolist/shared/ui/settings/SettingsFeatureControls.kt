@@ -69,8 +69,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import com.metrolist.shared.api.artwork.CanvasContentSource
-import com.metrolist.shared.api.artwork.isEnabled
 import com.metrolist.shared.generated.resources.*
 import com.metrolist.shared.model.LyricsProvider
 import com.metrolist.shared.settings.Settings
@@ -95,95 +93,6 @@ fun settingsPageSubtitle(
     summary: String,
     status: String?,
 ): String = if (status.isNullOrBlank()) summary else stringResource(Res.string.settings_page_status_summary, summary, status)
-
-@Composable
-internal fun CanvasContentOrderSetting(
-    platform: SettingsPlatform,
-    canvasEnabled: Boolean,
-    animatedCoversEnabled: Boolean,
-) {
-    val settings = Settings.shared
-    val contentOrder = CanvasContentSource.parseOrder(settings.canvasContentOrder)
-    val availableSources =
-        contentOrder.filter {
-            when (platform) {
-                SettingsPlatform.ANDROID -> true
-                SettingsPlatform.DESKTOP -> it != CanvasContentSource.YOUTUBE_MUSIC_VIDEO
-                SettingsPlatform.IOS -> it == CanvasContentSource.APPLE_MUSIC
-            }
-        }
-    val enabledSources = CanvasContentSource.parseEnabled(settings.canvasEnabledSources)
-
-    fun move(
-        source: CanvasContentSource,
-        other: CanvasContentSource,
-    ) {
-        val updated = contentOrder.toMutableList()
-        val sourceIndex = updated.indexOf(source)
-        val otherIndex = updated.indexOf(other)
-        updated[sourceIndex] = other
-        updated[otherIndex] = source
-        settings.canvasContentOrder = CanvasContentSource.serialize(updated)
-    }
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        availableSources.forEachIndexed { index, source ->
-            val label = canvasContentSourceLabel(source)
-            val sourceEnabled =
-                source.isEnabled(canvasEnabled, animatedCoversEnabled) &&
-                    (source != CanvasContentSource.YOUTUBE_MUSIC_VIDEO || settings.musicVideoPlaybackEnabled)
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        label,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (sourceEnabled) 1f else 0.38f),
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        move(source, availableSources[index - 1])
-                    },
-                    enabled = sourceEnabled && index > 0,
-                    shapes = IconButtonDefaults.shapes(),
-                ) {
-                    Icon(MetrolistIcons.Outlined.KeyboardArrowUp, stringResource(Res.string.move_up))
-                }
-                IconButton(
-                    onClick = {
-                        move(source, availableSources[index + 1])
-                    },
-                    enabled = sourceEnabled && index < availableSources.lastIndex,
-                    shapes = IconButtonDefaults.shapes(),
-                ) {
-                    Icon(MetrolistIcons.Outlined.KeyboardArrowDown, stringResource(Res.string.move_down))
-                }
-                ExpressiveSwitch(
-                    checked = source in enabledSources,
-                    enabled = sourceEnabled,
-                    modifier = Modifier.semantics { contentDescription = label },
-                    onCheckedChange = { enabled ->
-                        val updated = if (enabled) enabledSources + source else enabledSources - source
-                        settings.canvasEnabledSources =
-                            if (updated.isEmpty()) "NONE" else contentOrder.filter { it in updated }.joinToString(",") { it.name }
-                    },
-                )
-            }
-            if (index < availableSources.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-        }
-    }
-}
-
-@Composable
-private fun canvasContentSourceLabel(source: CanvasContentSource): String =
-    when (source) {
-        CanvasContentSource.SPOTIFY_CANVAS -> stringResource(Res.string.canvas_source_spotify)
-        CanvasContentSource.YOUTUBE_MUSIC_VIDEO -> stringResource(Res.string.canvas_source_youtube_music_video)
-        CanvasContentSource.APPLE_MUSIC -> stringResource(Res.string.canvas_source_apple_music)
-    }
 
 @Composable
 internal fun LyricsProviderOrderSetting() {

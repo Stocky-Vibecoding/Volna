@@ -91,11 +91,6 @@ sealed class Screen : NavKey {
     ) : Screen()
 
     @Serializable
-    data class Podcast(
-        val id: String,
-    ) : Screen()
-
-    @Serializable
     data class HomeSection(
         val key: String,
         val title: String,
@@ -111,33 +106,6 @@ sealed class Screen : NavKey {
     ) : Screen()
 
     @Serializable
-    data object Integrations : Screen()
-
-    @Serializable
-    data object Discord : Screen()
-
-    @Serializable
-    data object LastFm : Screen()
-
-    @Serializable
-    data object ListenBrainz : Screen()
-
-    @Serializable
-    data object ListenTogether : Screen()
-
-    @Serializable
-    data object ListenTogetherSettings : Screen()
-
-    @Serializable
-    data object ListenTogetherServer : Screen()
-
-    @Serializable
-    data object ListenTogetherBlockedUsers : Screen()
-
-    @Serializable
-    data object ListenTogetherLogs : Screen()
-
-    @Serializable
     data object History : Screen()
 
     @Serializable
@@ -150,25 +118,7 @@ sealed class Screen : NavKey {
     data object Downloads : Screen()
 
     @Serializable
-    data object BackupRestore : Screen()
-
-    @Serializable
-    data object PlaylistImport : Screen()
-
-    @Serializable
-    data object Updates : Screen()
-
-    @Serializable
-    data object UpdateDetails : Screen()
-
-    @Serializable
     data object About : Screen()
-
-    @Serializable
-    data object Devtools : Screen()
-
-    @Serializable
-    data object PlaybackBenchmark : Screen()
 
     @Serializable
     data class AutoPlaylist(
@@ -183,7 +133,6 @@ val Screen.navigationId: String?
             Screen.Library -> NavigationId.LIBRARY
             Screen.History -> NavigationId.HISTORY
             Screen.Statistics -> NavigationId.STATISTICS
-            Screen.ListenTogether -> NavigationId.LISTEN_TOGETHER
             else -> null
         }
 
@@ -193,7 +142,6 @@ fun screenForNavigationId(id: String): Screen? =
         NavigationId.LIBRARY -> Screen.Library
         NavigationId.HISTORY -> Screen.History
         NavigationId.STATISTICS -> Screen.Statistics
-        NavigationId.LISTEN_TOGETHER -> Screen.ListenTogether
         else -> null
     }
 

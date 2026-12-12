@@ -50,7 +50,6 @@ import com.metrolist.android.playback.LocalPlayerConnection
 import com.metrolist.android.playback.PlayerConnection
 import com.metrolist.android.ui.component.rememberMetroEqProfilePicker
 import com.metrolist.android.ui.download.rememberDownloadPermissionGate
-import com.metrolist.android.ui.player.CanvasCache
 import com.metrolist.android.ui.screens.settings.AndroidAutoScreen
 import com.metrolist.android.ui.screens.settings.StorageSettingsScreen
 import com.metrolist.android.utils.AppFontManager
@@ -281,10 +280,9 @@ fun SettingsScreen(
                     withContext(Dispatchers.IO) {
                         context.imageLoader.diskCache?.size ?: coilDir.calculateDirectorySize()
                     }
-                val animatedCoverCacheSize = withContext(Dispatchers.IO) { CanvasCache.get(context).sizeBytes() }
                 val customCache = CustomMediaCacheManager.stats.value
                 totalCacheSize =
-                    songCacheSize + imageCacheSize + downloadSize + animatedCoverCacheSize +
+                    songCacheSize + imageCacheSize + downloadSize +
                         customCache.waveCacheBytes + customCache.likedDownloadsBytes
                 freeStorageSize = withContext(Dispatchers.IO) { context.filesDir.usableSpace }
             } finally {
@@ -310,7 +308,6 @@ fun SettingsScreen(
             add(SettingsPageId.CUSTOM_ENGINE)
             add(SettingsPageId.FONTS)
             add(SettingsPageId.PLAYER_STYLE)
-            add(SettingsPageId.PLAYER_ARTWORK)
             add(SettingsPageId.MINI_PLAYER_STYLE)
             add(SettingsPageId.HIDDEN_HOME_ITEMS)
             add(SettingsPageId.HIDDEN_LIBRARY_ITEMS)

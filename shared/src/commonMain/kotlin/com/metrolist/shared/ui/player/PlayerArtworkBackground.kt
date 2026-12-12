@@ -75,7 +75,6 @@ import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.size.Scale
-import com.metrolist.shared.api.artwork.YouTubeCanvasClip
 import com.metrolist.shared.settings.PlayerBackgroundStyle
 import com.metrolist.shared.ui.components.BlurredArtworkBackground
 import com.metrolist.shared.ui.components.LiquidBackground
@@ -258,7 +257,6 @@ internal fun FullscreenThumbnailBackground(
     animatedCoverUrl: String? = null,
     animatedCoverHeaders: Map<String, String> = emptyMap(),
     animatedCoverPlaybackResource: PlaybackResource? = null,
-    animatedCoverClips: List<YouTubeCanvasClip> = emptyList(),
     animatedCoverCacheKey: String? = null,
     animatedCoverVideoBytes: ByteArray? = null,
     onAnimatedCoverError: (String) -> Unit = {},
@@ -278,7 +276,6 @@ internal fun FullscreenThumbnailBackground(
             animatedCoverUrl = animatedCoverUrl,
             animatedCoverHeaders = animatedCoverHeaders,
             animatedCoverPlaybackResource = animatedCoverPlaybackResource,
-            animatedCoverClips = animatedCoverClips,
             animatedCoverCacheKey = animatedCoverCacheKey,
             animatedCoverVideoBytes = animatedCoverVideoBytes,
             onAnimatedCoverError = onAnimatedCoverError,
@@ -468,26 +465,6 @@ internal fun FullscreenThumbnailBackground(
                 }
             } else if (canvasContent != null) {
                 canvasContent(videoModifier) { canvasFrame = it }
-            } else if (animatedCoverUrl != null) {
-                AnimatedCoverVideo(
-                    url = animatedCoverUrl,
-                    cacheKey = animatedCoverCacheKey,
-                    videoBytes = animatedCoverVideoBytes,
-                    headers = animatedCoverHeaders,
-                    playbackResource = animatedCoverPlaybackResource,
-                    clips = animatedCoverClips,
-                    onError = {
-                        coverReady = false
-                        canvasFrame = null
-                        onAnimatedCoverError(animatedCoverUrl)
-                    },
-                    onReadyChanged = {
-                        coverReady = it
-                        if (!it) canvasFrame = null
-                    },
-                    onFrame = { canvasFrame = it },
-                    modifier = videoModifier,
-                )
             }
         }
 
@@ -521,7 +498,6 @@ private fun LandscapeFullscreenThumbnailBackground(
     animatedCoverUrl: String? = null,
     animatedCoverHeaders: Map<String, String> = emptyMap(),
     animatedCoverPlaybackResource: PlaybackResource? = null,
-    animatedCoverClips: List<YouTubeCanvasClip> = emptyList(),
     animatedCoverCacheKey: String? = null,
     animatedCoverVideoBytes: ByteArray? = null,
     onAnimatedCoverError: (String) -> Unit = {},
@@ -743,22 +719,6 @@ private fun LandscapeFullscreenThumbnailBackground(
                         }
                 if (canvasContent != null) {
                     canvasContent(videoModifier) { canvasFrame = it }
-                } else if (animatedCoverUrl != null) {
-                    AnimatedCoverVideo(
-                        url = animatedCoverUrl,
-                        cacheKey = animatedCoverCacheKey,
-                        videoBytes = animatedCoverVideoBytes,
-                        headers = animatedCoverHeaders,
-                        playbackResource = animatedCoverPlaybackResource,
-                        clips = animatedCoverClips,
-                        onError = {
-                            coverReady = false
-                            onAnimatedCoverError(animatedCoverUrl)
-                        },
-                        onReadyChanged = { coverReady = it },
-                        modifier = videoModifier,
-                        onFrame = { canvasFrame = it },
-                    )
                 }
             }
         }

@@ -29,7 +29,6 @@ import com.metrolist.shared.playlist.LibraryBookmarkSnapshot
 import com.metrolist.shared.playlist.LibraryDeletionTracker
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTubeRepository
-import com.metrolist.shared.state.PodcastLibrary
 import com.metrolist.shared.ui.components.LocalProfileBridge
 import com.metrolist.shared.youtube.logging.YtLogger
 import kotlinx.coroutines.CancellationException
@@ -302,11 +301,6 @@ class LibraryViewModel(
         coroutineScope {
             launch {
                 localReloads.receiveAsFlow().debounce(100.milliseconds).collect { loadLocal() }
-            }
-            launch {
-                PodcastLibrary.libraryChanges.collect {
-                    localReloads.trySend(Unit)
-                }
             }
             launch {
                 database?.dao()?.songsByCreateDateAsc()?.distinctUntilChanged()?.collect {
@@ -808,7 +802,7 @@ class LibraryViewModel(
             val newerChoices = LibraryBookmarkMutations.newerChoices(bookmarkSnapshot)
             val dao = database.dao()
             val now = Clock.System.now().toLocalDateTime(TimeZone.UTC)
-            PodcastLibrary.synchronize(database, podcasts, episodes)
+            // Podcasts removed in Volna
             database.syncRemotePlaylists(items.filterIsInstance<PlaylistItem>(), newerChoices.keys)
             database.syncRemoteLibraryItems(items, now, newerChoices.keys)
             uploadedSongs?.let { database.synchronizeUploadedSongs(it) }
@@ -887,34 +881,6 @@ class LibraryViewModel(
         val error: Boolean = false,
     )
 }
-
-internal suspend fun loadPodcastLibrary(
-    repository: YouTubeRepository,
-    canReconcile: Boolean,
-): Pair<Result<List<PodcastItem>>, Result<List<EpisodeItem>>> =
-    coroutineScope {
-        val podcasts =
-            async {
-                try {
-                    Result.success(if (canReconcile) repository.getLibraryPodcastsForSync() else repository.getLibraryPodcasts())
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    Result.failure(error)
-                }
-            }
-        val episodes =
-            async {
-                try {
-                    Result.success(if (canReconcile) repository.getSavedEpisodesForSync() else repository.getSavedEpisodes())
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    Result.failure(error)
-                }
-            }
-        podcasts.await() to episodes.await()
-    }
 
 internal fun libraryAccountKey(
     dataSyncId: String,

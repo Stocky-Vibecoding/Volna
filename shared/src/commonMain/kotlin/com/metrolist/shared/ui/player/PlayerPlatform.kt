@@ -7,12 +7,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.Dp
-import com.metrolist.shared.api.artwork.CanvasContentSource
-import com.metrolist.shared.api.artwork.YouTubeCanvasClip
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.ui.components.PlayerMenuAction
 import com.metrolist.shared.viewmodels.PlayerViewModel
-import com.metrolist.shared.youtube.playback.PlaybackResource
 
 data class PlayerArtworkCrossfade(
     val nextArtworkUrl: String? = null,
@@ -25,12 +22,6 @@ data class PlayerArtworkCrossfade(
 interface PlayerPlatform {
     val supportsPictureInPicture: Boolean
     val supportsVideoPlayback: Boolean
-
-    fun canvasCacheKey(
-        songId: String,
-        source: CanvasContentSource,
-        quality: String,
-    ): String? = null
 
     @Composable
     fun isTouchExplorationEnabled(): Boolean
@@ -59,21 +50,6 @@ interface PlayerPlatform {
         useSurfaceView: Boolean,
         onFullscreenClick: (() -> Unit)?,
         onPiPClick: (() -> Unit)?,
-    )
-
-    @Composable
-    fun AnimatedCoverVideo(
-        url: String,
-        headers: Map<String, String>,
-        playbackResource: PlaybackResource?,
-        cacheKey: String?,
-        videoBytes: ByteArray?,
-        clips: List<YouTubeCanvasClip>,
-        playing: Boolean,
-        onError: (() -> Unit)?,
-        onReadyChanged: ((Boolean) -> Unit)?,
-        onFrame: ((ImageBitmap?) -> Unit)?,
-        modifier: Modifier,
     )
 
     @Composable
@@ -141,32 +117,3 @@ interface PlayerPlatform {
 }
 
 val LocalPlayerPlatform = staticCompositionLocalOf<PlayerPlatform> { error("No PlayerPlatform provided") }
-
-@Composable
-internal fun AnimatedCoverVideo(
-    url: String,
-    modifier: Modifier = Modifier,
-    headers: Map<String, String> = emptyMap(),
-    playbackResource: PlaybackResource? = null,
-    cacheKey: String? = null,
-    videoBytes: ByteArray? = null,
-    clips: List<YouTubeCanvasClip> = emptyList(),
-    playing: Boolean = true,
-    onError: (() -> Unit)? = null,
-    onReadyChanged: ((Boolean) -> Unit)? = null,
-    onFrame: ((ImageBitmap?) -> Unit)? = null,
-) {
-    LocalPlayerPlatform.current.AnimatedCoverVideo(
-        url = url,
-        headers = headers,
-        playbackResource = playbackResource,
-        cacheKey = cacheKey,
-        videoBytes = videoBytes,
-        clips = clips,
-        playing = playing && LocalPlayerContentActive.current,
-        onError = onError,
-        onReadyChanged = onReadyChanged,
-        onFrame = onFrame,
-        modifier = modifier,
-    )
-}

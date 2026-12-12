@@ -69,80 +69,13 @@ internal fun SettingsUiRegistryBuilder.registerPlaybackSettings(host: SharedSett
             inlineSlider(
                 id = "seekDuration",
                 title = stringResource(Res.string.seek_duration),
-                description =
-                    stringResource(
-                        when (host.platform) {
-                            SettingsPlatform.DESKTOP -> Res.string.seek_duration_description
-                            SettingsPlatform.ANDROID -> Res.string.seek_duration_description_android
-                            SettingsPlatform.IOS -> Res.string.seek_duration_description_skip_controls
-                        },
-                    ),
+                description = stringResource(Res.string.seek_duration_description_android),
                 valueLabel = stringResource(Res.string.settings_seconds_value, settings.seekDurationSeconds),
                 value = settings.seekDurationSeconds.toFloat(),
                 defaultValue = settings.defaultValue(settings::seekDurationSeconds).toFloat(),
                 range = 5f..30f,
                 steps = 4,
             ) { settings.seekDurationSeconds = it.roundToInt() }
-            if (host.platform != SettingsPlatform.DESKTOP && host.platform != SettingsPlatform.ANDROID) {
-                switch(
-                    id = "seekExtraSeconds",
-                    title = stringResource(Res.string.seek_seconds_addup),
-                    description = stringResource(Res.string.seek_seconds_addup_desc),
-                    checked = settings.seekExtraSeconds,
-                ) { settings.seekExtraSeconds = it }
-            }
-            if (host.platform != SettingsPlatform.ANDROID) {
-                switch(
-                    id = "varispeed",
-                    title = stringResource(Res.string.varispeed),
-                    description = stringResource(Res.string.varispeed_description),
-                    checked = settings.varispeed,
-                ) { enabled ->
-                    settings.varispeed = enabled
-                    if (enabled) {
-                        settings.playbackPitch = settings.playbackSpeed
-                        host.onFloatSettingChanged(SettingsChangeEffect.PLAYBACK_PITCH, settings.playbackPitch)
-                    }
-                }
-            }
-            if (host.platform == SettingsPlatform.DESKTOP) {
-                val playbackSpeed = host.playbackSpeedOverride ?: settings.playbackSpeed
-                inlineSlider(
-                    id = "playbackSpeed",
-                    title = stringResource(Res.string.playback_speed),
-                    description = host.playbackSpeedDescription,
-                    valueLabel = stringResource(Res.string.playback_speed_value, formatPlaybackSpeed(playbackSpeed)),
-                    value = playbackSpeed.coerceIn(0.5f, 2f),
-                    defaultValue = settings.defaultValue(settings::playbackSpeed),
-                    range = 0.5f..2f,
-                    steps = 29,
-                    enabled = host.playbackSpeedEnabled,
-                ) { value ->
-                    val rounded = (value * 20).roundToInt() / 20f
-                    settings.playbackSpeed = rounded
-                    host.onFloatSettingChanged(SettingsChangeEffect.PLAYBACK_SPEED, rounded)
-                    if (settings.varispeed) {
-                        settings.playbackPitch = rounded
-                        host.onFloatSettingChanged(SettingsChangeEffect.PLAYBACK_PITCH, rounded)
-                    }
-                }
-                if (!settings.varispeed) {
-                    val playbackPitchSemitones = playbackPitchToSemitones(settings.playbackPitch)
-                    inlineSlider(
-                        id = "playbackPitch",
-                        title = stringResource(Res.string.playback_pitch),
-                        valueLabel = formatPlaybackPitch(playbackPitchSemitones),
-                        value = playbackPitchSemitones,
-                        defaultValue = playbackPitchToSemitones(settings.defaultValue(settings::playbackPitch)),
-                        range = -12f..12f,
-                        steps = 479,
-                    ) { value ->
-                        val semitones = (value * 20).roundToInt() / 20f
-                        settings.playbackPitch = semitonesToPlaybackPitch(semitones)
-                        host.onFloatSettingChanged(SettingsChangeEffect.PLAYBACK_PITCH, settings.playbackPitch)
-                    }
-                }
-            }
         }
         group("sound", stringResource(Res.string.settings_sound)) {
             if (SettingsPageId.EQUALIZER in host.availablePages) {
@@ -152,45 +85,6 @@ internal fun SettingsUiRegistryBuilder.registerPlaybackSettings(host: SharedSett
                     SettingsPageId.EQUALIZER,
                     description = stringResource(Res.string.settings_equalizer_overview),
                 )
-            }
-            if (host.platform != SettingsPlatform.ANDROID) {
-                switch(
-                    id = "crossfadeEnabled",
-                    title = stringResource(Res.string.crossfade),
-                    description = stringResource(Res.string.track_transition_fade_desc),
-                    checked = settings.crossfadeEnabled,
-                ) {
-                    settings.crossfadeEnabled = it
-                    host.onSettingChanged(SettingsChangeEffect.AUDIO, null)
-                }
-                inlineSlider(
-                    id = "crossfadeDuration",
-                    title = stringResource(Res.string.crossfade_duration),
-                    valueLabel =
-                        pluralStringResource(
-                            Res.plurals.seconds,
-                            settings.crossfadeDuration.roundToInt(),
-                            settings.crossfadeDuration.roundToInt(),
-                        ),
-                    value = settings.crossfadeDuration,
-                    defaultValue = settings.defaultValue(settings::crossfadeDuration),
-                    range = 1f..15f,
-                    steps = 13,
-                    enabled = settings.crossfadeEnabled,
-                ) {
-                    settings.crossfadeDuration = it.roundToInt().toFloat()
-                    host.onSettingChanged(SettingsChangeEffect.AUDIO, null)
-                }
-                switch(
-                    id = "crossfadeGapless",
-                    title = stringResource(Res.string.crossfade_gapless),
-                    description = stringResource(Res.string.crossfade_gapless_desc),
-                    checked = settings.crossfadeGapless,
-                    enabled = settings.crossfadeEnabled,
-                ) {
-                    settings.crossfadeGapless = it
-                    host.onSettingChanged(SettingsChangeEffect.AUDIO, null)
-                }
             }
         }
         group("queue", stringResource(Res.string.queue)) {
@@ -226,14 +120,6 @@ internal fun SettingsUiRegistryBuilder.registerPlaybackSettings(host: SharedSett
                 description = stringResource(Res.string.prevent_duplicate_tracks_in_queue_desc),
                 checked = settings.preventDuplicateTracksInQueue,
             ) { settings.preventDuplicateTracksInQueue = it }
-            if (host.platform != SettingsPlatform.ANDROID) {
-                switch(
-                    id = "autoLoadMore",
-                    title = stringResource(Res.string.auto_load_more),
-                    description = stringResource(Res.string.auto_load_more_desc),
-                    checked = settings.autoLoadMore,
-                ) { settings.autoLoadMore = it }
-            }
             switch(
                 id = "rememberShuffleRepeat",
                 title = stringResource(Res.string.remember_shuffle_and_repeat),
@@ -241,47 +127,43 @@ internal fun SettingsUiRegistryBuilder.registerPlaybackSettings(host: SharedSett
                 checked = settings.rememberShuffleAndRepeat,
             ) { settings.rememberShuffleAndRepeat = it }
         }
-        if (host.platform != SettingsPlatform.DESKTOP) {
-            group("device", stringResource(Res.string.appearance_misc)) {
-                if (host.platform == SettingsPlatform.ANDROID) {
-                    switch(
-                        "stopOnTaskClear",
-                        stringResource(Res.string.stop_music_on_task_clear),
-                        checked = settings.stopMusicOnTaskClear,
-                        description = stringResource(Res.string.settings_stop_on_close_summary),
-                    ) {
-                        settings.stopMusicOnTaskClear = it
-                    }
-                }
-                switch(
-                    id = "pauseOnMute",
-                    title = stringResource(Res.string.pause_music_when_media_is_muted),
-                    description = stringResource(Res.string.pause_music_when_media_is_muted_desc),
-                    checked = settings.pauseOnMute,
-                ) { settings.pauseOnMute = it }
-                val choices =
-                    listOf(
-                        SettingsChoice(KeepScreenOnMode.NEVER.name, stringResource(Res.string.none)),
-                        SettingsChoice(KeepScreenOnMode.PLAYER.name, stringResource(Res.string.appearance_player)),
-                        SettingsChoice(KeepScreenOnMode.LYRICS.name, stringResource(Res.string.lyrics)),
-                        SettingsChoice(
-                            KeepScreenOnMode.PLAYER_AND_LYRICS.name,
-                            stringResource(
-                                Res.string.keep_screen_on_both,
-                                stringResource(Res.string.lyrics),
-                                stringResource(Res.string.appearance_player),
-                            ),
-                        ),
-                    )
-                choice(
-                    id = "keepScreenOnMode",
-                    title = stringResource(Res.string.keep_screen_on),
-                    valueLabel = choices.first { it.id == settings.keepScreenOnMode.name }.label,
-                    choices = choices,
-                    selectedChoiceId = settings.keepScreenOnMode.name,
-                    description = stringResource(Res.string.settings_screen_awake_summary),
-                ) { settings.keepScreenOnMode = KeepScreenOnMode.valueOf(it) }
+        group("device", stringResource(Res.string.appearance_misc)) {
+            switch(
+                "stopOnTaskClear",
+                stringResource(Res.string.stop_music_on_task_clear),
+                checked = settings.stopMusicOnTaskClear,
+                description = stringResource(Res.string.settings_stop_on_close_summary),
+            ) {
+                settings.stopMusicOnTaskClear = it
             }
+            switch(
+                id = "pauseOnMute",
+                title = stringResource(Res.string.pause_music_when_media_is_muted),
+                description = stringResource(Res.string.pause_music_when_media_is_muted_desc),
+                checked = settings.pauseOnMute,
+            ) { settings.pauseOnMute = it }
+            val choices =
+                listOf(
+                    SettingsChoice(KeepScreenOnMode.NEVER.name, stringResource(Res.string.none)),
+                    SettingsChoice(KeepScreenOnMode.PLAYER.name, stringResource(Res.string.appearance_player)),
+                    SettingsChoice(KeepScreenOnMode.LYRICS.name, stringResource(Res.string.lyrics)),
+                    SettingsChoice(
+                        KeepScreenOnMode.PLAYER_AND_LYRICS.name,
+                        stringResource(
+                            Res.string.keep_screen_on_both,
+                            stringResource(Res.string.lyrics),
+                            stringResource(Res.string.appearance_player),
+                        ),
+                    ),
+                )
+            choice(
+                id = "keepScreenOnMode",
+                title = stringResource(Res.string.keep_screen_on),
+                valueLabel = choices.first { it.id == settings.keepScreenOnMode.name }.label,
+                choices = choices,
+                selectedChoiceId = settings.keepScreenOnMode.name,
+                description = stringResource(Res.string.settings_screen_awake_summary),
+            ) { settings.keepScreenOnMode = KeepScreenOnMode.valueOf(it) }
         }
     }
 }

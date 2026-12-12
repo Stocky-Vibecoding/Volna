@@ -27,7 +27,6 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.metrolist.android.LocalMiniPlayerBottomInset
 import com.metrolist.android.playback.LocalPlayerConnection
 import com.metrolist.android.ui.component.SwipeGestureHandler
-import com.metrolist.android.ui.components.AnimatedCoverVideo
 import com.metrolist.android.ui.components.handleItemClick
 import com.metrolist.android.ui.menu.AlbumMenu
 import com.metrolist.android.ui.menu.ArtistMenu
@@ -101,31 +100,10 @@ fun ArtistScreenHost(
     var selectedMenuPlaylist by remember { mutableStateOf<PlaylistItem?>(null) }
     var selectedMenuArtist by remember { mutableStateOf<ArtistItem?>(null) }
     var showArtistMenu by remember(artistId) { mutableStateOf(false) }
-    val appleMusicImage = uiState.appleMusicArtworkUrl
-    val showYouTubeImage =
-        !Settings.shared.enableAppleMusicArtistImages ||
-            (uiState.isAppleMusicImageLookupComplete && appleMusicImage == null)
-    val displayArtist =
-        remember(info, appleMusicImage, showYouTubeImage) {
-            info?.copy(
-                banner = appleMusicImage ?: info.banner.takeIf { showYouTubeImage },
-                thumbnail = appleMusicImage ?: info.thumbnail.takeIf { showYouTubeImage },
-            )
-        }
+    val displayArtist = info
 
     val initialArtist = remember(artistId) { CollectionPreviews.artist(artistId) ?: ArtistItem(artistId, "", null) }
     val menuArtist = displayArtist ?: initialArtist
-
-    LaunchedEffect(
-        info?.title,
-        Settings.shared.enableAppleMusicArtistImages,
-        Settings.shared.enableAppleMusicArtistVideos,
-        Settings.shared.appleMusicArtistVideoResolution,
-        Settings.shared.lastResolvedContentCountry,
-        Settings.shared.lastResolvedContentLanguage,
-    ) {
-        viewModel.shared.refreshAppleMusicArtwork()
-    }
 
     val playbackErrorText = stringResource(Res.string.error_occurred)
 
@@ -277,10 +255,7 @@ fun ArtistScreenHost(
         description = displayArtist?.description?.takeIf(String::isNotBlank),
         aboutImageUrl = info?.thumbnail ?: info?.banner,
         onAboutClick = { info?.let { onNavigateToAboutArtist(it) } },
-        headerVideoLayer =
-            uiState.appleMusicVideoUrl
-                ?.takeIf { Settings.shared.enableAppleMusicArtistVideos && artworkAllowedOnNetwork }
-                ?.let { url -> { modifier -> AnimatedCoverVideo(url = url, modifier = modifier) } },
+        headerVideoLayer = null,
         contentPadding = PaddingValues(bottom = LocalMiniPlayerBottomInset.current),
         onAppBarVisibleChange = { appBarVisible = it },
         overlay = {

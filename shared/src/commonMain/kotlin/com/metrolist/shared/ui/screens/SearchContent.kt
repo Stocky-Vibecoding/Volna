@@ -1391,18 +1391,16 @@ private fun TopResultCard(
     isWide: Boolean = false,
     onAlbumPlay: (() -> Unit)? = null,
 ) {
-    val podcastActions = if (mainItem is PodcastItem) rememberPodcastSearchActions(mainItem) else null
-    val onPlay = podcastActions?.play ?: onAlbumPlay?.takeIf { mainItem is AlbumItem } ?: { onItemClick(mainItem) }
-    val onSave =
-        podcastActions?.save ?: {
-            if (mainItem is SongItem) {
-                onSongSave(mainItem)
-            } else {
-                onItemLongClick(mainItem)
-            }
+    val onPlay = onAlbumPlay?.takeIf { mainItem is AlbumItem } ?: { onItemClick(mainItem) }
+    val onSave = {
+        if (mainItem is SongItem) {
+            onSongSave(mainItem)
+        } else {
+            onItemLongClick(mainItem)
         }
-    val saveLabel = if (podcastActions?.isSaved == true) stringResource(Res.string.saved) else text.save
-    val canSave = podcastActions?.let { !it.isSaving && !it.isSaved } ?: true
+    }
+    val saveLabel = text.save
+    val canSave = true
 
     Surface(
         modifier =

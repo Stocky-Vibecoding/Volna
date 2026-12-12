@@ -4,8 +4,6 @@ import com.metrolist.innertubex.utils.YouTubeUrlParser
 import io.ktor.http.Url
 
 private val youtubeVideoId = Regex("^[A-Za-z0-9_-]+$")
-private val listenTogetherRoomCode = Regex("^[A-Za-z0-9]{8}$")
-private val partyCodePattern = Regex("^[A-Za-z0-9_-]{1,64}$")
 
 fun normalizeMetrolistShareUrl(text: String): String {
     val trimmed = text.trim()
@@ -14,7 +12,7 @@ fun normalizeMetrolistShareUrl(text: String): String {
         if (afterScheme.startsWith("open?", ignoreCase = true)) {
             val decoded =
                 runCatching {
-                    Url("https://metrolist.internal/?${afterScheme.substringAfter('?')}").parameters["url"]
+                    Url("https://volna.internal/?${afterScheme.substringAfter('?')}").parameters["url"]
                 }.getOrNull() ?: afterScheme.substringAfter("url=")
             return normalizeMetrolistShareUrl(decoded)
         }
@@ -29,135 +27,7 @@ fun normalizeMetrolistShareUrl(text: String): String {
         }
         return "https://music.youtube.com/$afterScheme"
     }
-
-    val url =
-        runCatching {
-            Url(if (trimmed.contains("://")) trimmed else "https://$trimmed")
-        }.getOrNull() ?: return trimmed
-
-    val host = url.host.lowercase().removeSuffix(".")
-    val isMetrolistHost =
-        host == "metrolist.cc" || host.endsWith(".metrolist.cc")
-
-    if (isMetrolistHost) {
-        val path = url.encodedPath
-        when {
-            path == "/open" -> {
-                val target = url.parameters["url"]
-                if (target != null) return normalizeMetrolistShareUrl(target)
-            }
-
-            path == "/watch" -> {
-                val query = if (url.encodedQuery.isNotEmpty()) "?${url.encodedQuery}" else ""
-                val fragment = if (url.encodedFragment.isNotEmpty()) "#${url.encodedFragment}" else ""
-                return "https://music.youtube.com/watch$query$fragment"
-            }
-
-            path == "/playlist" -> {
-                val query = if (url.encodedQuery.isNotEmpty()) "?${url.encodedQuery}" else ""
-                return "https://music.youtube.com/playlist$query"
-            }
-
-            path.startsWith("/channel/") || path.startsWith("/browse/") -> {
-                return "https://music.youtube.com$path"
-            }
-
-            path.startsWith("/artist/") -> {
-                val artistId = path.removePrefix("/artist/").substringBefore('/')
-                return "https://music.youtube.com/channel/$artistId"
-            }
-
-            path.startsWith("/album/") -> {
-                val albumId = path.removePrefix("/album/").substringBefore('/')
-                return "https://music.youtube.com/browse/$albumId"
-            }
-        }
-    }
-
     return trimmed
-}
-
-fun extractListenTogetherRoomCode(value: String?): String? {
-    if (value.isNullOrBlank()) return null
-    val trimmed =
-        value
-            .trim()
-            .removeSurrounding("\"")
-            .removeSurrounding("'")
-            .trim()
-    if (trimmed.isEmpty()) return null
-
-    val target =
-        if (trimmed.startsWith("metrolist://open?", ignoreCase = true)) {
-            val query = trimmed.substringAfter('?')
-            val encoded = query.substringAfter("url=", "")
-            runCatching { Url("https://internal/?$query").parameters["url"] }.getOrNull()
-                ?: encoded.takeIf(String::isNotEmpty) ?: trimmed
-        } else {
-            trimmed
-        }
-
-    val url =
-        runCatching {
-            Url(
-                if (target.startsWith("metrolist://", ignoreCase = true)) {
-                    target.replaceFirst(Regex("^metrolist://", RegexOption.IGNORE_CASE), "https://metrolist.cc/")
-                } else if (!target.contains("://")) {
-                    "https://$target"
-                } else {
-                    target
-                },
-            )
-        }.getOrNull()
-
-    if (url != null) {
-        val host = url.host.lowercase().removeSuffix(".")
-        val isMetrolistHost =
-            host == "metrolist.cc" || host.endsWith(".metrolist.cc")
-
-        if (isMetrolistHost) {
-            val path = url.encodedPath.trim('/')
-            val rParam = url.parameters["r"] ?: url.parameters["code"]
-            if (path == "party" || path.startsWith("party/")) {
-                val candidate = rParam ?: path.removePrefix("party/").substringBefore('/')
-                if (candidate.matches(partyCodePattern)) return candidate.uppercase()
-            }
-            if (path == "listen" || path.startsWith("listen/") || path.startsWith("listen-together/")) {
-                val candidate = rParam ?: path.removePrefix("listen/").removePrefix("listen-together/").substringBefore('/')
-                if (candidate.matches(listenTogetherRoomCode)) return candidate.uppercase()
-            }
-        }
-    }
-
-    if (target.startsWith("metrolist://", ignoreCase = true)) {
-        val afterScheme = target.substring("metrolist://".length).trimStart('/')
-        val path = afterScheme.substringBefore('?')
-        val query = afterScheme.substringAfter('?', "")
-        val rParam =
-            query.split('&').firstOrNull { it.startsWith("r=") || it.startsWith("code=") }?.substringAfter('=')
-        if (path.startsWith("party")) {
-            val candidate = rParam ?: path.removePrefix("party/").substringBefore('/')
-            if (candidate.matches(partyCodePattern)) return candidate.uppercase()
-        }
-        if (path.startsWith("listen-together") || path.startsWith("listen")) {
-            val candidate = rParam ?: path.removePrefix("listen-together/").removePrefix("listen/").substringBefore('/')
-            if (candidate.matches(listenTogetherRoomCode)) return candidate.uppercase()
-        }
-    }
-
-    return null
-}
-
-fun isListenTogetherUrl(value: String?): Boolean = extractListenTogetherRoomCode(value) != null
-
-fun parseYouTubePodcastId(value: String): String? {
-    val normalized = normalizeMetrolistShareUrl(value)
-    val url = runCatching { Url(if (normalized.contains("://")) normalized else "https://$normalized") }.getOrNull() ?: return null
-    val host = url.host.lowercase().removeSuffix(".")
-    if (url.protocol.name !in setOf("http", "https") || (host != "youtube.com" && !host.endsWith(".youtube.com"))) return null
-    val path = url.encodedPath.removeSuffix("/")
-    if (!path.startsWith("/browse/")) return null
-    return path.removePrefix("/browse/").takeIf { it.startsWith("MPSP") && it.length > 4 && it.matches(youtubeVideoId) }
 }
 
 fun parseYouTubeUrl(value: String): YouTubeUrlParser.ParsedUrl? {
