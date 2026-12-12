@@ -1558,8 +1558,11 @@ class AiWaveEngine(
                                     if (!fallbackQuery.isNullOrBlank()) {
                                         runCatching {
                                             repo
-                                                .search(fallbackQuery, SearchFilter.SONG)
-                                                .items
+                                                .searchFiltered(
+                                                    query = fallbackQuery,
+                                                    filter = SearchFilter.SONG,
+                                                    allowOfflineFallback = false,
+                                                ).items
                                                 .filterIsInstance<SongItem>()
                                                 .firstOrNull { ytIdRegex.matches(it.id) && it.id !in excludeIds }
                                                 ?.id
