@@ -85,29 +85,19 @@ import androidx.lifecycle.viewModelScope
 import com.metrolist.android.MainActivity
 import com.metrolist.android.R
 import com.metrolist.android.utils.CrashHandler
-import com.metrolist.android.utils.CrashLogUploader
-import com.metrolist.android.utils.CrashPaste
-import com.metrolist.android.utils.redactCrashLog
+import com.metrolist.shared.crash.redactCrashReport
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.crash_close
 import com.metrolist.shared.generated.resources.crash_copy_logs
 import com.metrolist.shared.generated.resources.crash_description
 import com.metrolist.shared.generated.resources.crash_logs
 import com.metrolist.shared.generated.resources.crash_no_log
-import com.metrolist.shared.generated.resources.crash_paste_id
-import com.metrolist.shared.generated.resources.crash_paste_url
 import com.metrolist.shared.generated.resources.crash_report_subject
 import com.metrolist.shared.generated.resources.crash_restart
-import com.metrolist.shared.generated.resources.crash_retry
 import com.metrolist.shared.generated.resources.crash_share_logs
 import com.metrolist.shared.generated.resources.crash_share_title
 import com.metrolist.shared.generated.resources.crash_title
-import com.metrolist.shared.generated.resources.crash_upload
-import com.metrolist.shared.generated.resources.crash_upload_disclosure
-import com.metrolist.shared.generated.resources.crash_upload_failed
-import com.metrolist.shared.generated.resources.crash_uploading
 import com.metrolist.shared.ui.LocalIsTv
-import com.metrolist.shared.ui.components.ContainedLoadingIndicator
 import com.metrolist.shared.ui.crash.CrashLogsScreen
 import com.metrolist.shared.ui.crash.CrashScreenshotHint
 import com.metrolist.shared.ui.crash.CrashScreenshotHintText
@@ -134,9 +124,6 @@ class CrashActivity : ComponentActivity() {
             .firstOrNull { it.id == intent.getStringExtra(CrashHandler.EXTRA_CRASH_ID) }
             ?.text
             ?: getString(R.string.crash_no_log)
-    }
-    private val crashViewModel: CrashViewModel by viewModels {
-        CrashViewModel.Factory(crashLog)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -185,9 +172,9 @@ class CrashActivity : ComponentActivity() {
                             if (intent.action == CrashHandler.ACTION_LOGS) finish() else showLogs = false
                         }, onShare = ::shareCrashLog)
                     } else {
+                        val safeLog = redactCrashReport(crashLog)
                         CrashScreen(
-                            crashLog = crashLog,
-                            uploadState = crashViewModel.uploadState,
+                            crashLog = safeLog,
                             onClose = { finishAffinity() },
                             onRestart = {
                                 startActivity(
@@ -198,19 +185,9 @@ class CrashActivity : ComponentActivity() {
                                 )
                                 finishAffinity()
                             },
-                            onCopy = { scope.launch { clipboard.setText(crashLog) } },
+                            onCopy = { scope.launch { clipboard.setText(safeLog) } },
                             onLogs = { showLogs = true },
-                            onRetryUpload = crashViewModel::upload,
-                            onShare = { paste ->
-                                shareCrashLog(
-                                    crashLogWithPaste(
-                                        crashLog,
-                                        paste,
-                                        getString(R.string.crash_paste_id, paste?.id.orEmpty()),
-                                        getString(R.string.crash_paste_url, paste?.url.orEmpty()),
-                                    ),
-                                )
-                            },
+                            onShare = { shareCrashLog(safeLog) },
                         )
                     }
                 }
@@ -221,7 +198,7 @@ class CrashActivity : ComponentActivity() {
     private fun shareCrashLog(crashLog: String) {
         try {
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-            val fileName = "metrolist_crash_$timestamp.txt"
+            val fileName = "volna_crash_$timestamp.txt"
             val crashDir = File(cacheDir, "crashes").apply { mkdirs() }
             val crashFile = File(crashDir, fileName)
             crashFile.writeText(crashLog)
@@ -259,20 +236,15 @@ class CrashActivity : ComponentActivity() {
 @Composable
 private fun CrashScreen(
     crashLog: String,
-    uploadState: CrashUploadState,
     onClose: () -> Unit,
     onRestart: () -> Unit,
     onCopy: () -> Unit,
     onLogs: () -> Unit,
-    onRetryUpload: () -> Unit,
-    onShare: (CrashPaste?) -> Unit,
+    onShare: () -> Unit,
 ) {
     val verticalScrollState = rememberScrollState()
     val horizontalScrollState = rememberScrollState()
-    val paste = (uploadState as? CrashUploadState.Uploaded)?.paste
-    val pasteIdLine = stringResource(Res.string.crash_paste_id, paste?.id.orEmpty())
-    val pasteUrlLine = stringResource(Res.string.crash_paste_url, paste?.url.orEmpty())
-    CrashScreenshotHint(onCopy = onCopy, onShare = { onShare(paste) })
+    CrashScreenshotHint(onCopy = onCopy, onShare = onShare)
     Scaffold(
         topBar = {
             TopAppBar(
@@ -298,7 +270,7 @@ private fun CrashScreen(
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = { onShare(paste) },
+                onClick = onShare,
                 icon = {
                     Icon(
                         MetrolistIcons.Outlined.Share,
@@ -373,10 +345,6 @@ private fun CrashScreen(
                     )
                 }
             }
-            CrashUploadStatus(
-                state = uploadState,
-                onRetry = onRetryUpload,
-            )
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -389,7 +357,7 @@ private fun CrashScreen(
                         .padding(16.dp),
             ) {
                 Text(
-                    text = crashLogWithPaste(crashLog, paste, pasteIdLine, pasteUrlLine),
+                    text = crashLog,
                     style =
                         MaterialTheme.typography.bodySmall.copy(
                             fontFamily = FontFamily.Monospace,
@@ -402,132 +370,6 @@ private fun CrashScreen(
             }
 
             Spacer(modifier = Modifier.height(88.dp))
-        }
-    }
-}
-
-@Composable
-private fun CrashUploadStatus(
-    state: CrashUploadState,
-    onRetry: () -> Unit,
-) {
-    // The paste ID and URL sit at the top of the log itself, so screenshots of the log carry them.
-    if (state is CrashUploadState.Uploaded) return
-    Surface(
-        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-    ) {
-        when (state) {
-            CrashUploadState.Idle -> {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = stringResource(Res.string.crash_upload_disclosure),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    TextButton(onClick = onRetry, shapes = ButtonDefaults.shapes()) {
-                        Text(stringResource(Res.string.crash_upload))
-                    }
-                }
-            }
-
-            CrashUploadState.Uploading -> {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ContainedLoadingIndicator(
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = stringResource(Res.string.crash_uploading),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-
-            CrashUploadState.Failed -> {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = stringResource(Res.string.crash_upload_failed),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    TextButton(onClick = onRetry, shapes = ButtonDefaults.shapes()) {
-                        Text(stringResource(Res.string.crash_retry))
-                    }
-                }
-            }
-
-            is CrashUploadState.Uploaded -> {
-                Unit
-            }
-        }
-    }
-}
-
-internal fun crashLogWithPaste(
-    crashLog: String,
-    paste: CrashPaste?,
-    pasteIdLine: String,
-    pasteUrlLine: String,
-): String =
-    if (paste == null) {
-        redactCrashLog(crashLog)
-    } else {
-        buildString {
-            appendLine(pasteIdLine)
-            appendLine(pasteUrlLine)
-            appendLine()
-            append(redactCrashLog(crashLog))
-        }
-    }
-
-private sealed interface CrashUploadState {
-    data object Idle : CrashUploadState
-
-    data object Uploading : CrashUploadState
-
-    data object Failed : CrashUploadState
-
-    data class Uploaded(
-        val paste: CrashPaste,
-    ) : CrashUploadState
-}
-
-private class CrashViewModel(
-    private val crashLog: String,
-    private val uploader: CrashLogUploader = CrashLogUploader(),
-) : ViewModel() {
-    var uploadState by mutableStateOf<CrashUploadState>(CrashUploadState.Idle)
-        private set
-
-    private var uploadJob: Job? = null
-
-    fun upload() {
-        if (uploadJob?.isActive == true) return
-        uploadState = CrashUploadState.Uploading
-        uploadJob =
-            viewModelScope.launch {
-                uploadState =
-                    try {
-                        CrashUploadState.Uploaded(uploader.upload(crashLog))
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Timber.w(e, "Could not upload crash log")
-                        CrashUploadState.Failed
-                    }
-            }
-    }
-
-    class Factory(
-        private val crashLog: String,
-    ) : ViewModelProvider.Factory {
-        override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            require(modelClass.isAssignableFrom(CrashViewModel::class.java))
-            @Suppress("UNCHECKED_CAST")
-            return CrashViewModel(crashLog) as T
         }
     }
 }

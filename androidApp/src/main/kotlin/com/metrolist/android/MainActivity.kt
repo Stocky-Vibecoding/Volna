@@ -324,8 +324,6 @@ class MainActivity : ComponentActivity() {
                         CompositionLocalProvider(LocalIsTv provides tvDevice) {
                             MetrolistTheme {
                                 OnboardingScreen(
-                                    migration = app.legacyInstallMigration,
-                                    hasLegacyInstallationOverride = app.hadLegacyInstallationAtStartup,
                                     onComplete = { sendCrashReports, destination ->
                                         app.completeOnboarding(sendCrashReports)
                                         incomingIntentState.value =

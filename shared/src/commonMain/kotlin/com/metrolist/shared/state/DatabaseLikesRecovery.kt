@@ -1,7 +1,6 @@
 package com.metrolist.shared.state
 
 import com.metrolist.shared.api.SongVote
-import com.metrolist.shared.backup.shouldMigrateDatabaseLikes
 import com.metrolist.shared.constants.DatabaseLikesRecoveryVersionKey
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.settings.Settings
@@ -52,7 +51,9 @@ fun Settings.restoreDatabaseLikes(
     restoredSettingKeys: Set<String>?,
 ) {
     if (DatabaseLikesRecoveryVersionKey !in restoredSettingKeys.orEmpty()) databaseLikesRecoveryVersion = 0
-    if (shouldMigrateDatabaseLikes(restoredSettingKeys)) {
+    val keys = restoredSettingKeys.orEmpty()
+    val shouldMigrate = "likedSongsJson" !in keys && "likedSongIds" !in keys
+    if (shouldMigrate) {
         if (!hasAccountLikes()) {
             recoverDatabaseLikes(databaseLikesOldestFirst, emptyList(), emptyList())
             return

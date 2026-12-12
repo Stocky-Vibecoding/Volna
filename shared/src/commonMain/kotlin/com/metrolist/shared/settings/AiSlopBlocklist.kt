@@ -6,70 +6,103 @@ import com.metrolist.shared.model.EpisodeItem
 import com.metrolist.shared.model.PlaylistItem
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.YTItem
-import com.metrolist.shared.state.GlobalYouTube
-import com.metrolist.shared.utils.Logger
-import io.ktor.client.request.get
-import io.ktor.client.statement.bodyAsText
-import io.ktor.http.HttpHeaders
-import io.ktor.http.isSuccess
-import kotlinx.coroutines.CancellationException
-import kotlin.time.Clock
 
+/**
+ * Полностью локальный блоклист ИИ-треков и нейро-артистов (работает офлайн, без внешних запросов).
+ */
 object AiSlopBlocklist {
-    const val CONTRIBUTION_URL = "https://github.com/Override92/AiSList"
-    private const val SOURCE_URL = "https://raw.githubusercontent.com/Override92/AiSList/main/AiSList/aislist_blocklist.txt"
-    private const val TAG = "AiSlopBlocklist"
+    const val CONTRIBUTION_URL = "https://github.com/Stocky-Vibecoding/Volna"
 
-    // The upstream list passed 1 MB in November 2026. The limit leaves room for growth and still bounds memory.
-    internal const val MAX_RESPONSE_CHARACTERS = 8 * 1024 * 1024
-    private const val REFRESH_INTERVAL_MS = 24L * 60L * 60L * 1_000L
+    private val localAiSlopArtists =
+        setOf(
+            "the velvet sundown",
+            "velvet sundown",
+            "breaking rust",
+            "aventhis",
+            "xania monet",
+            "solomon ray",
+            "havoc ai",
+            "suno ai",
+            "udio ai",
+            "ai music",
+            "нейросеть",
+            "нейрокавер",
+            "нейрошансон",
+            "нейрофонк",
+            "нейрорэп",
+            "нейророк",
+            "нейропоп",
+            "нейромузыка",
+            "нейрозвук",
+            "нейрохит",
+            "нейротрек",
+            "ии музыка",
+            "ии кавер",
+            "ии трек",
+            "кавер нейросети",
+            "neural music",
+            "neural cover",
+        )
 
-    private val channelIdPattern = Regex("UC[A-Za-z0-9_-]{20,24}")
+    private val localAiSlopSubstrings =
+        listOf(
+            "нейросеть",
+            "нейросети",
+            "нейрокавер",
+            "нейрошансон",
+            "нейрофонк",
+            "нейрорэп",
+            "нейророк",
+            "нейропоп",
+            "нейромузыка",
+            "нейрохит",
+            "нейротрек",
+            "нейрозвук",
+            "ии кавер",
+            "ии-кавер",
+            "ии музыка",
+            "ии-музыка",
+            "ии трек",
+            "ии-трек",
+            "искусственный интеллект",
+            "ai cover",
+            "ai-cover",
+            "ai generated",
+            "ai-generated",
+            "ai music",
+            "ai song",
+            "ai remix",
+            "ai version",
+            "ai voice",
+            "suno ai",
+            "suno.com",
+            "made with suno",
+            "udio ai",
+            "udio.com",
+            "made with udio",
+            "chatgpt",
+        )
 
-    private var entries: Set<String> = parse(Settings.shared.aiSlopBlocklistCache)
+    private val aiTagRegex =
+        Regex("""[\(\[\{]\s*(ai|ии|suno|udio|нейро)\s*[\)\]\}]|(?<![a-zа-яё0-9])(suno|udio)(?![a-zа-яё0-9])""")
 
-    suspend fun refresh(force: Boolean = false) {
-        if (!Settings.shared.blockAiSlopArtists) return
-        val now = Clock.System.now().toEpochMilliseconds()
-        if (!force && entries.isNotEmpty() && now - Settings.shared.aiSlopBlocklistUpdatedAt < REFRESH_INTERVAL_MS) return
-        try {
-            val response = GlobalYouTube.client.get(SOURCE_URL)
-            check(response.status.isSuccess()) { "AI blocklist request failed (${response.status.value})" }
-            checkDeclaredSize(response.headers[HttpHeaders.ContentLength]?.toLongOrNull())
-            val body = response.bodyAsText()
-            val parsed = parseDownloaded(body)
-            Settings.shared.aiSlopBlocklistCache = body
-            Settings.shared.aiSlopBlocklistUpdatedAt = now
-            entries = parsed
-            BlockedContent.notifyChanged()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Logger.w(TAG, "AI blocklist refresh failed; keeping ${entries.size} cached entries", e)
-        }
-    }
+    private var extraEntries: Set<String> = emptySet()
 
-    internal fun checkDeclaredSize(declaredSize: Long?) {
-        check(declaredSize == null || declaredSize <= MAX_RESPONSE_CHARACTERS) {
-            "AI blocklist declared size $declaredSize exceeds $MAX_RESPONSE_CHARACTERS"
-        }
-    }
-
-    internal fun parseDownloaded(body: String): Set<String> {
-        check(body.length <= MAX_RESPONSE_CHARACTERS) {
-            "AI blocklist size ${body.length} exceeds $MAX_RESPONSE_CHARACTERS"
-        }
-        return parse(body).also { check(it.isNotEmpty()) { "AI blocklist contains no entries" } }
-    }
+    suspend fun refresh(@Suppress("UNUSED_PARAMETER") force: Boolean = false) = Unit
 
     fun matches(item: YTItem): Boolean {
-        if (!Settings.shared.blockAiSlopArtists || entries.isEmpty()) return false
+        if (!Settings.shared.blockAiSlopArtists) return false
         return when (item) {
-            is SongItem -> item.artists.any { matches(it.id, it.name) }
-            is AlbumItem -> item.artists.any { matches(it.id, it.name) }
-            is ArtistItem -> matches(item.id, item.title)
-            is EpisodeItem -> matches(item.author?.id, item.author?.name)
-            is PlaylistItem -> matches(null, item.author)
+            is SongItem ->
+                matchesText(item.title) || item.artists.any { matchesArtist(it.id, it.name) }
+            is AlbumItem ->
+                matchesText(item.title) || item.artists.any { matchesArtist(it.id, it.name) }
+            is ArtistItem ->
+                matchesArtist(item.id, item.title)
+            is EpisodeItem ->
+                matchesText(item.title) || matchesArtist(item.author?.id, item.author?.name)
+            is PlaylistItem ->
+                matchesText(item.title) || matchesArtist(null, item.author)
             else -> false
         }
     }
@@ -77,39 +110,44 @@ object AiSlopBlocklist {
     internal fun snapshot(): AiSlopBlockSnapshot =
         AiSlopBlockSnapshot(
             enabled = Settings.shared.blockAiSlopArtists,
-            entries = entries,
+            extraEntries = extraEntries,
         )
 
-    private fun matches(
+    internal fun matchesArtist(
         channelId: String?,
         name: String?,
-    ): Boolean = channelId?.lowercase() in entries || name?.trim()?.lowercase()?.let { "@$it" } in entries
+        extras: Set<String> = extraEntries,
+    ): Boolean {
+        val cid = channelId?.trim()?.lowercase().orEmpty()
+        if (cid.isNotEmpty() && cid in extras) return true
+        val clean = name?.trim()?.lowercase().orEmpty()
+        if (clean.isEmpty()) return false
+        if (clean in localAiSlopArtists || "@$clean" in extras) return true
+        return matchesText(clean)
+    }
 
-    internal fun parse(text: String): Set<String> =
-        text
-            .lineSequence()
-            .map(String::trim)
-            .filter { it.startsWith("@") || it.matches(channelIdPattern) }
-            .map(String::lowercase)
-            .toSet()
+    internal fun matchesText(raw: String?): Boolean {
+        val lower = raw?.trim()?.lowercase().orEmpty()
+        if (lower.isEmpty()) return false
+        if (localAiSlopSubstrings.any { lower.contains(it) }) return true
+        return aiTagRegex.containsMatchIn(lower)
+    }
 
     internal fun replaceForTest(values: Set<String>) {
-        entries = values.map(String::lowercase).toSet()
+        extraEntries = values.map(String::lowercase).toSet()
     }
 }
 
 internal data class AiSlopBlockSnapshot(
     private val enabled: Boolean,
-    private val entries: Set<String>,
+    private val extraEntries: Set<String>,
 ) {
     fun matches(song: SongItem): Boolean =
         enabled &&
-            entries.isNotEmpty() &&
-            song.artists.any { artist ->
-                artist.id?.lowercase() in entries ||
-                    artist.name
-                        .trim()
-                        .lowercase()
-                        .let { "@$it" } in entries
-            }
+            (
+                AiSlopBlocklist.matchesText(song.title) ||
+                    song.artists.any { artist ->
+                        AiSlopBlocklist.matchesArtist(artist.id, artist.name, extraEntries)
+                    }
+            )
 }

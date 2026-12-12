@@ -25,6 +25,7 @@ import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.settings.ContentUndoHints
 import com.metrolist.shared.settings.ContentUndoPage
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.ui.components.LocalProfileBridge
 import com.metrolist.shared.viewmodels.LIBRARY_REFRESH_TTL_MILLIS
 import com.metrolist.shared.youtube.logging.YtLogger
 import kotlinx.atomicfu.atomic
@@ -459,6 +460,7 @@ object SongLikeState {
             }
         },
     ): Boolean {
+        if (LocalProfileBridge.localModeEnabled) return false
         val requestSession = GlobalInnerTube.instance.sessionSnapshot()
         val requestAccount = remoteSyncGate.withLock { currentOrderAccount() }
         while (true) {
@@ -626,6 +628,41 @@ object SongLikeState {
             added.size
         }
 
+    /**
+     * Импортирует треки строго в указанном порядке (индекс 0 = самый свежий, последний = самый старый),
+     * выстраивая их в начало «Мне нравится» и обновляя likedSongRecency 1-в-1 (включая уже лайкнутые ранее),
+     * с сохранением остальных локальных лайков ниже.
+     */
+    fun applyImportedLikesInOrder(orderedSongs: List<SongItem>): Int =
+        remoteSyncGate.withLock {
+            activateOrderAccount()
+            val uniqueImported = orderedSongs.filter { it.id.isNotBlank() }.distinctBy(SongItem::id)
+            if (uniqueImported.isEmpty()) return 0
+            val importedIds = uniqueImported.mapTo(linkedSetOf(), SongItem::id)
+            val currentList = _likedSongsFlow.value
+            val previousIds = currentList.mapTo(hashSetOf(), SongItem::id)
+            val newlyAdded = uniqueImported.filter { it.id !in previousIds }
+            val remainingLocal = currentList.filterNot { it.id in importedIds }
+            val merged = uniqueImported + remainingLocal
+            val mergedIds = merged.mapTo(hashSetOf(), SongItem::id)
+
+            likedSongRecency =
+                uniqueImported.map(SongItem::id) +
+                    likedSongRecency.filter { it in mergedIds && it !in importedIds }
+            _likedSongsFlow.value = merged
+            likedSongs = merged
+            likedSongIds = mergedIds
+            uniqueImported.forEach { removeDislike(it.id, sync = false) }
+            saveLikedSongs()
+            if (!LocalProfileBridge.localModeEnabled && newlyAdded.isNotEmpty()) {
+                queueVotes(newlyAdded.associate { it.id to SongVote.LIKE })
+            }
+            if (newlyAdded.isNotEmpty()) {
+                scope.launch { newlyAdded.forEach { _newLikes.emit(it) } }
+            }
+            newlyAdded.size
+        }
+
     internal suspend fun <T> withImportVoteSync(block: suspend () -> T): T =
         voteSyncMutex.withLock {
             remoteSyncGate.withLock { importVoteChanges = mutableSetOf() }
@@ -774,6 +811,7 @@ object SongLikeState {
         votes: Map<String, SongVote>,
         sync: Boolean = true,
     ) {
+        if (LocalProfileBridge.localModeEnabled) return
         remoteSyncGate.withLock {
             importVoteChanges?.addAll(votes.keys)
             successfulRefresh = null
@@ -809,6 +847,7 @@ object SongLikeState {
 
     internal suspend fun syncPendingVotes(repository: YouTubeRepository = GlobalYouTubeRepository.instance) =
         voteSyncMutex.withLock {
+            if (LocalProfileBridge.localModeEnabled) return@withLock
             val account = Settings.shared.likedSongsOrderAccount
             val requestSession = GlobalInnerTube.instance.sessionSnapshot()
             val pending = remoteSyncGate.withLock { pendingVotes() }

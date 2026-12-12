@@ -14,8 +14,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.metrolist.android.LocalListenTogetherManager
 import com.metrolist.android.LocalMiniPlayerBottomInset
-import com.metrolist.android.utils.CrashLogUploader
-import com.metrolist.android.utils.buildListenTogetherDebugReport
 import com.metrolist.android.utils.startActivitySafely
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.copied
@@ -59,29 +57,7 @@ fun ListenTogetherScreen(
             Toast.makeText(context, message, if (isFailure) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
         },
         bottomInset = LocalMiniPlayerBottomInset.current,
-        onDebugUpload =
-            manager?.let { listenTogether ->
-                {
-                    if (!uploading) {
-                        uploading = true
-                        Toast.makeText(context, uploadingMessage, Toast.LENGTH_SHORT).show()
-                        scope.launch {
-                            try {
-                                val report = buildListenTogetherDebugReport(context, listenTogether)
-                                val paste = CrashLogUploader().upload(report)
-                                context.copyToClipboard(clipLabel, paste.url, linkCopiedMessage)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                Timber.w(e, "Listen Together log upload failed")
-                                Toast.makeText(context, uploadFailedMessage, Toast.LENGTH_LONG).show()
-                            } finally {
-                                uploading = false
-                            }
-                        }
-                    }
-                }
-            },
+        onDebugUpload = null,
     )
 }
 

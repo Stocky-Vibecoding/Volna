@@ -21,7 +21,6 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.edit
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
-import com.metrolist.android.backup.BackupRestoreManager
 import com.metrolist.android.custom.CustomAuthWebViewHelper
 import com.metrolist.android.custom.CustomAutoBackupManager
 import com.metrolist.android.custom.CustomCatalogProvider
@@ -33,9 +32,7 @@ import com.metrolist.android.custom.TelegramSyncManager
 import com.metrolist.android.deviceconnect.AndroidDeviceConnect
 import com.metrolist.android.di.appModule
 import com.metrolist.android.locale.AppLocale
-import com.metrolist.android.onboarding.LegacyInstallMigration
 import com.metrolist.android.onboarding.OnboardingManager
-import com.metrolist.android.onboarding.shouldApplyTvContinuePlaybackDefault
 import com.metrolist.android.playback.AudioCacheManager
 import com.metrolist.android.playback.DownloadService
 import com.metrolist.android.playback.MusicService
@@ -103,11 +100,6 @@ class App :
 
     lateinit var onboardingManager: OnboardingManager
         private set
-    lateinit var legacyInstallMigration: LegacyInstallMigration
-        private set
-
-    var hadLegacyInstallationAtStartup: Boolean = false
-        private set
 
     companion object {
         private const val TAG = "App"
@@ -170,18 +162,11 @@ class App :
     private fun initializeMainProcess() {
         setResourceReaderAndroidContext(applicationContext)
         val appStart = SystemClock.elapsedRealtime()
-        val hasPendingRestore = BackupRestoreManager.hasPendingRestore(this)
-        restoringBackup = hasPendingRestore
+        restoringBackup = false
         CoroutineScope(Dispatchers.Main.immediate).launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 startup.initialize(
-                    restore = {
-                        if (hasPendingRestore) {
-                            withContext(Dispatchers.IO) { BackupRestoreManager.applyPendingRestore(this@App) }
-                            Settings.shared.androidLastStorageAudit = 0L
-                            Settings.shared.androidLastTrackedPlaylistSync = 0L
-                        }
-                    },
+                    restore = {},
                     start = {
                         initializeApp(appStart)
                         infrastructureReady = true
@@ -192,51 +177,19 @@ class App :
                         if (onboardingManager.isComplete) startDatabaseDependentServices()
                     },
                 )
-                restoringBackup = false
-                if (hasPendingRestore) refreshWidgetsAfterRestore()
             } catch (error: Throwable) {
                 recovery.capture(error)
             }
         }
     }
 
-    private fun refreshWidgetsAfterRestore() {
-        val manager = AppWidgetManager.getInstance(this)
-        listOf(
-            MusicWidgetReceiver::class.java,
-            PlaylistWidgetReceiver::class.java,
-            TurntableWidgetReceiver::class.java,
-            RecognizerWidgetReceiver::class.java,
-        ).forEach { receiver ->
-            val component = ComponentName(this, receiver)
-            val ids = manager.getAppWidgetIds(component)
-            if (ids.isNotEmpty()) {
-                sendBroadcast(
-                    Intent(
-                        AppWidgetManager.ACTION_APPWIDGET_UPDATE,
-                    ).setComponent(component).putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids),
-                )
-            }
-        }
-    }
-
     private fun initializeApp(appStart: Long) {
         checkAndroidDatabaseVersion(this)
-        // Last.fm полностью выведен из Metrolist++ — отключаем унаследованные флаги при обновлении с v14.0.8
-        Settings.shared.lastFmEnabled = false
-        Settings.shared.lastFmActivityEnabled = false
-        Settings.shared.lastFmSessionExpired = false
         playbackNetworkMonitor.start()
         AppLocale.sync(this)
         onboardingManager = OnboardingManager(this)
-        legacyInstallMigration = LegacyInstallMigration(this)
-        hadLegacyInstallationAtStartup = legacyInstallMigration.hasLegacyInstallation()
-        applyTvContinuePlaybackDefault()
-        if (hadLegacyInstallationAtStartup) Settings.shared.migrateLegacyV13AccountSettings()
         setPlaybackServicesEnabled(onboardingManager.isComplete)
-        migrateTelemetryConsent()
         migrateCleartextIntegrations()
-        migrateLegacyEqualizerProfiles()
         EqualizerProfiles.ensureDefaultProfile()
 
         if (onboardingManager.isComplete) SentryManager.initialize(this)
@@ -257,9 +210,7 @@ class App :
         CustomAuthWebViewHelper.registerContext(applicationContext)
         GeminiUsageTracker.init(applicationContext)
         CustomCatalogProvider.externalYouTubeLikesFetcher = {
-            if (com.metrolist.shared.ui.components.LocalProfileBridge.localModeEnabled ||
-                Settings.shared.innerTubeCookie.isBlank()
-            ) {
+            if (Settings.shared.innerTubeCookie.isBlank()) {
                 emptyList()
             } else {
                 val songs =
@@ -287,10 +238,6 @@ class App :
             IconUtils.syncWithPreference(this@App)
         }
 
-        get<CoroutineScope>().launch {
-            BlockedContent.refreshAiSlopBlocklist()
-        }
-
         val nm = NotificationManagerCompat.from(this)
         nm.createNotificationChannel(
             NotificationChannelCompat
@@ -308,12 +255,6 @@ class App :
         Timber.tag(TAG).d("App onCreate complete elapsed=%dms", SystemClock.elapsedRealtime() - appStart)
     }
 
-    private fun migrateLegacyEqualizerProfiles() {
-        if (Settings.shared.equalizerProfilesJson.isNotEmpty()) return
-        val legacy = getSharedPreferences("nanosonic_eq_profiles", MODE_PRIVATE)
-        EqualizerProfiles.migrateLegacy(legacy.getString("eq_profiles", null), legacy.getString("active_profile_id", null))
-    }
-
     private fun migrateCleartextIntegrations() {
         if (!isAllowedListenTogetherServerUrl(Settings.shared.listenTogetherServerUrl)) {
             Settings.shared.listenTogetherServerUrl = Settings.DEFAULT_LISTEN_TOGETHER_SERVER_URL
@@ -323,31 +264,6 @@ class App :
                 .lineSequence()
                 .filter(::isAllowedListenTogetherServerUrl)
                 .joinToString("\n")
-    }
-
-    private fun migrateTelemetryConsent() {
-        if (!isCrashReportingAvailable()) return
-        val preferences = getSharedPreferences("metrolist_security_migrations", MODE_PRIVATE)
-        if (!preferences.getBoolean("telemetry_consent_v1", false)) {
-            Settings.shared.sentryEnabled = false
-            preferences.edit { putBoolean("telemetry_consent_v1", true) }
-        }
-    }
-
-    private fun applyTvContinuePlaybackDefault() {
-        val preferences = getSharedPreferences("metrolist_onboarding", MODE_PRIVATE)
-        val applied = preferences.getBoolean("tv_continue_playback_default_v1", false)
-        if (
-            shouldApplyTvContinuePlaybackDefault(
-                isTv = isAndroidTv(),
-                hasLegacyInstallation = hadLegacyInstallationAtStartup,
-                onboardingComplete = onboardingManager.isComplete,
-                migrationApplied = applied,
-            )
-        ) {
-            Settings.shared.promptContinuePlayback = true
-            preferences.edit { putBoolean("tv_continue_playback_default_v1", true) }
-        }
     }
 
     fun completeOnboarding(sendCrashReports: Boolean) {

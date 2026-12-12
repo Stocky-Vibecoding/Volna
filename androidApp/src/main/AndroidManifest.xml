@@ -206,16 +206,6 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
-        <activity
-            android:name="com.metrolist.android.backup.RestoreRestartActivity"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:finishOnTaskLaunch="true"
-            android:noHistory="true"
-            android:process=":restore_restart"
-            android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
         <activity-alias
             android:name=".MainActivityOriginal"
             android:enabled="true"

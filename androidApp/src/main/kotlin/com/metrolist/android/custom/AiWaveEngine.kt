@@ -2305,7 +2305,8 @@ class AiWaveEngine(
         respectPlayedCooldown: Boolean = false,
     ): Boolean {
         val artist = song.artists.joinToString(", ") { it.name }.trim()
-        return !configStore.isTrackDisliked(artist, song.title) &&
+        return !LocalCensorshipAdvisor.isAiSlopTrack(artist, song.title) &&
+            !configStore.isTrackDisliked(artist, song.title) &&
             !configStore.isArtistAutoMuted(artist) &&
             (!respectSessionSkips || !isSessionSkipped(artist, song.title)) &&
             (!respectPlayedCooldown || !configStore.isTrackInRecentCooldown(artist, song.title))
@@ -2317,7 +2318,8 @@ class AiWaveEngine(
         respectPlayedCooldown: Boolean = true,
     ): List<AiTrackSuggestion> =
         suggestions.filter { item ->
-            !configStore.isTrackDisliked(item.artist, item.title) &&
+            !LocalCensorshipAdvisor.isAiSlopTrack(item.artist, item.title) &&
+                !configStore.isTrackDisliked(item.artist, item.title) &&
                 !configStore.isArtistAutoMuted(item.artist) &&
                 (!respectSessionSkips || !isSessionSkipped(item.artist, item.title)) &&
                 (!respectPlayedCooldown || !configStore.isTrackInRecentCooldown(item.artist, item.title))

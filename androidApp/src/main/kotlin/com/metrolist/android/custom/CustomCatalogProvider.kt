@@ -6,8 +6,10 @@ import com.metrolist.shared.model.ArtistItem
 import com.metrolist.shared.model.ArtistTiny
 import com.metrolist.shared.model.SearchFilter
 import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.state.SongLikeState
+import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import com.metrolist.shared.ui.screens.CustomHomeShelvesBridge
 import com.metrolist.shared.ui.screens.CustomSearchBridge
 import com.metrolist.shared.ui.screens.HomeShelf
@@ -16,6 +18,7 @@ import com.metrolist.shared.ui.screens.HomeShelfStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -1080,74 +1083,73 @@ class CustomCatalogProvider(
             )
         }
 
-        val existingLikedIds = withContext(Dispatchers.Main) { SongLikeState.likedSongIds.toMutableSet() }
+        val orderedResolved = mutableListOf<SongItem>()
+        val resolvedBackups = mutableListOf<LikedTrackBackup>()
         var addedToLibrary = 0
         var processed = 0
-        val resolvedBackups = mutableListOf<LikedTrackBackup>()
 
-        // Добавляем в обратном порядке (300 -> 299 -> ... -> 1), так как SongLikeState.toggleLike
-        // вставляет каждый новый лайк в начало списка — итоговый порядок 1 в 1 совпадает с исходным сервисом.
-        for (batch in targetTracks.asReversed().chunked(5)) {
-            val matchedSongs =
-                coroutineScope {
-                    batch.map { ext ->
-                        async(Dispatchers.IO) {
-                            val song =
-                                if (ext.source == "youtube" && ext.externalId.isNotBlank() && !ext.externalId.startsWith("ym_") && !ext.externalId.startsWith("vk_")) {
-                                    ext.toSongItem()
-                                } else {
-                                    matchExternalToSongItem(ext) ?: ext.toSongItem()
+        try {
+            // Сопоставляем в прямом порядке источника (0 = самый свежий … N-1 = самый старый),
+            // а затем атомарно выстраиваем в SongLikeState.applyImportedLikesInOrder 1-в-1.
+            for (batch in targetTracks.chunked(5)) {
+                val matchedSongs =
+                    coroutineScope {
+                        batch.map { ext ->
+                            async(Dispatchers.IO) {
+                                val song =
+                                    if (ext.source == "youtube" && ext.externalId.isNotBlank() && !ext.externalId.startsWith("ym_") && !ext.externalId.startsWith("vk_")) {
+                                        ext.toSongItem()
+                                    } else {
+                                        matchExternalToSongItem(ext) ?: ext.toSongItem()
+                                    }
+
+                                TrackBindingCache.put(song.id, ext.artist, ext.title) { prev ->
+                                    prev.copy(
+                                        yandexId = if (ext.source == "yandex") ext.externalId.removePrefix("ym_") else prev.yandexId,
+                                        vkAudioKey = if (ext.source == "vk") ext.externalId.removePrefix("vk_") else prev.vkAudioKey,
+                                        hdCoverUrl = ext.coverUrl ?: prev.hdCoverUrl,
+                                        durationSec = ext.durationSec ?: prev.durationSec,
+                                        isExplicit = ext.isExplicit || prev.isExplicit,
+                                    )
                                 }
-
-                            TrackBindingCache.put(song.id, ext.artist, ext.title) { prev ->
-                                prev.copy(
-                                    yandexId = if (ext.source == "yandex") ext.externalId.removePrefix("ym_") else prev.yandexId,
-                                    vkAudioKey = if (ext.source == "vk") ext.externalId.removePrefix("vk_") else prev.vkAudioKey,
-                                    hdCoverUrl = ext.coverUrl ?: prev.hdCoverUrl,
-                                    durationSec = ext.durationSec ?: prev.durationSec,
-                                    isExplicit = ext.isExplicit || prev.isExplicit,
-                                )
+                                song
                             }
-                            song
-                        }
-                    }.awaitAll()
-                }
+                        }.awaitAll()
+                    }
 
-            val newlyMatched = matchedSongs.filter { it.id.isNotBlank() && it.id !in existingLikedIds }
-            if (newlyMatched.isNotEmpty()) {
-                withContext(Dispatchers.Main) {
-                    newlyMatched.forEach { song ->
-                        if (song.id !in SongLikeState.likedSongIds) {
-                            SongLikeState.toggleLike(song)
-                            existingLikedIds.add(song.id)
-                            addedToLibrary += 1
-                            val art = song.artists.joinToString(", ") { it.name }.trim()
-                            resolvedBackups.add(
-                                LikedTrackBackup(
-                                    id = song.id,
-                                    artist = art,
-                                    title = song.title,
-                                    thumbnail = song.thumbnail?.takeUnless { it == CustomMascotAssets.fallbackCoverUri },
-                                ),
-                            )
-                        }
+                matchedSongs.forEach { song ->
+                    if (song.id.isNotBlank()) {
+                        orderedResolved.add(song)
+                        val art = song.artists.joinToString(", ") { it.name }.trim()
+                        resolvedBackups.add(
+                            LikedTrackBackup(
+                                id = song.id,
+                                artist = art,
+                                title = song.title,
+                                thumbnail = song.thumbnail?.takeUnless { it == CustomMascotAssets.fallbackCoverUri },
+                            ),
+                        )
                     }
                 }
+
+                processed += batch.size
+                onProgress(
+                    LibraryImportProgress(
+                        message = "$sourceLabel: найдено ${tracks.size} • обработано $processed/${targetTracks.size}…",
+                        fetchedCount = tracks.size,
+                        syncedToLibrary = processed,
+                        targetToSync = targetTracks.size,
+                    ),
+                )
             }
-
-            processed += batch.size
-            onProgress(
-                LibraryImportProgress(
-                    message = "$sourceLabel: найдено ${tracks.size} • в Библиотеку $processed/${targetTracks.size} (добавлено: $addedToLibrary)",
-                    fetchedCount = tracks.size,
-                    syncedToLibrary = processed,
-                    targetToSync = targetTracks.size,
-                ),
-            )
-        }
-
-        if (resolvedBackups.isNotEmpty()) {
-            configStore.mergeImportedLikes(resolvedBackups.asReversed())
+        } finally {
+            if (orderedResolved.isNotEmpty()) {
+                addedToLibrary =
+                    withContext(NonCancellable + Dispatchers.Main) {
+                        SongLikeState.applyImportedLikesInOrder(orderedResolved)
+                    }
+                configStore.mergeImportedLikes(resolvedBackups)
+            }
         }
 
         return LibraryImportSummary(
@@ -1235,14 +1237,27 @@ class CustomCatalogProvider(
                     ?.optJSONArray("tracks")
                     ?: return@withContext emptyList<ExternalCatalogTrack>()
 
-            val trackIds =
+            val indexedRaw =
                 buildList {
-                    for (i in 0 until minOf(rawTracks.length(), maxTracksCap)) {
+                    for (i in 0 until rawTracks.length()) {
                         val obj = rawTracks.optJSONObject(i) ?: continue
                         val id = obj.optString("id").trim()
-                        if (id.isNotBlank()) add(id)
+                        val ts = obj.optString("timestamp").trim()
+                        if (id.isNotBlank()) add(Triple(id, ts, i))
                     }
                 }
+            val hasTimestamps = indexedRaw.any { it.second.isNotBlank() }
+            val trackIds =
+                (
+                    if (hasTimestamps) {
+                        indexedRaw.sortedWith(
+                            compareByDescending<Triple<String, String, Int>> { it.second }
+                                .thenBy { it.third },
+                        )
+                    } else {
+                        indexedRaw
+                    }
+                ).take(maxTracksCap).map { it.first }
             if (trackIds.isEmpty()) return@withContext emptyList<ExternalCatalogTrack>()
 
             val allTracks = mutableListOf<ExternalCatalogTrack>()
@@ -1528,6 +1543,7 @@ class CustomCatalogProvider(
         private const val HOME_SHELVES_TTL_MS = 3L * 60 * 60 * 1_000L
         private const val FRESH_POOL_TTL_MS = 2L * 60 * 60 * 1_000L
         private const val DAY_MS = 24L * 3600L * 1_000L
+        private const val TASTE_MONITOR_INTERVAL_MS = 6L * 3600L * 1_000L
         private const val BACKGROUND_SCAN_CAP = 200
         private const val HOME_CACHE_FILE_NAME = "custom_home_snapshot_v2.json"
 
@@ -1821,14 +1837,26 @@ class CustomCatalogProvider(
             }
         }
 
+        /**
+         * Лёгкий периодический мониторинг лайков Яндекса, VK и YouTube (только метаданные
+         * в externalTasteProfile для «Моей волны» — без скачивания аудио и без переноса в «Мне нравится»).
+         */
         fun triggerBackgroundTasteScan(
             configStore: CustomConfigStore,
             force: Boolean = false,
         ) {
             val cfg = configStore.current
-            if (cfg.yandexToken.isBlank() && cfg.vkToken.isBlank() && externalYouTubeLikesFetcher == null) return
-            val needsInitialScan = cfg.externalTasteProfile.isEmpty()
-            if (!force && !needsInitialScan) return
+            val hasAnySource =
+                cfg.yandexToken.isNotBlank() ||
+                    cfg.vkToken.isNotBlank() ||
+                    (externalYouTubeLikesFetcher != null && Settings.shared.innerTubeCookie.isNotBlank())
+            if (!hasAnySource) return
+            if (!PlaybackNetworkStateStore.current.connected) return
+            val now = System.currentTimeMillis()
+            val needsRefresh =
+                cfg.externalTasteProfile.isEmpty() ||
+                    now - cfg.lastTasteScanMs >= TASTE_MONITOR_INTERVAL_MS
+            if (!force && !needsRefresh) return
             if (isTasteScanning) return
 
             isTasteScanning = true
@@ -1838,7 +1866,7 @@ class CustomCatalogProvider(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (err: Exception) {
-                    Log.w(TAG, "Background taste scan skipped: ${err.message}")
+                    Log.w(TAG, "Background taste monitor skipped: ${err.message}")
                 } finally {
                     isTasteScanning = false
                 }

@@ -1512,6 +1512,83 @@ object LocalCensorshipAdvisor {
         )
 
     /**
+     * Известные ИИ-артисты / нейро-проекты и маркеры сгенерированных нейросетью треков,
+     * чтобы отсеивать ИИ-дичь из «Моей волны», каталогов и рекомендаций полностью офлайн.
+     */
+    private val aiSlopArtists =
+        setOf(
+            "the velvet sundown",
+            "velvet sundown",
+            "breaking rust",
+            "aventhis",
+            "xania monet",
+            "solomon ray",
+            "havoc ai",
+            "suno ai",
+            "udio ai",
+            "ai music",
+            "нейросеть",
+            "нейрокавер",
+            "нейрошансон",
+            "нейрофонк",
+            "нейрорэп",
+            "нейророк",
+            "нейропоп",
+            "нейромузыка",
+            "нейрозвук",
+            "нейрохит",
+            "нейротрек",
+            "ии музыка",
+            "ии кавер",
+            "ии трек",
+            "кавер нейросети",
+            "neural music",
+            "neural cover",
+        )
+
+    private val aiSlopSubstrings =
+        listOf(
+            "нейросеть",
+            "нейросети",
+            "нейрокавер",
+            "нейрошансон",
+            "нейрофонк",
+            "нейрорэп",
+            "нейророк",
+            "нейропоп",
+            "нейромузыка",
+            "нейрохит",
+            "нейротрек",
+            "нейрозвук",
+            "ии кавер",
+            "ии-кавер",
+            "ии музыка",
+            "ии-музыка",
+            "ии трек",
+            "ии-трек",
+            "искусственный интеллект",
+            "ai cover",
+            "ai-cover",
+            "ai generated",
+            "ai-generated",
+            "ai music",
+            "ai song",
+            "ai remix",
+            "ai version",
+            "ai voice",
+            "suno ai",
+            "suno.com",
+            "made with suno",
+            "udio ai",
+            "udio.com",
+            "made with udio",
+            "chatgpt",
+        )
+
+    private val aiSlopTagRegex =
+        Regex("""[\(\[\{]\s*(ai|ии|suno|udio|нейро)\s*[\)\]\}]|(?<![a-zа-яё0-9])(suno|udio)(?![a-zа-яё0-9])""")
+
+    /**
      * Русскоязычные артисты с латинским написанием (чтобы не улетали в зарубежный YTM-каскад,
      * а сначала искались в Я.Музыке 320 kbps).
      */
@@ -1762,6 +1839,17 @@ object LocalCensorshipAdvisor {
         }
         val normTitle = TrackMatcher.normalize(title)
         return normTitle.contains("uncensored") || normTitle.contains("без цензуры")
+    }
+
+    fun isAiSlopTrack(
+        artist: String,
+        title: String,
+    ): Boolean {
+        if (artist.isNotBlank() && matchesArtistSet(artist, aiSlopArtists)) return true
+        val combined = "$artist $title".lowercase()
+        if (combined.isBlank()) return false
+        if (aiSlopSubstrings.any { combined.contains(it) }) return true
+        return aiSlopTagRegex.containsMatchIn(combined)
     }
 }
 

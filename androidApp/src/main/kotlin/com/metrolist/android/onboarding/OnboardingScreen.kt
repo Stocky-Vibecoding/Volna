@@ -30,9 +30,7 @@ import org.jetbrains.compose.resources.stringResource
 
 @Composable
 internal fun OnboardingScreen(
-    migration: LegacyInstallMigration,
     onComplete: (sendCrashReports: Boolean, destination: OnboardingDestination) -> Unit,
-    hasLegacyInstallationOverride: Boolean? = null,
 ) {
     val pages =
         remember {

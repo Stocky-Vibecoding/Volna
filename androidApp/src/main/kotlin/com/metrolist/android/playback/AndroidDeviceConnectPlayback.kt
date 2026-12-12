@@ -16,7 +16,6 @@ import com.metrolist.shared.generated.resources.playback_unable_to_play_queued_t
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.isVideoSong
 import com.metrolist.shared.playback.PlaybackSeekSource
-import com.metrolist.shared.scrobble.ScrobbleManager
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.utils.Logger
 import com.metrolist.shared.youtube.playback.PlaybackResource
@@ -33,7 +32,6 @@ internal class AndroidDeviceConnectPlayback(
     private val queue: AndroidQueueCoordinator,
     private val video: AndroidVideoModeController,
     private val transitions: AndroidQueueTransitions,
-    private val scrobbleManager: ScrobbleManager,
     private val history: AndroidListeningHistory,
     private val repeatMode: MutableStateFlow<Int>,
     private val shuffleModeEnabled: MutableStateFlow<Boolean>,
@@ -79,7 +77,7 @@ internal class AndroidDeviceConnectPlayback(
                                     .getOrNull(player.currentMediaItemIndex.value)
                                     ?.id,
                         finite = queue.isFiniteQueue,
-                        scrobbleSession = scrobbleManager.session(),
+                        scrobbleSession = null,
                     )
                 }
 
@@ -176,12 +174,6 @@ internal class AndroidDeviceConnectPlayback(
                 appliedSyncSessionId = snapshot.sessionId
                 appliedSyncTrackRevision = snapshot.trackRevision
                 syncTargetLoaded = true
-                scrobbleManager.setReportingEnabled(
-                    history.enabled,
-                    song,
-                    player.isPlaying.value,
-                    desired.scrobbleSession,
-                )
                 if (!queue.isFiniteQueue && queue.recommendationBootstrapJob == null && song != null) {
                     queue.bootstrapRecommendations(queue.recommendationSeedSongId ?: song.id)
                 }
@@ -228,11 +220,6 @@ internal class AndroidDeviceConnectPlayback(
                     }
                     controllerPlayback = playback
                     player.setControllerPlayback(playback)
-                    if (playback !=
-                        null
-                    ) {
-                        scrobbleManager.setReportingEnabled(false, player.currentSong.value, playback.playing, playback.scrobbleSession)
-                    }
                 }
 
             override suspend fun setPlaying(playing: Boolean) =
@@ -270,8 +257,6 @@ internal class AndroidDeviceConnectPlayback(
                 history.setEnabled(enabled)
                 if (reportingChanged) Logger.i(REPORTING_TAG, "platform reporting enabled=$enabled")
                 player.setExternalReportingEnabled(enabled)
-                val song = player.currentSong.value
-                scrobbleManager.setReportingEnabled(enabled, song, player.isPlaying.value, session)
                 if (enabled) onDiscordUpdate()
             }
         }

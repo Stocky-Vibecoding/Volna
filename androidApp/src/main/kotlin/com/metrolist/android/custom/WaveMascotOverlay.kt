@@ -160,6 +160,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -3046,59 +3047,67 @@ fun CustomEngineSettingsContent(
 
         val toRestore =
             imported.likedTracksBackup
-                .filter { it.title.isNotBlank() && it.id !in SongLikeState.likedSongIds }
-                .take(200)
+                .filter { it.title.isNotBlank() }
+                .take(1000)
         if (toRestore.isEmpty()) {
             statusMessage = "Бэкап загружен ($sourceLabel)"
         } else {
             statusMessage = "Бэкап загружен ($sourceLabel), восстанавливаю лайки (${toRestore.size})…"
-            val restoredCount =
+            val restoredSongs =
                 withContext(Dispatchers.IO) {
-                    var ok = 0
-                    for (entry in toRestore.asReversed()) {
-                        val found =
-                            try {
-                                val q = listOf(entry.artist, entry.title).filter { it.isNotBlank() }.joinToString(" ")
-                                val page =
-                                    GlobalYouTubeRepository.instance.searchFiltered(
-                                        query = q,
-                                        filter = SearchFilter.SONG,
-                                        allowOfflineFallback = false,
-                                    )
-                                val songs = page.items.filterIsInstance<SongItem>().filter { !it.isUnavailable }
-                                songs.firstOrNull { entry.id.isNotBlank() && it.id == entry.id }
-                                    ?: songs
-                                        .mapNotNull { cand ->
-                                            val candArt = cand.artists.joinToString(", ") { it.name }.trim()
-                                            val score =
-                                                TrackMatcher.matchScore(
-                                                    targetArtist = entry.artist,
-                                                    targetTitle = entry.title,
-                                                    targetDurationSec = null,
-                                                    candidateArtist = candArt,
-                                                    candidateTitle = cand.title,
-                                                    candidateDurationSec = cand.duration,
+                    val existingById = SongLikeState.likedSongs.associateBy(SongItem::id)
+                    val ordered = mutableListOf<SongItem>()
+                    for (batch in toRestore.chunked(5)) {
+                        val resolvedBatch =
+                            coroutineScope {
+                                batch.map { entry ->
+                                    async(Dispatchers.IO) {
+                                        existingById[entry.id] ?: try {
+                                            val q = listOf(entry.artist, entry.title).filter { it.isNotBlank() }.joinToString(" ")
+                                            val page =
+                                                GlobalYouTubeRepository.instance.searchFiltered(
+                                                    query = q,
+                                                    filter = SearchFilter.SONG,
+                                                    allowOfflineFallback = false,
                                                 )
-                                            if (score >= 55) cand to score else null
-                                        }.maxByOrNull { it.second }
-                                        ?.first
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                null
+                                            val songs = page.items.filterIsInstance<SongItem>().filter { !it.isUnavailable }
+                                            songs.firstOrNull { entry.id.isNotBlank() && it.id == entry.id }
+                                                ?: songs
+                                                    .mapNotNull { cand ->
+                                                        val candArt = cand.artists.joinToString(", ") { it.name }.trim()
+                                                        val score =
+                                                            TrackMatcher.matchScore(
+                                                                targetArtist = entry.artist,
+                                                                targetTitle = entry.title,
+                                                                targetDurationSec = null,
+                                                                candidateArtist = candArt,
+                                                                candidateTitle = cand.title,
+                                                                candidateDurationSec = cand.duration,
+                                                            )
+                                                        if (score >= 55) cand to score else null
+                                                    }.maxByOrNull { it.second }
+                                                    ?.first
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                            null
+                                        }
+                                    }
+                                }.awaitAll()
                             }
-                        if (found != null && found.id !in SongLikeState.likedSongIds) {
-                            withContext(Dispatchers.Main) {
-                                if (found.id !in SongLikeState.likedSongIds) {
-                                    SongLikeState.toggleLike(found)
-                                }
-                            }
-                            ok += 1
-                        }
+                        resolvedBatch.filterNotNull().forEach { ordered.add(it) }
                     }
-                    ok
+                    ordered
                 }
-            statusMessage = "Бэкап загружен ($sourceLabel), восстановлено лайков: $restoredCount"
+            val restoredCount =
+                if (restoredSongs.isNotEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        SongLikeState.applyImportedLikesInOrder(restoredSongs)
+                    }
+                } else {
+                    0
+                }
+            statusMessage = "Бэкап загружен ($sourceLabel), восстановлено лайков: $restoredCount (всего в порядке: ${restoredSongs.size})"
         }
         return true
     }

@@ -66,6 +66,20 @@ object WaveQualityValidator {
             "тикток",
             "mashup",
             "мешап",
+            "ai cover",
+            "ai generated",
+            "ai music",
+            "ai song",
+            "suno ai",
+            "udio ai",
+            "нейросеть",
+            "нейрокавер",
+            "нейрошансон",
+            "нейрофонк",
+            "нейрорэп",
+            "нейророк",
+            "нейромузыка",
+            "ии кавер",
         )
 
     private val ALWAYS_UNWANTED_WORDS =
@@ -115,6 +129,7 @@ object WaveQualityValidator {
         if (isAlbumPlaceholderId(track.externalId)) return false
         if (track.artist.isBlank() || track.title.isBlank()) return false
         if (isSkitOrNonTrack(track.title, track.durationSec)) return false
+        if (LocalCensorshipAdvisor.isAiSlopTrack(track.artist, track.title)) return false
         val lower = "${track.artist} ${track.title}".lowercase()
         if (hasUnwantedVersionTag(candLower = lower, targetLower = "", allowInstrumental = false)) return false
         return true
