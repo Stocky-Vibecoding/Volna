@@ -1,12 +1,9 @@
 package com.metrolist.android.custom
 
 import android.util.Log
-import com.metrolist.shared.api.listenbrainz.ListenBrainz
 import com.metrolist.shared.model.ArtistTiny
 import com.metrolist.shared.model.SearchFilter
 import com.metrolist.shared.model.SongItem
-import com.metrolist.shared.scrobble.ScrobbleProvider
-import com.metrolist.shared.scrobble.ScrobbleSessions
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTube
 import com.metrolist.shared.state.GlobalYouTubeRepository
@@ -1530,19 +1527,47 @@ class AiWaveEngine(
                         } else {
                             null
                         } ?: run {
-                            val seedId =
+                            val ytIdRegex = Regex("^[A-Za-z0-9_-]{11}$")
+                            val directSeedId =
                                 SongLikeState.likedSongs
                                     .shuffled()
-                                    .firstOrNull { it.id.isNotBlank() && it.id !in excludeIds }
+                                    .firstOrNull { ytIdRegex.matches(it.id) && it.id !in excludeIds }
                                     ?.id
                                     ?: cfg.likedTracksBackup
                                         .shuffled()
-                                        .firstOrNull { it.id.isNotBlank() && it.id !in excludeIds }
+                                        .firstOrNull { ytIdRegex.matches(it.id) && it.id !in excludeIds }
                                         ?.id
                                     ?: cfg.lastWaveTracks
                                         .shuffled()
-                                        .firstOrNull { it.id.isNotBlank() && it.id !in excludeIds }
+                                        .firstOrNull { ytIdRegex.matches(it.id) && it.id !in excludeIds }
                                         ?.id
+                            val seedId =
+                                directSeedId ?: run {
+                                    val fallbackQuery =
+                                        SongLikeState.likedSongs
+                                            .shuffled()
+                                            .firstOrNull { it.title.isNotBlank() }
+                                            ?.let { s ->
+                                                val art = s.artists.joinToString(" ") { it.name }.trim()
+                                                "$art ${s.title}".trim()
+                                            }
+                                            ?: cfg.likedTracksBackup
+                                                .shuffled()
+                                                .firstOrNull { it.title.isNotBlank() }
+                                                ?.let { "${it.artist} ${it.title}".trim() }
+                                    if (!fallbackQuery.isNullOrBlank()) {
+                                        runCatching {
+                                            repo
+                                                .search(fallbackQuery, SearchFilter.SONG)
+                                                .items
+                                                .filterIsInstance<SongItem>()
+                                                .firstOrNull { ytIdRegex.matches(it.id) && it.id !in excludeIds }
+                                                ?.id
+                                        }.getOrNull()
+                                    } else {
+                                        null
+                                    }
+                                }
                                     ?: error("Добавь хотя бы один лайк для старта радио YouTube Music")
                             repo.startRadioQueue(seedId)
                         }
@@ -2349,25 +2374,6 @@ class AiWaveEngine(
                     addCore(s.artist, s.title, artistWeight = 3.5)
                 } else if (s.artist.isNotBlank()) {
                     bumpArtist(s.artist, weight = 1.5)
-                }
-            }
-
-            // Опционально: если подключён ListenBrainz, дополняем свежими прослушиваниями
-            val lbUser =
-                ScrobbleSessions.current(ScrobbleProvider.LISTEN_BRAINZ)?.account
-                    ?.takeIf { it.isNotBlank() }
-                    ?: Settings.shared.listenBrainzUsername.trim().takeIf { it.isNotBlank() && Settings.shared.listenBrainzEnabled }
-            if (!lbUser.isNullOrBlank() && PlaybackNetworkStateStore.current.connected) {
-                try {
-                    withTimeoutOrNull(2_500L) {
-                        val listens = ListenBrainz.getRecentListens(GlobalYouTube.client, lbUser, count = 12).getOrNull()
-                        listens?.forEach { item ->
-                            addCore(item.artist, item.track, artistWeight = 2.5)
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
                 }
             }
 

@@ -199,6 +199,20 @@ object TelegramSyncManager {
             val clean = phone.trim()
             require(clean.length >= 6) { "Укажи корректный номер телефона с кодом страны (например, +7...)" }
             isInteractiveLoginFlow = true
+            val readyState =
+                withTimeoutOrNull(15_000L) {
+                    _authState.first {
+                        it is TelegramAuthUiState.WaitPhone ||
+                            it is TelegramAuthUiState.Authorized ||
+                            it is TelegramAuthUiState.Error
+                    }
+                } ?: error("Telegram ещё инициализируется — попробуй ещё раз")
+            if (readyState is TelegramAuthUiState.Error) {
+                error(readyState.message)
+            }
+            if (readyState is TelegramAuthUiState.Authorized) {
+                return@runCatching
+            }
             send<TdApi.Ok>(
                 TdApi.SetAuthenticationPhoneNumber(
                     clean,
@@ -248,6 +262,7 @@ object TelegramSyncManager {
                 File(context.applicationContext.filesDir, "tdlib").deleteRecursively()
                 configStore.update {
                     it.copy(
+                        localAccountName = "Локальный профиль",
                         telegramUserId = 0L,
                         telegramDisplayName = "",
                         telegramUsername = "",
@@ -277,6 +292,10 @@ object TelegramSyncManager {
                 val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                 val fileName = "${FILE_PREFIX}${stamp}.json.gz"
                 val tempDir = File(context.applicationContext.cacheDir, "tg_backup_out").apply { mkdirs() }
+                val staleCutoff = System.currentTimeMillis() - 60L * 60L * 1_000L
+                tempDir.listFiles()?.filter { it.isFile && it.lastModified() < staleCutoff }?.forEach {
+                    runCatching { it.delete() }
+                }
                 val tempFile = File(tempDir, fileName)
                 tempFile.writeBytes(compressed)
 
@@ -316,17 +335,17 @@ object TelegramSyncManager {
                         pendingMessageId.complete(sentMsg.id)
                         waiter.await()
                     }
-                runCatching { tempFile.delete() }
-
                 when (outcome) {
                     is TdApi.UpdateMessageSendFailed -> {
+                        runCatching { tempFile.delete() }
                         error("Ошибка Telegram (${outcome.error.code}): ${outcome.error.message}")
                     }
                     is TdApi.UpdateMessageSendSucceeded -> {
+                        runCatching { tempFile.delete() }
                         TelegramBackupUploadResult(fileName = fileName, sizeBytes = compressed.size)
                     }
                     else -> {
-                        // Сообщение поставлено в очередь TDLib — дойдёт при ближайшем соединении
+                        // Сообщение остаётся в очереди TDLib — не удаляем tempFile до следующей сессии
                         TelegramBackupUploadResult(fileName = fileName, sizeBytes = compressed.size)
                     }
                 }

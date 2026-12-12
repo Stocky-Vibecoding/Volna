@@ -6,8 +6,9 @@ import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -74,9 +75,14 @@ object CustomAutoBackupManager {
                     PlaybackNetworkStateStore.current.connected &&
                     now - cfg.lastTelegramBackupMs >= intervalMs
             if (telegramDue) {
-                // Даём TDLib пару секунд после запуска приложения, чтобы поднять сессию
                 if (!TelegramSyncManager.isAuthorized) {
-                    delay(4_000L)
+                    withTimeoutOrNull(12_000L) {
+                        TelegramSyncManager.authState.first {
+                            it is TelegramAuthUiState.Authorized ||
+                                it is TelegramAuthUiState.WaitPhone ||
+                                it is TelegramAuthUiState.Error
+                        }
+                    }
                 }
                 if (TelegramSyncManager.isAuthorized) {
                     pushToTelegramNow(
