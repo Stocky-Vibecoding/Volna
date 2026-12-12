@@ -701,6 +701,22 @@ class AiWaveEngine(
                         val err =
                             externalResult.exceptionOrNull()
                                 ?: IllegalStateException("Источник «${cfg.waveSource.label}» не вернул треки")
+                        val isAuthOrConfigError =
+                            err is IllegalStateException &&
+                                (
+                                    err.message?.contains("Войди") == true ||
+                                        err.message?.contains("Сессия") == true ||
+                                        err.message?.contains("лайк") == true
+                                )
+                        if (!isAuthOrConfigError) {
+                            val offlineSongs = buildOfflineWaveSongs(excludeIds = excludeIds, limit = targetCount)
+                            if (offlineSongs.isNotEmpty()) {
+                                if (!backgroundLabel) {
+                                    MascotEventPhrases.emit(MascotEventType.OFFLINE_WAVE_FALLBACK)
+                                }
+                                return@withLock Result.success(offlineSongs)
+                            }
+                        }
                         if (!backgroundLabel) {
                             _statusText.value = err.message
                             keepErrorStatus = true
