@@ -83,14 +83,16 @@ class YandexMusicProvider(
         val headers = authHeaders(token)
         val diversity =
             when (character) {
-                WaveCharacter.FAMILIAR -> "favorite"
+                WaveCharacter.FAVORITE -> "favorite"
                 WaveCharacter.DISCOVERY -> "discover"
+                WaveCharacter.POPULAR -> "popular"
                 WaveCharacter.DEFAULT -> "default"
             }
         val lang =
             when (language) {
-                WaveLanguage.RU -> "russian"
+                WaveLanguage.RUSSIAN -> "russian"
                 WaveLanguage.FOREIGN -> "not-russian"
+                WaveLanguage.INSTRUMENTAL -> "without-words"
                 WaveLanguage.ANY -> "any"
             }
         val moodEnergy =
