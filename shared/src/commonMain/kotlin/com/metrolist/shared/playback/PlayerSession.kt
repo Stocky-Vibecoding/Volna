@@ -1,8 +1,6 @@
 package com.metrolist.shared.playback
 
 import androidx.compose.runtime.staticCompositionLocalOf
-import com.metrolist.shared.cast.CastDevice
-import com.metrolist.shared.cast.CastState
 import com.metrolist.shared.model.RadioQueueChip
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.settings.MusicVideoQuality
@@ -39,8 +37,6 @@ interface PlayerSession {
     val isVideoViewerVisible: StateFlow<Boolean>
     val currentPlaybackResource: StateFlow<PlaybackResource?>
     val sleepTimerState: StateFlow<SleepTimerState>
-    val castDevices: StateFlow<List<CastDevice>>
-    val castState: StateFlow<CastState>
 
     fun currentPositionMs(): Long
 
@@ -130,14 +126,6 @@ interface PlayerSession {
     fun stopAfterCurrentSong(fadeOut: Boolean)
 
     fun cancelSleepTimer()
-
-    fun startCastDiscovery()
-
-    fun stopCastDiscovery()
-
-    fun castTo(device: CastDevice)
-
-    fun disconnectCast()
 }
 
 val LocalPlayerSession = staticCompositionLocalOf<PlayerSession?> { null }

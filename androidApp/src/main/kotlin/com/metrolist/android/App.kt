@@ -29,7 +29,6 @@ import com.metrolist.android.custom.CustomMediaCacheManager
 import com.metrolist.android.custom.ExternalCatalogTrack
 import com.metrolist.android.custom.GeminiUsageTracker
 import com.metrolist.android.custom.TelegramSyncManager
-import com.metrolist.android.deviceconnect.AndroidDeviceConnect
 import com.metrolist.android.di.appModule
 import com.metrolist.android.locale.AppLocale
 import com.metrolist.android.onboarding.OnboardingManager
@@ -55,7 +54,6 @@ import com.metrolist.shared.auth.AuthManager
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.checkAndroidDatabaseVersion
 import com.metrolist.shared.equalizer.EqualizerProfiles
-import com.metrolist.shared.listentogether.network.isAllowedListenTogetherServerUrl
 import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTube
@@ -189,7 +187,6 @@ class App :
         AppLocale.sync(this)
         onboardingManager = OnboardingManager(this)
         setPlaybackServicesEnabled(onboardingManager.isComplete)
-        migrateCleartextIntegrations()
         EqualizerProfiles.ensureDefaultProfile()
 
         if (onboardingManager.isComplete) SentryManager.initialize(this)
@@ -255,17 +252,6 @@ class App :
         Timber.tag(TAG).d("App onCreate complete elapsed=%dms", SystemClock.elapsedRealtime() - appStart)
     }
 
-    private fun migrateCleartextIntegrations() {
-        if (!isAllowedListenTogetherServerUrl(Settings.shared.listenTogetherServerUrl)) {
-            Settings.shared.listenTogetherServerUrl = Settings.DEFAULT_LISTEN_TOGETHER_SERVER_URL
-        }
-        Settings.shared.listenTogetherCustomServers =
-            Settings.shared.listenTogetherCustomServers
-                .lineSequence()
-                .filter(::isAllowedListenTogetherServerUrl)
-                .joinToString("\n")
-    }
-
     fun completeOnboarding(sendCrashReports: Boolean) {
         if (isCrashReportingAvailable()) Settings.shared.sentryEnabled = sendCrashReports
         onboardingManager.complete()
@@ -283,13 +269,6 @@ class App :
                 state,
                 PackageManager.DONT_KILL_APP,
             )
-        }
-    }
-
-    internal fun restoreDeviceConnectIfEnabled() {
-        val canUseLocalNetwork = AndroidDeviceConnect.canUseLocalNetwork(this)
-        get<CoroutineScope>().launch {
-            AndroidDeviceConnect.manager.restoreIfEnabled(applicationContext, canUseLocalNetwork)
         }
     }
 

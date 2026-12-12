@@ -1718,7 +1718,7 @@ fun QueueScreen(
     var pendingRemovals by session::pendingRemovals
     val platform = LocalPlayerPlatform.current
     val playerSession = LocalPlayerSession.current
-    val isListenTogetherGuest = platform.isListenTogetherGuest()
+    val isListenTogetherGuest = false
     val canControlPlayback = !isListenTogetherGuest
     val downloadedSongIds = platform.downloadedSongIds()
     val downloadSongs = platform.rememberSongDownloader()
@@ -2058,10 +2058,7 @@ fun QueueScreen(
                 onDownload = {
                     downloadQueueSongs(setOf(menuEntryKey))
                 },
-                onNavigateToListenTogether = {
-                    platform.prepareListenTogetherQueueImport(song.title, listOf(song))
-                    onNavigateToListenTogether()
-                },
+                onNavigateToListenTogether = {},
             )
         } else {
             trackMenuEntryKey = null

@@ -11,6 +11,12 @@
 
 package com.metrolist.shared.deviceconnect
 
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+
+@OptIn(ExperimentalEncodingApi::class)
+fun ByteArray.toBase64(): String = Base64.Default.encode(this)
+
 /** Public keys use X.509 encoding despite the publicKeyUncompressed property name; private keys use PKCS#8. */
 class EcKeyPair(
     val publicKeyUncompressed: ByteArray,

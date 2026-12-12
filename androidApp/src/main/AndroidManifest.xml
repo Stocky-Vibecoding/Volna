@@ -248,10 +248,6 @@
         </service>
 
         <receiver
-            android:name="com.metrolist.android.listentogether.ListenTogetherNotificationReceiver"
-            android:exported="false" />
-
-        <receiver
             android:name="com.metrolist.android.playback.DownloadNotificationReceiver"
             android:exported="false" />
 

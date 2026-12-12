@@ -2,7 +2,6 @@ package com.metrolist.android.playback
 
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
-import com.metrolist.shared.deviceconnect.DcLocalPlaybackState
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.playback.MusicQueueSnapshot
 import com.metrolist.shared.playback.MusicQueueState
@@ -65,8 +64,6 @@ interface AndroidPlaybackPlayer {
         resource: PlaybackResource,
         startPlaying: Boolean = true,
     )
-
-    fun setControllerPlayback(playback: DcLocalPlaybackState?)
 
     fun pause()
 

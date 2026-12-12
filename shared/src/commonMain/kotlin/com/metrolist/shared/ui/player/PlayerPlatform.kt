@@ -25,7 +25,6 @@ data class PlayerArtworkCrossfade(
 interface PlayerPlatform {
     val supportsPictureInPicture: Boolean
     val supportsVideoPlayback: Boolean
-    val supportsCasting: Boolean
 
     fun canvasCacheKey(
         songId: String,
@@ -34,19 +33,10 @@ interface PlayerPlatform {
     ): String? = null
 
     @Composable
-    fun isListenTogetherGuest(): Boolean
-
-    @Composable
-    fun isDeviceConnectActive(): Boolean
-
-    @Composable
     fun isTouchExplorationEnabled(): Boolean
 
     @Composable
     fun artworkCrossfade(currentSongId: String?): PlayerArtworkCrossfade
-
-    @Composable
-    fun rememberCastDialogLauncher(onShowCastDialog: () -> Unit): () -> Unit
 
     @Composable
     fun PlayerWindowEffects(
@@ -114,12 +104,6 @@ interface PlayerPlatform {
     )
 
     @Composable
-    fun DeviceConnectSheet(
-        onDismiss: () -> Unit,
-        onNavigateToIntegrations: () -> Unit,
-    )
-
-    @Composable
     fun ModalSheet(
         onDismissRequest: () -> Unit,
         sheetMaxWidth: Dp,
@@ -153,11 +137,6 @@ interface PlayerPlatform {
         onAltShare: (() -> Unit)? = null,
         onDownload: () -> Unit,
         onNavigateToListenTogether: () -> Unit,
-    )
-
-    fun prepareListenTogetherQueueImport(
-        title: String,
-        songs: List<SongItem>,
     )
 }
 

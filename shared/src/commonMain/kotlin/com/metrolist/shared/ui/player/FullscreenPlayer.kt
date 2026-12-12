@@ -632,8 +632,8 @@ private fun FullscreenControlsOverlay(
                                 sleepTimerContentDescription = sleepTimerContentDescription(sleepTimerState),
                                 onSubtitleClick = onToggleSubtitle,
                                 isSubtitleActive = uiState.isSubtitleActive,
-                                onCastClick = onOpenCast.takeIf { canControlPlayback },
-                                isCasting = isCasting,
+                                onCastClick = null,
+                                isCasting = false,
                                 touchTarget = 40.dp,
                             )
                         }

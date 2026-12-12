@@ -1796,7 +1796,7 @@ private fun homeFilterIdentity() =
                 listOf(explicitOnly, hideExplicit && !explicitOnly, hideVideoSongs, hideNonMusicalVideos, hidePodcasts)
             },
         minimumDuration = Settings.shared.run { if (hideShortSongs) minimumSongDurationSeconds.toLong() else 0L },
-        aiArtists = Settings.shared.run { if (blockAiSlopArtists) AiSlopBlocklist.parse(aiSlopBlocklistCache) else emptySet() },
+        aiArtists = if (Settings.shared.blockAiSlopArtists) setOf("local") else emptySet(),
     )
 
 internal fun <K, T> boundedHomeChipCache(

@@ -100,7 +100,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.metrolist.shared.api.lyrics.LyricsUtils
-import com.metrolist.shared.cast.CastState
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.action_like
 import com.metrolist.shared.generated.resources.album_art
@@ -218,9 +217,7 @@ internal fun TabletPlayerContent(
     playerType: PlayerType = Settings.shared.playerType,
     playPauseFocusRequester: FocusRequester? = null,
     showVideoSurface: Boolean = false,
-    onOpenCast: () -> Unit,
     onClose: () -> Unit,
-    castState: CastState,
     showVideoButton: Boolean,
     isVideoModeActive: Boolean,
     isVideoModeResolving: Boolean,
@@ -360,18 +357,6 @@ internal fun TabletPlayerContent(
                                     }
                                 }
                                 if (compactWidth) Spacer(Modifier.weight(1f))
-                                if (!isTv && !isListenTogetherGuest && platform.supportsCasting &&
-                                    Settings.shared.isPlayerCastButtonVisible
-                                ) {
-                                    LandscapePlayerCastButton(
-                                        isCasting = castState.isConnected,
-                                        buttonSize = topButtonSize,
-                                        onClick = {
-                                            hapticManager.perform(HapticEvent.PRESS)
-                                            onOpenCast()
-                                        },
-                                    )
-                                }
                             }
 
                             if (compactWidth && uiState.isLyricsVisible) {
@@ -385,8 +370,8 @@ internal fun TabletPlayerContent(
                                     onSeek = viewModel::seekToPosition,
                                     isLoading = uiState.isLyricsLoading,
                                     textColor = textBackgroundColor,
-                                    isCasting = castState.isConnected,
-                                    isBuffering = castState.isBuffering,
+                                    isCasting = false,
+                                    isBuffering = false,
                                     modifier = Modifier.fillMaxWidth().height(artworkSize),
                                 )
                                 if (showLyricsOffsetEditor) {
@@ -519,7 +504,7 @@ internal fun TabletPlayerContent(
                                     isPlaying = isPlaying,
                                     textBackgroundColor = textBackgroundColor,
                                     canSeek = !isListenTogetherGuest,
-                                    isCasting = castState.isConnected,
+                                    isCasting = false,
                                     songId = currentSong?.id,
                                     progressColor = textBackgroundColor.takeIf { playerType == PlayerType.CLASSIC },
                                     timerTextStyle = MaterialTheme.typography.labelLarge,
@@ -649,8 +634,8 @@ internal fun TabletPlayerContent(
                             onSeek = viewModel::seekToPosition,
                             isLoading = uiState.isLyricsLoading,
                             textColor = textBackgroundColor,
-                            isCasting = castState.isConnected,
-                            isBuffering = castState.isBuffering,
+                            isCasting = false,
+                            isBuffering = false,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -781,47 +766,6 @@ private fun LandscapePlayerCollapseButton(
     }
 }
 
-@Composable
-private fun LandscapePlayerCastButton(
-    isCasting: Boolean,
-    buttonSize: Dp,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    FilledIconButton(
-        onClick = onClick,
-        shapes = IconButtonDefaults.shapes(shape = CircleShape),
-        colors =
-            IconButtonDefaults.filledIconButtonColors(
-                containerColor =
-                    if (isCasting) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
-                contentColor =
-                    if (isCasting) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-            ),
-        modifier =
-            modifier
-                .size(buttonSize)
-                .tvFocusHighlight(
-                    CircleShape,
-                    color = if (isCasting) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                ).playerControlBlend(),
-    ) {
-        Icon(
-            imageVector = if (isCasting) MetrolistIcons.Filled.Cast else MetrolistIcons.Outlined.Cast,
-            contentDescription = stringResource(Res.string.cast),
-            modifier = Modifier.size(20.dp),
-        )
-    }
-}
-
 private val LandscapeRightPaneStartGap = 24.dp
 private val LandscapeRightPaneEndGap = 32.dp
 
@@ -864,7 +808,6 @@ internal fun LandscapePlayerContent(
     playerType: PlayerType = Settings.shared.playerType,
     playPauseFocusRequester: FocusRequester? = null,
     showVideoSurface: Boolean = false,
-    castState: CastState = CastState(),
     showVideoButton: Boolean = false,
     isVideoModeActive: Boolean = false,
     isVideoModeResolving: Boolean = false,
@@ -1200,8 +1143,8 @@ internal fun LandscapePlayerContent(
                                     onSeek = viewModel::seekToPosition,
                                     isLoading = uiState.isLyricsLoading,
                                     textColor = textBackgroundColor,
-                                    isCasting = castState.isConnected,
-                                    isBuffering = castState.isBuffering,
+                                    isCasting = false,
+                                    isBuffering = false,
                                 )
                             } else if (showVideoSurface || currentSong?.displayThumbnail != null) {
                                 Box(
@@ -1436,7 +1379,7 @@ internal fun LandscapePlayerContent(
                                 isPlaying = isPlaying,
                                 textBackgroundColor = controlsColor,
                                 canSeek = !isListenTogetherGuest,
-                                isCasting = castState.isConnected,
+                                isCasting = false,
                                 songId = currentSong?.id,
                                 progressColor = controlsColor.takeIf { isClassic },
                                 timerTextStyle = MaterialTheme.typography.labelLarge,

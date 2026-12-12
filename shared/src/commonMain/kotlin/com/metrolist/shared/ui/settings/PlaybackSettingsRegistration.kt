@@ -42,18 +42,6 @@ internal fun SettingsUiRegistryBuilder.registerPlaybackSettings(host: SharedSett
         icon = MetrolistIcons.Outlined.PlayArrow,
         tone = SettingsTone.ROSE,
     ) {
-        if (host.platform != SettingsPlatform.IOS) {
-            group("cast", stringResource(Res.string.settings_cast_title)) {
-                switch(
-                    id = "castEnabled",
-                    title = stringResource(Res.string.settings_cast_title),
-                    description = stringResource(Res.string.cast_description),
-                    checked = settings.castEnabled,
-                ) {
-                    settings.castEnabled = it
-                }
-            }
-        }
         group("audio", stringResource(Res.string.general)) {
             choice(
                 id = "audioQuality",

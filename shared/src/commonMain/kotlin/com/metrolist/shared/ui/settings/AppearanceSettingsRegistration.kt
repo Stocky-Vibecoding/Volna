@@ -624,13 +624,6 @@ internal fun SettingsUiRegistryBuilder.registerAppearanceSettings(host: SharedSe
         ) {
             group("layout", stringResource(Res.string.layout)) {
                 if (host.platform != SettingsPlatform.IOS) {
-                    switch(
-                        id = "showPlayerCastButton",
-                        title = stringResource(Res.string.show_player_cast_button),
-                        checked = settings.showPlayerCastButton,
-                        enabled = settings.castEnabled,
-                        description = stringResource(Res.string.settings_player_control_summary),
-                    ) { settings.showPlayerCastButton = it }
                     videoPlaybackSettings(host)
                     switch(
                         id = "showPlayerVideoButton",

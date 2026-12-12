@@ -217,7 +217,6 @@ kotlin {
             create("jvmSharedMain") {
                 dependsOn(getByName("commonMain"))
                 dependencies {
-                    implementation(project(":listenTogetherProto"))
                     implementation(libs.ktor.client.logging)
                     implementation(libs.ktor.client.cio)
                     implementation(libs.okhttp)
@@ -232,8 +231,6 @@ kotlin {
                 api(libs.room.runtime)
                 implementation(libs.coil.network.okhttp)
                 implementation(libs.ktor.client.okhttp)
-                implementation(libs.ktor.server.cio)
-                implementation(libs.ktor.server.websockets)
                 implementation(libs.timber)
 
                 implementation(libs.media3.exoplayer)

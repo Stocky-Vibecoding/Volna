@@ -13,7 +13,6 @@ plugins {
     alias(libs.plugins.compose.compiler) apply false
     alias(libs.plugins.kotlin.ksp) apply false
     alias(libs.plugins.ktlint) apply false
-    alias(libs.plugins.protobuf) apply false
 }
 
 tasks.register<Delete>("clean") {

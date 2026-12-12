@@ -1,7 +1,6 @@
 package com.metrolist.android.playback
 
 import com.metrolist.android.widget.WidgetState
-import com.metrolist.shared.cast.CastState
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.settings.displayName
 import kotlinx.coroutines.flow.Flow
@@ -14,14 +13,6 @@ internal fun widgetSongState(
 ): Flow<Pair<SongItem?, Boolean>> =
     combine(currentSong, likedSongs) { song, likes ->
         song to (song != null && likes.any { it.id == song.id })
-    }.distinctUntilChanged()
-
-internal fun widgetPlaybackRequested(
-    wantsPlayback: Flow<Boolean>,
-    castState: Flow<CastState>,
-): Flow<Boolean> =
-    combine(wantsPlayback, castState) { local, remote ->
-        remote.takeIf { it.isConnected }?.isPlaying ?: local
     }.distinctUntilChanged()
 
 internal fun playbackWidgetState(

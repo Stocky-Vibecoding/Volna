@@ -46,8 +46,6 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
-import com.metrolist.android.deviceconnect.AndroidDeviceConnect
-import com.metrolist.android.listentogether.AndroidListenTogetherManager
 import com.metrolist.android.locale.AppLocale
 import com.metrolist.android.onboarding.OnboardingDestination
 import com.metrolist.android.onboarding.OnboardingScreen
@@ -222,7 +220,6 @@ class MainActivity : ComponentActivity() {
                     recreate()
                     return@run
                 }
-                app.restoreDeviceConnectIfEnabled()
                 prepareIncomingPlayback()
                 showContent()
             }
@@ -253,9 +250,7 @@ class MainActivity : ComponentActivity() {
                 prefetchIncomingAudio(
                     song = song,
                     wantVideo = Settings.shared.videoViewerVisible,
-                    canPlayLocally =
-                        PlaybackNetworkStateStore.current.connected &&
-                            !AndroidListenTogetherManager.isGuestPlaybackLocked && !AndroidDeviceConnect.manager.remote.isActive,
+                    canPlayLocally = PlaybackNetworkStateStore.current.connected,
                 ) { source ->
                     get<StreamResolver>().resolve(
                         source.id,

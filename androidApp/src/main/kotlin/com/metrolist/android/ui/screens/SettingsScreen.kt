@@ -327,12 +327,11 @@ fun SettingsScreen(
                     platform = SettingsPlatform.ANDROID,
                     lyricsPreview = { modifier ->
                         val viewModel: PlayerViewModel = koinInject()
-                        val castState = playerConnection?.castState?.collectAsState()?.value
                         PlayerLyricsSettingsPreview(
                             viewModel = viewModel,
                             modifier = modifier,
-                            isCasting = castState?.isConnected == true,
-                            isBuffering = castState?.isBuffering == true,
+                            isCasting = false,
+                            isBuffering = false,
                         )
                     },
                     rememberMetroEqProfilePicker = { onPicked -> rememberMetroEqProfilePicker(onPicked) },
