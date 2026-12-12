@@ -30,6 +30,9 @@ enum class SettingsPlatform {
 
 enum class SettingsPageId {
     CUSTOM_ENGINE,
+    VOLNA_SERVICES,
+    VOLNA_WAVE_AUDIO,
+    VOLNA_TASTE_FILTERS,
     APPEARANCE,
     APPEARANCE_NAVIGATION,
     PLAYER,

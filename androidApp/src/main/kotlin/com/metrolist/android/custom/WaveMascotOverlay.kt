@@ -2896,6 +2896,13 @@ private fun ValuePillBadge(text: String) {
     }
 }
 
+enum class CustomSettingsSection {
+    ALL,
+    SERVICES_AND_BACKUP,
+    WAVE_AND_AUDIO,
+    TASTE_AND_FILTERS,
+}
+
 @Composable
 fun CustomEngineSettingsContent(
     configStore: CustomConfigStore,
@@ -2908,15 +2915,14 @@ fun CustomEngineSettingsContent(
     onOpenYouTubeLogin: (() -> Unit)? = null,
     bottomPadding: Dp = 0.dp,
     showTitleHeader: Boolean = true,
+    section: CustomSettingsSection = CustomSettingsSection.ALL,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val cfg by configStore.config.collectAsState()
     val activeModel by geminiClient.activeModel.collectAsState()
     val geminiUsage by GeminiUsageTracker.usage.collectAsState()
-    val warmupProgress by WaveRoadWarmupRunner.progress.collectAsState()
     val resolverLogs by ResolverDiagnostics.logs.collectAsState()
-    val cacheStats by CustomMediaCacheManager.stats.collectAsState()
     val smartLoudnessEnabled by SmartLoudnessController.enabled.collectAsState()
     val likedIds by SongLikeState.likedSongIdsForDisplay.collectAsState(initial = SongLikeState.likedSongIds)
     val scrobblesCount by LocalScrobbleHistory.countFlow.collectAsState()
@@ -3182,6 +3188,7 @@ fun CustomEngineSettingsContent(
         }
 
         // 1. Сервисы и ключи
+        if (section == CustomSettingsSection.ALL || section == CustomSettingsSection.SERVICES_AND_BACKUP) {
         Material3SettingsGroup(
             title = "Сервисы и ключи",
             items =
@@ -3300,8 +3307,10 @@ fun CustomEngineSettingsContent(
                     )
                 },
         )
+        }
 
         // 2. Волна и звук
+        if (section == CustomSettingsSection.ALL || section == CustomSettingsSection.WAVE_AND_AUDIO) {
         Material3SettingsGroup(
             title = "Волна и звук",
             items =
@@ -3393,140 +3402,16 @@ fun CustomEngineSettingsContent(
                             onCheckedChange = { v -> configStore.update { it.copy(mascotEnabled = v) } },
                         ),
                     )
-                    add(
-                        customSwitchItem(
-                            icon = MetrolistIcons.Outlined.Settings,
-                            title = "Открывать «Волну» при старте",
-                            description = "Запускать приложение сразу на вкладке «Волна»",
-                            checked = cfg.useWaveAsHome,
-                            onCheckedChange = { v -> configStore.update { it.copy(useWaveAsHome = v) } },
-                        ),
-                    )
                 },
         )
+        }
 
-        // 3. Кэш 4 ГБ и офлайн
-        Material3SettingsGroup(
-            title = "Кэш 4 ГБ и офлайн",
-            items =
-                buildList {
-                    add(
-                        customSwitchItem(
-                            icon = MetrolistIcons.Outlined.Storage,
-                            title = "Кэш 4 ГБ (3 ГБ волна + 1 ГБ лайки)",
-                            description =
-                                "Волна: ${CustomMediaCacheManager.formatSize(cacheStats.waveCacheBytes)} / 3 ГБ (${cacheStats.waveCacheCount}) • " +
-                                    "Лайки: ${CustomMediaCacheManager.formatSize(cacheStats.likedDownloadsBytes)} / 1 ГБ (${cacheStats.likedDownloadsCount})",
-                            checked = cfg.cacheWaveAndDownloadLikes,
-                            onCheckedChange = { v -> configStore.update { it.copy(cacheWaveAndDownloadLikes = v) } },
-                        ),
-                    )
-                    add(
-                        customSwitchItem(
-                            icon = MetrolistIcons.Outlined.Tune,
-                            title = "Сжатие в кэше (AAC 192 kbps)",
-                            description = "Уменьшает размер файлов в кэше без заметной потери качества",
-                            checked = cfg.hqCacheCompressionEnabled,
-                            onCheckedChange = { v -> configStore.update { it.copy(hqCacheCompressionEnabled = v) } },
-                        ),
-                    )
-                    add(
-                        Material3SettingsItem(
-                            icon = MetrolistIcons.Outlined.Download,
-                            title = {
-                                Text(
-                                    if (warmupProgress.isRunning) {
-                                        "Прогрев в дорогу: ${warmupProgress.done}/${warmupProgress.total}"
-                                    } else {
-                                        "Прогреть волну в дорогу"
-                                    },
-                                )
-                            },
-                            description = {
-                                Text(
-                                    if (warmupProgress.isRunning) {
-                                        warmupProgress.currentTitle.ifBlank { "Загружаю треки в кэш…" }
-                                    } else {
-                                        "Скачать 28 треков под текущие фильтры в кэш 4 ГБ"
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            trailingContent = {
-                                ValuePillBadge(if (warmupProgress.isRunning) "Стоп" else "28 треков")
-                            },
-                            onClick = {
-                                if (warmupProgress.isRunning) {
-                                    WaveRoadWarmupRunner.cancel()
-                                    statusMessage = "Прогрев волны остановлен"
-                                } else {
-                                    val engine = AiWaveEngine.sharedInstance
-                                    if (engine == null) {
-                                        statusMessage = "Движок волны ещё не готов"
-                                    } else {
-                                        statusMessage = "Запускаю прогрев волны в дорогу (28 треков)…"
-                                        WaveRoadWarmupRunner.start(engine, targetCount = 28) { res ->
-                                            statusMessage =
-                                                res.fold(
-                                                    onSuccess = { count -> "Волна прогрета в кэш: $count треков" },
-                                                    onFailure = { err -> "Ошибка прогрева: ${err.message}" },
-                                                )
-                                        }
-                                    }
-                                }
-                            },
-                        ),
-                    )
-                    if (cacheStats.waveCacheCount > 0) {
-                        add(
-                            Material3SettingsItem(
-                                icon = MetrolistIcons.Outlined.Storage,
-                                title = { Text("Очистить кэш волны") },
-                                description = {
-                                    Text("${CustomMediaCacheManager.formatSize(cacheStats.waveCacheBytes)} (${cacheStats.waveCacheCount} треков)")
-                                },
-                                onClick = {
-                                    CustomMediaCacheManager.clearWaveCache()
-                                    statusMessage = "Кэш 4 ГБ очищен"
-                                },
-                            ),
-                        )
-                    }
-                    if (cacheStats.likedDownloadsCount > 0) {
-                        add(
-                            Material3SettingsItem(
-                                icon = MetrolistIcons.Outlined.FavoriteBorder,
-                                title = { Text("Очистить защищённые лайки") },
-                                description = {
-                                    Text("${CustomMediaCacheManager.formatSize(cacheStats.likedDownloadsBytes)} (${cacheStats.likedDownloadsCount} треков)")
-                                },
-                                onClick = {
-                                    CustomMediaCacheManager.clearLikedDownloads()
-                                    statusMessage = "Защищённый кэш лайков очищен"
-                                },
-                            ),
-                        )
-                    }
-                },
-        )
-
-        // 4. Память вкуса и диагностика
+        // 3. Память вкуса и диагностика (фильтры и логи)
+        if (section == CustomSettingsSection.ALL || section == CustomSettingsSection.TASTE_AND_FILTERS) {
         Material3SettingsGroup(
             title = "Память вкуса и диагностика",
             items =
                 buildList {
-                    add(
-                        Material3SettingsItem(
-                            icon = MetrolistIcons.Outlined.Download,
-                            title = { Text("Импорт лайков в Библиотеку") },
-                            description = {
-                                Text("Лайков: $savedLikesCount • Топ артистов: $topArtistsCount • Скан вкуса: ${cfg.externalTasteProfile.size}")
-                            },
-                            trailingContent = { ValuePillBadge(if (isImporting) "Идёт…" else "Открыть") },
-                            onClick = { showImportSheet = true },
-                        ),
-                    )
                     add(
                         Material3SettingsItem(
                             icon = MetrolistIcons.Outlined.Info,
@@ -3552,8 +3437,10 @@ fun CustomEngineSettingsContent(
                     }
                 },
         )
+        }
 
-        // 5. Синхронизация и бэкап (2 компактных пункта вместо 7)
+        // 4. Синхронизация, импорт и бэкап
+        if (section == CustomSettingsSection.ALL || section == CustomSettingsSection.SERVICES_AND_BACKUP) {
         val backupDateFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
         val isTgLinked = tgProfile != null || cfg.telegramUserId != 0L || tgAuthState is TelegramAuthUiState.Authorized
         val tgDisplayName =
@@ -3588,6 +3475,15 @@ fun CustomEngineSettingsContent(
             items =
                 listOf(
                     Material3SettingsItem(
+                        icon = MetrolistIcons.Outlined.Download,
+                        title = { Text("Импорт лайков в Библиотеку") },
+                        description = {
+                            Text("Лайков: $savedLikesCount • Топ артистов: $topArtistsCount • Скан вкуса: ${cfg.externalTasteProfile.size}")
+                        },
+                        trailingContent = { ValuePillBadge(if (isImporting) "Идёт…" else "Открыть") },
+                        onClick = { showImportSheet = true },
+                    ),
+                    Material3SettingsItem(
                         icon = MetrolistIcons.Outlined.CloudUpload,
                         title = { Text("Telegram и автосинк") },
                         description = { Text(telegramSyncDesc) },
@@ -3611,6 +3507,7 @@ fun CustomEngineSettingsContent(
                     ),
                 ),
         )
+        }
     }
 
     // Шторка настроек Gemini API, моделей и квот

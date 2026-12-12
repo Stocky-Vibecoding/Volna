@@ -49,14 +49,10 @@ import java.io.File
 @Composable
 fun AccountMenu(
     onClose: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onNavigateToLogin: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onNavigateToTokenLogin: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onNavigateToSwitchChannel: () -> Unit,
-    onNavigateToHistory: (() -> Unit)? = null,
-    @Suppress("UNUSED_PARAMETER") onNavigateToStatistics: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onNavigateToIntegrations: () -> Unit,
+    onNavigateToHistory: () -> Unit,
+    onNavigateToStatistics: () -> Unit,
+    onNavigateToDownloads: () -> Unit,
     onNavigateToSettings: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onLogout: () -> Unit,
 ) {
     val configStore: CustomConfigStore = koinInject()
     val cfg by configStore.config.collectAsState()
@@ -83,7 +79,7 @@ fun AccountMenu(
         }
     val tgStatus =
         when {
-            !isTgLinked -> "Локальный режим • войди в Telegram для синка"
+            !isTgLinked -> "Локальный профиль • войди в Telegram для синка"
             !cfg.telegramBackupEnabled -> "Telegram подключён • синк выключен"
             cfg.telegramAutoBackupEnabled -> "Избранное Telegram • раз в ${cfg.telegramBackupIntervalDays} дн."
             else -> "Избранное Telegram • вручную"
@@ -116,7 +112,7 @@ fun AccountMenu(
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -165,29 +161,59 @@ fun AccountMenu(
                                 Text(
                                     text = tgStatus,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isTgLinked && cfg.telegramBackupEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color =
+                                        if (isTgLinked && cfg.telegramBackupEnabled) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ServiceStatusChip("Я.Музыка", cfg.yandexToken.isNotBlank(), Modifier.weight(1f))
+                            ServiceStatusChip("VK", cfg.vkToken.isNotBlank(), Modifier.weight(1f))
+                            ServiceStatusChip("Gemini", cfg.geminiApiKey.isNotBlank(), Modifier.weight(1f))
+                        }
                     }
                 }
 
-                if (onNavigateToHistory != null) {
-                    AccountMenuActionRow(
-                        icon = MetrolistIcons.Outlined.MusicHistory,
-                        title = "История",
-                        onClick = {
-                            onClose()
-                            onNavigateToHistory()
-                        },
-                    )
-                }
+                AccountMenuActionRow(
+                    icon = MetrolistIcons.Outlined.MusicHistory,
+                    title = "История",
+                    onClick = {
+                        onClose()
+                        onNavigateToHistory()
+                    },
+                )
+
+                AccountMenuActionRow(
+                    icon = MetrolistIcons.Outlined.SsidChart,
+                    title = "Статистика",
+                    onClick = {
+                        onClose()
+                        onNavigateToStatistics()
+                    },
+                )
+
+                AccountMenuActionRow(
+                    icon = MetrolistIcons.Outlined.Download,
+                    title = "Загрузки",
+                    onClick = {
+                        onClose()
+                        onNavigateToDownloads()
+                    },
+                )
 
                 AccountMenuActionRow(
                     icon = MetrolistIcons.Outlined.Settings,
-                    title = "Настройки и синхронизация",
+                    title = "Настройки",
                     onClick = {
                         onClose()
                         onNavigateToSettings()
@@ -196,13 +222,46 @@ fun AccountMenu(
 
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Volna (${BuildConfig.VERSION_NAME})",
+                    text = "Volna ${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ServiceStatusChip(
+    label: String,
+    connected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color =
+            if (connected) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHighest
+            },
+        modifier = modifier,
+    ) {
+        Text(
+            text = if (connected) "● $label" else "○ $label",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (connected) FontWeight.SemiBold else FontWeight.Normal,
+            color =
+                if (connected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+        )
     }
 }
 
@@ -219,7 +278,7 @@ private fun AccountMenuActionRow(
         modifier = Modifier.fillMaxWidth().tvFocusHighlight(RoundedCornerShape(18.dp)),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {

@@ -11,6 +11,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
@@ -31,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -51,23 +53,21 @@ import coil3.annotation.DelicateCoilApi
 import coil3.annotation.ExperimentalCoilApi
 import coil3.imageLoader
 import com.metrolist.android.R
+import com.metrolist.android.custom.AiWaveEngine
+import com.metrolist.android.custom.CustomConfigStore
+import com.metrolist.android.custom.CustomMediaCacheManager
+import com.metrolist.android.custom.WaveRoadWarmupRunner
 import com.metrolist.android.playback.AudioCacheManager
 import com.metrolist.android.playback.SongDownloadManager
 import com.metrolist.shared.generated.resources.Res
-import com.metrolist.shared.generated.resources.animated_artwork_cache
 import com.metrolist.shared.generated.resources.cache_size_warning_message
 import com.metrolist.shared.generated.resources.cache_size_warning_title
 import com.metrolist.shared.generated.resources.calculating
 import com.metrolist.shared.generated.resources.change_folder
 import com.metrolist.shared.generated.resources.clear_all_downloads
 import com.metrolist.shared.generated.resources.clear_all_downloads_dialog
-import com.metrolist.shared.generated.resources.clear_animated_artwork_cache
-import com.metrolist.shared.generated.resources.clear_animated_artwork_cache_dialog
 import com.metrolist.shared.generated.resources.clear_image_cache
 import com.metrolist.shared.generated.resources.clear_image_cache_dialog
-import com.metrolist.shared.generated.resources.clear_music_video_cache
-import com.metrolist.shared.generated.resources.clear_music_video_cache_desc
-import com.metrolist.shared.generated.resources.clear_music_video_cache_dialog
 import com.metrolist.shared.generated.resources.clear_song_cache
 import com.metrolist.shared.generated.resources.clear_song_cache_dialog
 import com.metrolist.shared.generated.resources.close
@@ -82,13 +82,8 @@ import com.metrolist.shared.generated.resources.error_title
 import com.metrolist.shared.generated.resources.error_unknown
 import com.metrolist.shared.generated.resources.image_cache
 import com.metrolist.shared.generated.resources.library_offline_songs
-import com.metrolist.shared.generated.resources.max_animated_artwork_cache_size
 import com.metrolist.shared.generated.resources.max_image_cache_size
 import com.metrolist.shared.generated.resources.max_song_cache_size
-import com.metrolist.shared.generated.resources.music_video_quality
-import com.metrolist.shared.generated.resources.music_video_quality_auto
-import com.metrolist.shared.generated.resources.music_video_quality_desc
-import com.metrolist.shared.generated.resources.music_video_quality_resolution
 import com.metrolist.shared.generated.resources.ok
 import com.metrolist.shared.generated.resources.retry
 import com.metrolist.shared.generated.resources.select_download_directory
@@ -104,7 +99,6 @@ import com.metrolist.shared.generated.resources.song_cache_location_shared_media
 import com.metrolist.shared.generated.resources.song_cache_location_shared_media_desc
 import com.metrolist.shared.generated.resources.storage
 import com.metrolist.shared.generated.resources.unlimited
-import com.metrolist.shared.settings.MusicVideoQuality
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.storage.ResizableImageDiskCache
 import com.metrolist.shared.storage.SongCacheLimitsMb
@@ -147,6 +141,10 @@ fun StorageSettingsScreen(
     val coroutineScope = rememberCoroutineScope()
     val audioCacheManager: AudioCacheManager = koinInject()
     val songDownloadManager: SongDownloadManager = koinInject()
+    val customConfigStore: CustomConfigStore = koinInject()
+    val customCfg by customConfigStore.config.collectAsState()
+    val customCacheStats by CustomMediaCacheManager.stats.collectAsState()
+    val warmupProgress by WaveRoadWarmupRunner.progress.collectAsState()
 
     val songCacheTypeString = stringResource(Res.string.song_cache).lowercase()
     val imageCacheTypeString = stringResource(Res.string.image_cache).lowercase()
@@ -154,6 +152,8 @@ fun StorageSettingsScreen(
     var clearSongCacheDialog by remember { mutableStateOf(false) }
     var clearImageCacheDialog by remember { mutableStateOf(false) }
     var clearDownloadsDialog by remember { mutableStateOf(false) }
+    var clearWaveCacheDialog by remember { mutableStateOf(false) }
+    var clearLikedCacheDialog by remember { mutableStateOf(false) }
     var showCacheWarningDialog by remember { mutableStateOf(false) }
     var cacheWarningType by remember { mutableStateOf("") }
     var cacheWarningUsage by remember { mutableLongStateOf(0L) }
@@ -181,7 +181,6 @@ fun StorageSettingsScreen(
     val imageDiskCache = context.imageLoader.diskCache
     var audioCacheLocation by remember { mutableStateOf(Settings.shared.audioCacheLocation) }
     var downloadLocation by remember { mutableStateOf(Settings.shared.downloadLocation) }
-    var musicVideoQuality by remember { mutableStateOf(Settings.shared.musicVideoQuality) }
 
     var deviceCapacity by remember { mutableLongStateOf(0L) }
     var songCacheSize by remember { mutableLongStateOf(0L) }
@@ -414,6 +413,32 @@ fun StorageSettingsScreen(
         )
     }
 
+    PopupVisibility(visible = clearWaveCacheDialog) {
+        StorageConfirmationDialog(
+            title = "Очистить кэш волны",
+            message = "Удалить ${customCacheStats.waveCacheCount} кэшированных треков волны (${CustomMediaCacheManager.formatSize(customCacheStats.waveCacheBytes)})?",
+            onDismiss = { clearWaveCacheDialog = false },
+            onConfirm = {
+                clearWaveCacheDialog = false
+                CustomMediaCacheManager.clearWaveCache()
+                Toast.makeText(context, "Кэш волны очищен", Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+
+    PopupVisibility(visible = clearLikedCacheDialog) {
+        StorageConfirmationDialog(
+            title = "Очистить защищённые лайки",
+            message = "Удалить ${customCacheStats.likedDownloadsCount} офлайн-треков лайков (${CustomMediaCacheManager.formatSize(customCacheStats.likedDownloadsBytes)})?",
+            onDismiss = { clearLikedCacheDialog = false },
+            onConfirm = {
+                clearLikedCacheDialog = false
+                CustomMediaCacheManager.clearLikedDownloads()
+                Toast.makeText(context, "Защищённый кэш лайков очищен", Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+
     PopupVisibility(visible = showCacheWarningDialog) {
         AlertDialog(
             onDismissRequest = {
@@ -520,20 +545,32 @@ fun StorageSettingsScreen(
     }
 
     SettingsSubScreen(
-        title = stringResource(Res.string.storage),
+        title = "Хранилище и офлайн",
         onNavigateBack = onNavigateBack,
     ) {
         if (activeStorageOperations > 0 || migrationInProgress) {
             LinearWavyProgressIndicator(Modifier.fillMaxWidth())
         }
+        val waveLimitBytes = 3L * 1024L * 1024L * 1024L
+        val likedLimitBytes = 1L * 1024L * 1024L * 1024L
+        val waveCacheProgress = (customCacheStats.waveCacheBytes.toFloat() / waveLimitBytes.toFloat()).coerceIn(0f, 1f)
+        val likedCacheProgress = (customCacheStats.likedDownloadsBytes.toFloat() / likedLimitBytes.toFloat()).coerceIn(0f, 1f)
+        val totalUsedBytes = songCacheSize + imageCacheSize + customCacheStats.waveCacheBytes + customCacheStats.likedDownloadsBytes
+        val baseTotalLimit = cacheAllocationBytes(maxSongCacheSize, maxImageCacheSize, 0)
+        val combinedTotalLimit =
+            if (customCfg.cacheWaveAndDownloadLikes) {
+                baseTotalLimit?.let { it + waveLimitBytes + likedLimitBytes }
+            } else {
+                baseTotalLimit
+            }
         Column(
             modifier = Modifier.fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 640.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 StorageSummary(
-                    usedBytes = songCacheSize + imageCacheSize,
-                    totalBytes = cacheAllocationBytes(maxSongCacheSize, maxImageCacheSize, 0),
+                    usedBytes = totalUsedBytes,
+                    totalBytes = combinedTotalLimit,
                     loading = isCalculatingSizes,
                 )
             }
@@ -546,11 +583,27 @@ fun StorageSettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 CacheInfoCard(
+                    icon = MetrolistIcons.Outlined.AutoAwesome,
+                    label = "Кэш волны (до 3 ГБ)",
+                    sizeText = "${CustomMediaCacheManager.formatSize(customCacheStats.waveCacheBytes)} (${customCacheStats.waveCacheCount})",
+                    progress = waveCacheProgress,
+                    isFirst = true,
+                    onClick = if (customCacheStats.waveCacheCount > 0) ({ clearWaveCacheDialog = true }) else null,
+                    onClickLabel = "Очистить кэш волны",
+                )
+                CacheInfoCard(
+                    icon = MetrolistIcons.Outlined.FavoriteBorder,
+                    label = "Защищённые лайки (до 1 ГБ)",
+                    sizeText = "${CustomMediaCacheManager.formatSize(customCacheStats.likedDownloadsBytes)} (${customCacheStats.likedDownloadsCount})",
+                    progress = likedCacheProgress,
+                    onClick = if (customCacheStats.likedDownloadsCount > 0) ({ clearLikedCacheDialog = true }) else null,
+                    onClickLabel = "Очистить защищённые лайки",
+                )
+                CacheInfoCard(
                     icon = MetrolistIcons.Outlined.Download,
                     label = stringResource(Res.string.downloads),
                     sizeText = downloadSizeText,
                     progress = downloadProgress,
-                    isFirst = true,
                     onClick = { clearDownloadsDialog = true },
                     onClickLabel = stringResource(Res.string.clear_all_downloads),
                 )
@@ -571,6 +624,81 @@ fun StorageSettingsScreen(
                     onClick = { clearImageCacheDialog = true },
                     onClickLabel = stringResource(Res.string.clear_image_cache),
                 )
+            }
+
+            SettingsSubScreenGroup(
+                title = "Кэш Volna 4 ГБ и офлайн",
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    SettingsSubScreenItemRow(
+                        item =
+                            switchSettingsItem(
+                                title = "Кэш 4 ГБ (3 ГБ волна + 1 ГБ лайки)",
+                                description = "Автоматически сохраняет треки «Моей волны» и лайки в локальный офлайн-кэш",
+                                checked = customCfg.cacheWaveAndDownloadLikes,
+                                onCheckedChange = { enabled ->
+                                    customConfigStore.update { it.copy(cacheWaveAndDownloadLikes = enabled) }
+                                },
+                            ),
+                        isFirst = true,
+                        isLast = false,
+                    )
+                    SettingsSubScreenItemRow(
+                        item =
+                            switchSettingsItem(
+                                title = "Сжатие в кэше (AAC 192 kbps)",
+                                description = "Уменьшает размер файлов в кэше без заметной потери качества",
+                                checked = customCfg.hqCacheCompressionEnabled,
+                                onCheckedChange = { enabled ->
+                                    customConfigStore.update { it.copy(hqCacheCompressionEnabled = enabled) }
+                                },
+                            ),
+                        isFirst = false,
+                        isLast = false,
+                    )
+                    SettingsSubScreenItemRow(
+                        item =
+                            SettingsSubScreenItem(
+                                title =
+                                    if (warmupProgress.isRunning) {
+                                        "Прогрев в дорогу: ${warmupProgress.done}/${warmupProgress.total} (нажми, чтобы остановить)"
+                                    } else {
+                                        "Прогреть волну в дорогу (28 треков)"
+                                    },
+                                description =
+                                    if (warmupProgress.isRunning) {
+                                        warmupProgress.currentTitle.ifBlank { "Загружаю треки в кэш…" }
+                                    } else {
+                                        "Скачать 28 треков под текущие фильтры в кэш 4 ГБ для офлайн-поездки"
+                                    },
+                                onClick = {
+                                    if (warmupProgress.isRunning) {
+                                        WaveRoadWarmupRunner.cancel()
+                                        Toast.makeText(context, "Прогрев волны остановлен", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        val engine = AiWaveEngine.sharedInstance
+                                        if (engine == null) {
+                                            Toast.makeText(context, "Движок волны ещё не готов", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, "Запускаю прогрев волны (28 треков)…", Toast.LENGTH_SHORT).show()
+                                            WaveRoadWarmupRunner.start(engine, targetCount = 28) { res ->
+                                                val msg =
+                                                    res.fold(
+                                                        onSuccess = { count -> "Волна прогрета в кэш: $count треков" },
+                                                        onFailure = { err -> "Ошибка прогрева: ${err.message}" },
+                                                    )
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                },
+                            ),
+                        isFirst = false,
+                        isLast = true,
+                    )
+                }
             }
 
             SettingsSubScreenGroup(

@@ -30,8 +30,6 @@ import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.settings.SliderStyle
 import com.metrolist.shared.settings.ThemeMode
 import com.metrolist.shared.settings.ThemePaletteStyle
-import com.metrolist.shared.settings.desktopDefaultOpenTab
-import com.metrolist.shared.settings.desktopDefaultOpenTabs
 import com.metrolist.shared.settings.normalizeDefaultOpenTab
 import com.metrolist.shared.settings.updateDefaultOpenTab
 import com.metrolist.shared.ui.icons.MetrolistIcons
@@ -254,6 +252,7 @@ internal fun SettingsUiRegistryBuilder.registerAppearanceSettings(host: SharedSe
                 }
                 val tabChoices =
                     buildList {
+                        add(SettingsChoice("WAVE", "Волна"))
                         if (settings.showBottomNavHome) add(SettingsChoice("HOME", stringResource(Res.string.home)))
                         if (settings.showBottomNavSearch) add(SettingsChoice("SEARCH", stringResource(Res.string.search)))
                         if (settings.showBottomNavLibrary) {
@@ -264,7 +263,6 @@ internal fun SettingsUiRegistryBuilder.registerAppearanceSettings(host: SharedSe
                             add(SettingsChoice("ALBUMS", stringResource(Res.string.albums)))
                             add(SettingsChoice("PLAYLISTS", stringResource(Res.string.playlists)))
                         }
-                        if (isEmpty()) add(SettingsChoice("MYSTERIOUS", stringResource(Res.string.mysterious_fourth_tab)))
                     }
                 val normalized =
                     normalizeDefaultOpenTab(

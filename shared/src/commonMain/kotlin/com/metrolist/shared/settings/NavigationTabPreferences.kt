@@ -6,6 +6,7 @@ private val libraryStartupTabs = setOf("LIBRARY", "SONGS", "TRACKS", "FAVORITES"
 
 fun defaultOpenTabRoot(current: String): String =
     when (current) {
+        "WAVE", "MYSTERIOUS" -> "WAVE"
         "SEARCH" -> "SEARCH"
         in libraryStartupTabs -> "LIBRARY"
         else -> "HOME"
@@ -13,14 +14,8 @@ fun defaultOpenTabRoot(current: String): String =
 
 fun defaultOpenTabScreen(current: String): Screen =
     when (current) {
-        "FAVORITES" -> {
-            Screen.AutoPlaylist("liked")
-        }
-
-        "MYSTERIOUS" -> {
-            Screen.EasterEgg
-        }
-
+        "WAVE", "MYSTERIOUS" -> Screen.Wave
+        "FAVORITES" -> Screen.AutoPlaylist("liked")
         else -> {
             when (defaultOpenTabRoot(current)) {
                 "SEARCH" -> Screen.Search
@@ -36,6 +31,7 @@ fun normalizeDefaultOpenTab(
     showSearch: Boolean,
     showLibrary: Boolean,
 ): String {
+    if (current == "WAVE" || current == "MYSTERIOUS") return "WAVE"
     val tab = current.takeUnless { it == "SONGS" } ?: "LIBRARY"
     val currentCategory =
         when (tab) {
@@ -57,45 +53,15 @@ fun normalizeDefaultOpenTab(
             }
         }
     }
-    return "MYSTERIOUS"
+    return "WAVE"
 }
 
 fun Settings.updateDefaultOpenTab(tab: String) {
-    if (defaultOpenTab != tab) {
-        defaultOpenTab = tab
+    val normalized = if (tab == "MYSTERIOUS") "WAVE" else tab
+    if (defaultOpenTab != normalized) {
+        defaultOpenTab = normalized
         libraryFilter = LibraryFilterType.DEFAULT
     }
-}
-
-fun Settings.desktopSidebarNavItems(): List<NavItem> =
-    try {
-        sidebarNavItems.split(",").map { item ->
-            val parts = item.split(":")
-            NavItem(parts[0], parts[1].toBoolean())
-        }
-    } catch (_: Exception) {
-        listOf(
-            NavItem(NavigationId.HOME),
-            NavItem(NavigationId.LIBRARY),
-            NavItem(NavigationId.HISTORY),
-            NavItem(NavigationId.STATISTICS),
-            NavItem(NavigationId.LISTEN_TOGETHER),
-        )
-    }
-
-fun Settings.desktopDefaultOpenTabs(): List<String> {
-    val visibleIds = desktopSidebarNavItems().filter { it.visible }.map { it.id }
-    return buildList {
-        if (NavigationId.HOME in visibleIds) add("HOME")
-        add("SEARCH")
-        if (NavigationId.LIBRARY in visibleIds) addAll(libraryStartupTabs - "SONGS")
-    }
-}
-
-fun Settings.desktopDefaultOpenTab(): String {
-    val tabs = desktopDefaultOpenTabs()
-    val current = defaultOpenTab.takeUnless { it == "SONGS" } ?: "LIBRARY"
-    return current.takeIf { it in tabs } ?: tabs.first()
 }
 
 fun Settings.initialLibraryFilter(): LibraryFilterType =

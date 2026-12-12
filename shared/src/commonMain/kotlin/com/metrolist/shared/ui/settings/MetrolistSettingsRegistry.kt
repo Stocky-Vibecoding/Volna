@@ -30,12 +30,12 @@ fun rememberMetrolistSettingsRegistry(
     builder.registerContentSettings(host)
     builder.registerPrivacySettings(host)
 
-    if (SettingsPageId.CUSTOM_ENGINE in host.availablePages) {
+    if (SettingsPageId.VOLNA_SERVICES in host.availablePages) {
         builder.customPage(
-            id = SettingsPageId.CUSTOM_ENGINE,
-            title = "Источники и ИИ-движок",
-            subtitle = "Яндекс, VK, YouTube, Gemini, Telegram, кэш 4 ГБ и бэкап",
-            icon = MetrolistIcons.Outlined.AutoAwesome,
+            id = SettingsPageId.VOLNA_SERVICES,
+            title = "Сервисы и бэкап",
+            subtitle = "Яндекс.Музыка, VK, Gemini, Telegram-синк, .json и импорт лайков",
+            icon = MetrolistIcons.Outlined.CloudUpload,
             tone = SettingsTone.PURPLE,
             searchTerms =
                 listOf(
@@ -47,13 +47,51 @@ fun rememberMetrolistSettingsRegistry(
                     "Telegram",
                     "Телеграм",
                     "Gemini",
-                    "Волна",
-                    "Кэш",
                     "Бэкап",
                     "Импорт",
-                    "Нормализация",
+                    "Токен",
+                    "Синхронизация",
+                ),
+        )
+    }
+
+    if (SettingsPageId.VOLNA_WAVE_AUDIO in host.availablePages) {
+        builder.customPage(
+            id = SettingsPageId.VOLNA_WAVE_AUDIO,
+            title = "Движок Волны и звук",
+            subtitle = "Гибридный резолвер, антицензура РФ → VK, кроссфейд, нормализация и маскот",
+            icon = MetrolistIcons.Outlined.AutoAwesome,
+            tone = SettingsTone.BLUE,
+            searchTerms =
+                listOf(
+                    "Волна",
+                    "Резолвер",
                     "Антицензура",
+                    "Нормализация",
+                    "Кроссфейд",
                     "Маскот",
+                    "Авторазворот",
+                    "ИИ-плейлист",
+                ),
+        )
+    }
+
+    if (SettingsPageId.VOLNA_TASTE_FILTERS in host.availablePages) {
+        builder.customPage(
+            id = SettingsPageId.VOLNA_TASTE_FILTERS,
+            title = "Память вкуса и диагностика",
+            subtitle = "Лог резолвера, дизлайки, ЧС VK, скрытые артисты и ручные источники",
+            icon = MetrolistIcons.Outlined.Block,
+            tone = SettingsTone.CYAN,
+            searchTerms =
+                listOf(
+                    "Лог",
+                    "Резолвер",
+                    "Дизлайки",
+                    "ЧС",
+                    "Источники",
+                    "Вкус",
+                    "Диагностика",
                 ),
         )
     }
@@ -70,40 +108,18 @@ fun rememberMetrolistSettingsRegistry(
             val labels =
                 when (id) {
                     SettingsPageId.STORAGE -> {
-                        buildList {
-                            addAll(
-                                listOf(
-                                    Res.string.downloads,
-                                    Res.string.download_location,
-                                    Res.string.clear_all_downloads,
-                                    Res.string.song_cache,
-                                    Res.string.max_song_cache_size,
-                                    Res.string.clear_song_cache,
-                                    Res.string.image_cache,
-                                    Res.string.max_image_cache_size,
-                                    Res.string.clear_image_cache,
-                                    Res.string.music_video_quality,
-                                    Res.string.clear_music_video_cache,
-                                ),
-                            )
-                            if (host.platform == SettingsPlatform.ANDROID) {
-                                addAll(
-                                    listOf(
-                                        Res.string.song_cache_location,
-                                        Res.string.song_cache_directory,
-                                        Res.string.animated_artwork_cache,
-                                        Res.string.clear_animated_artwork_cache,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-
-                    SettingsPageId.BACKUP_RESTORE -> {
                         listOf(
-                            Res.string.action_backup,
-                            Res.string.action_restore,
-                            Res.string.playlist_imports_title,
+                            Res.string.downloads,
+                            Res.string.download_location,
+                            Res.string.clear_all_downloads,
+                            Res.string.song_cache,
+                            Res.string.max_song_cache_size,
+                            Res.string.clear_song_cache,
+                            Res.string.image_cache,
+                            Res.string.max_image_cache_size,
+                            Res.string.clear_image_cache,
+                            Res.string.song_cache_location,
+                            Res.string.song_cache_directory,
                         )
                     }
 
@@ -112,15 +128,6 @@ fun rememberMetrolistSettingsRegistry(
                             Res.string.android_auto_pinned_playlists,
                             Res.string.android_auto_pinned_playlist_mode,
                             Res.string.android_auto_quick_add_playlist,
-                        )
-                    }
-
-                    SettingsPageId.UPDATES -> {
-                        listOf(
-                            Res.string.updates_auto_check,
-                            Res.string.updates_notifications,
-                            Res.string.updates_changelogs,
-                            Res.string.updates_check,
                         )
                     }
 
@@ -135,42 +142,17 @@ fun rememberMetrolistSettingsRegistry(
                         )
                     }
 
-                    SettingsPageId.DEVTOOLS -> {
-                        buildList {
-                            if (host.platform != SettingsPlatform.IOS) add(Res.string.crash_logs)
-                            addAll(
-                                listOf(
-                                    Res.string.devtools_playback_client,
-                                    Res.string.devtools_playback_client_automatic,
-                                    Res.string.devtools_playback_client_sabr_first,
-                                    Res.string.device_connect_title,
-                                ),
-                            )
-                            if (host.platform == SettingsPlatform.ANDROID) {
-                                addAll(
-                                    listOf(
-                                        Res.string.devtools_playback_benchmark_title,
-                                        Res.string.devtools_playback_direct_clients,
-                                        Res.string.devtools_playback_sabr_clients,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-
-                    SettingsPageId.ABOUT -> {
-                        listOf(
-                            Res.string.credits_creator_section,
-                            Res.string.credits_collaborators_section,
-                            Res.string.credits_license_name,
-                        )
-                    }
-
                     else -> {
                         emptyList()
                     }
                 }
-            builder.customPage(id, title, subtitle, icon, tone, labels.map { stringResource(it) })
+            val extraTerms =
+                if (id == SettingsPageId.STORAGE) {
+                    listOf("Кэш 4 ГБ", "Прогреть волну", "AAC", "Защищённые лайки", "Офлайн")
+                } else {
+                    emptyList()
+                }
+            builder.customPage(id, title, subtitle, icon, tone, labels.map { stringResource(it) } + extraTerms)
         }
     }
 
@@ -190,96 +172,44 @@ fun rememberMetrolistSettingsRegistry(
     )
     customPage(
         SettingsPageId.STORAGE,
-        stringResource(Res.string.storage),
+        "Хранилище и офлайн",
         host.storageSummary,
         MetrolistIcons.Outlined.Storage,
         SettingsTone.GOLD,
     )
-    customPage(
-        SettingsPageId.BACKUP_RESTORE,
-        stringResource(Res.string.backup_restore_title),
-        stringResource(Res.string.settings_backup_restore_description),
-        MetrolistIcons.Outlined.SettingsBackupRestore,
-        SettingsTone.GOLD,
-    )
-    customPage(
-        SettingsPageId.UPDATES,
-        stringResource(Res.string.settings_updates_title),
-        settingsPageSubtitle(stringResource(Res.string.settings_updates_overview), host.updateSummary),
-        MetrolistIcons.Outlined.Update,
-        SettingsTone.NEUTRAL,
-    )
-    customPage(
-        SettingsPageId.DEVTOOLS,
-        stringResource(Res.string.devtools_title),
-        stringResource(Res.string.settings_devtools_overview),
-        MetrolistIcons.Outlined.Settings,
-        SettingsTone.NEUTRAL,
-    )
-    customPage(
-        SettingsPageId.ABOUT,
-        stringResource(Res.string.settings_about_title),
-        stringResource(Res.string.settings_about_overview),
-        MetrolistIcons.Outlined.Info,
-        SettingsTone.NEUTRAL,
-    )
-    customPage(
-        SettingsPageId.UPDATE_DETAILS,
-        stringResource(Res.string.updates_title),
-        stringResource(Res.string.settings_release_overview),
-        MetrolistIcons.Outlined.Update,
-        SettingsTone.NEUTRAL,
-    )
-    customPage(
-        SettingsPageId.PLAYBACK_BENCHMARK,
-        stringResource(Res.string.devtools_playback_benchmark_title),
-        stringResource(Res.string.devtools_playback_benchmark_description),
-        MetrolistIcons.Outlined.Settings,
-        SettingsTone.NEUTRAL,
-    )
-    customPage(
-        SettingsPageId.SUPPORTED_LINKS,
-        stringResource(Res.string.settings_open_supported_links_title),
-        stringResource(Res.string.settings_supported_links_overview),
-        MetrolistIcons.Outlined.AddLink,
-        SettingsTone.BLUE,
-    )
 
-    if (SettingsPageId.CUSTOM_ENGINE in host.availablePages) {
+    // 5 цельных разделов Volna
+    if (SettingsPageId.VOLNA_SERVICES in host.availablePages) {
         builder.rootGroup(
-            "Волна и сервисы",
-            SettingsPageId.CUSTOM_ENGINE,
+            "Сервисы и бэкап",
+            SettingsPageId.VOLNA_SERVICES,
         )
     }
     builder.rootGroup(
-        stringResource(Res.string.settings_interface),
+        "Волна и звук",
+        *buildList {
+            if (SettingsPageId.VOLNA_WAVE_AUDIO in host.availablePages) add(SettingsPageId.VOLNA_WAVE_AUDIO)
+            add(SettingsPageId.PLAYER)
+            if (SettingsPageId.ANDROID_AUTO in host.availablePages) add(SettingsPageId.ANDROID_AUTO)
+        }.toTypedArray(),
+    )
+    builder.rootGroup(
+        "Внешний вид",
         SettingsPageId.APPEARANCE,
         SettingsPageId.CONTENT,
     )
+    if (SettingsPageId.STORAGE in host.availablePages) {
+        builder.rootGroup(
+            "Хранилище и офлайн",
+            SettingsPageId.STORAGE,
+        )
+    }
     builder.rootGroup(
-        stringResource(Res.string.settings_playback),
+        "Приватность и фильтры",
         *buildList {
-            add(SettingsPageId.PLAYER)
-            if (host.platform != SettingsPlatform.ANDROID) add(SettingsPageId.LYRICS)
+            if (SettingsPageId.VOLNA_TASTE_FILTERS in host.availablePages) add(SettingsPageId.VOLNA_TASTE_FILTERS)
+            add(SettingsPageId.PRIVACY)
         }.toTypedArray(),
-    )
-    builder.rootGroup(stringResource(Res.string.settings_privacy_security), SettingsPageId.PRIVACY)
-    builder.rootGroup(
-        stringResource(Res.string.settings_storage_data),
-        *listOf(SettingsPageId.STORAGE, SettingsPageId.BACKUP_RESTORE)
-            .filter { it in host.availablePages }
-            .toTypedArray(),
-    )
-    builder.rootGroup(
-        stringResource(Res.string.settings_application_about),
-        *listOf(
-            SettingsPageId.ANDROID_AUTO,
-            SettingsPageId.UPDATES,
-            SettingsPageId.SUPPORTED_LINKS,
-            SettingsPageId.ABOUT,
-            SettingsPageId.DEVTOOLS,
-        ).filter { it in host.availablePages }
-            .toTypedArray(),
     )
     return organizeSettingsRegistry(builder.build())
 }

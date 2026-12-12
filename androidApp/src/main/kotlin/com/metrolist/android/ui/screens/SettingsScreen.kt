@@ -39,6 +39,7 @@ import com.metrolist.android.R
 import com.metrolist.android.custom.CustomConfigStore
 import com.metrolist.android.custom.CustomEngineSettingsContent
 import com.metrolist.android.custom.CustomMediaCacheManager
+import com.metrolist.android.custom.CustomSettingsSection
 import com.metrolist.android.custom.GeminiClient
 import com.metrolist.android.custom.VkMusicProvider
 import com.metrolist.android.custom.YandexMusicProvider
@@ -305,7 +306,9 @@ fun SettingsScreen(
     // (Бэкап/Импорт, Обновления, Поддерживаемые ссылки, О Metrolist, Текст песни)
     val availablePages =
         buildSet {
-            add(SettingsPageId.CUSTOM_ENGINE)
+            add(SettingsPageId.VOLNA_SERVICES)
+            add(SettingsPageId.VOLNA_WAVE_AUDIO)
+            add(SettingsPageId.VOLNA_TASTE_FILTERS)
             add(SettingsPageId.FONTS)
             add(SettingsPageId.PLAYER_STYLE)
             add(SettingsPageId.MINI_PLAYER_STYLE)
@@ -427,7 +430,9 @@ fun SettingsScreen(
                             LocalViewModelStoreOwner provides rememberViewModelStoreOwner(page, pageViewModels),
                         ) {
                             when (page) {
-                                SettingsPageId.CUSTOM_ENGINE -> {
+                                SettingsPageId.VOLNA_SERVICES,
+                                SettingsPageId.CUSTOM_ENGINE,
+                                -> {
                                     CustomEngineSettingsContent(
                                         configStore = customConfigStore,
                                         yandexProvider = yandexProvider,
@@ -437,6 +442,35 @@ fun SettingsScreen(
                                         onOpenYouTubeLogin = { navigator?.navigate(Screen.Login) },
                                         bottomPadding = LocalSettingsPageBottomPadding.current,
                                         showTitleHeader = false,
+                                        section = CustomSettingsSection.SERVICES_AND_BACKUP,
+                                    )
+                                }
+
+                                SettingsPageId.VOLNA_WAVE_AUDIO -> {
+                                    CustomEngineSettingsContent(
+                                        configStore = customConfigStore,
+                                        yandexProvider = yandexProvider,
+                                        vkProvider = vkProvider,
+                                        geminiClient = geminiClient,
+                                        isYouTubeLoggedIn = authManager.isLoggedIn,
+                                        onOpenYouTubeLogin = { navigator?.navigate(Screen.Login) },
+                                        bottomPadding = LocalSettingsPageBottomPadding.current,
+                                        showTitleHeader = false,
+                                        section = CustomSettingsSection.WAVE_AND_AUDIO,
+                                    )
+                                }
+
+                                SettingsPageId.VOLNA_TASTE_FILTERS -> {
+                                    CustomEngineSettingsContent(
+                                        configStore = customConfigStore,
+                                        yandexProvider = yandexProvider,
+                                        vkProvider = vkProvider,
+                                        geminiClient = geminiClient,
+                                        isYouTubeLoggedIn = authManager.isLoggedIn,
+                                        onOpenYouTubeLogin = { navigator?.navigate(Screen.Login) },
+                                        bottomPadding = LocalSettingsPageBottomPadding.current,
+                                        showTitleHeader = false,
+                                        section = CustomSettingsSection.TASTE_AND_FILTERS,
                                     )
                                 }
 

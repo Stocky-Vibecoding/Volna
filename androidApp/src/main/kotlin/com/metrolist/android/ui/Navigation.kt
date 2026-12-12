@@ -36,9 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.filter_library
 import com.metrolist.shared.generated.resources.home
-import com.metrolist.shared.generated.resources.listen_together
 import com.metrolist.shared.generated.resources.menu_history
-import com.metrolist.shared.generated.resources.mysterious_fourth_tab
 import com.metrolist.shared.generated.resources.recognize_nearby_music
 import com.metrolist.shared.generated.resources.search
 import com.metrolist.shared.generated.resources.settings
@@ -70,7 +68,6 @@ val Screen.labelRes: StringResource?
             Screen.Home -> Res.string.home
             Screen.Library -> Res.string.filter_library
             Screen.Search -> Res.string.search
-            Screen.EasterEgg -> Res.string.mysterious_fourth_tab
             Screen.Settings -> Res.string.settings
             Screen.History -> Res.string.menu_history
             Screen.Statistics -> Res.string.statistics
@@ -80,7 +77,7 @@ val Screen.labelRes: StringResource?
 val Screen.icon: ImageVector?
     get() =
         when (this) {
-            Screen.EasterEgg -> MetrolistIcons.Outlined.AutoAwesome
+            Screen.Wave -> MetrolistIcons.Outlined.AutoAwesome
             Screen.Home -> MetrolistIcons.Outlined.Home
             Screen.Library -> MetrolistIcons.Outlined.LibraryMusic
             Screen.Search -> MetrolistIcons.Outlined.Search
@@ -93,7 +90,7 @@ val Screen.icon: ImageVector?
 val Screen.iconFilled: ImageVector?
     get() =
         when (this) {
-            Screen.EasterEgg -> MetrolistIcons.Outlined.AutoAwesome
+            Screen.Wave -> MetrolistIcons.Outlined.AutoAwesome
             Screen.Home -> MetrolistIcons.Filled.Home
             Screen.Library -> MetrolistIcons.Filled.LibraryMusic
             Screen.Search -> MetrolistIcons.Filled.Search
@@ -126,7 +123,7 @@ fun MetrolistNavigationScaffold(
     val useFloatingNavigation = floatingNavigation && !useDesktopUi && !isTv
     val screens =
         if (useDesktopUi) {
-            (listOf(Screen.EasterEgg) + visibleSidebarScreens(Settings.shared.sidebarNavItems) + Screen.Search + Screen.Settings).distinct()
+            (listOf(Screen.Wave) + visibleSidebarScreens(Settings.shared.sidebarNavItems) + Screen.Search + Screen.Settings).distinct()
         } else if (useFloatingNavigation) {
             floatingNavigationItems()
         } else {
@@ -139,7 +136,7 @@ fun MetrolistNavigationScaffold(
     val items =
         screens.mapNotNull { screen ->
             val label =
-                if (screen == Screen.EasterEgg) {
+                if (screen == Screen.Wave) {
                     "Волна"
                 } else {
                     screen.labelRes?.let { stringResource(it) } ?: return@mapNotNull null
@@ -254,7 +251,7 @@ fun MetrolistNavigationScaffold(
 
 private fun floatingNavigationItems(): List<Screen> =
     buildList {
-        add(Screen.EasterEgg)
+        add(Screen.Wave)
         if (Settings.shared.showBottomNavHome) add(Screen.Home)
         if (Settings.shared.showBottomNavLibrary) add(Screen.Library)
         if (Settings.shared.showBottomNavSearch) add(Screen.Search)
@@ -262,7 +259,7 @@ private fun floatingNavigationItems(): List<Screen> =
 
 private fun visibleNavigationItems(): List<Screen> =
     buildList {
-        add(Screen.EasterEgg)
+        add(Screen.Wave)
         if (Settings.shared.showBottomNavHome) add(Screen.Home)
         if (Settings.shared.showBottomNavSearch) add(Screen.Search)
         if (Settings.shared.showBottomNavLibrary) add(Screen.Library)

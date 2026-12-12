@@ -553,7 +553,7 @@ class Settings(
     var queueYouTubeHistoryWhenOffline by preference(false)
     var queuedYouTubeHistoryJson by preference(QueuedYouTubeHistoryJsonKey, "")
     var downloadQueueJson by preference(DownloadQueueJsonKey, "")
-    var defaultOpenTab by preference(DefaultOpenTabKey, "HOME")
+    var defaultOpenTab by preference(DefaultOpenTabKey, "WAVE")
     var showBottomNavHome by preference(ShowBottomNavHomeKey, true)
     var showBottomNavSearch by preference(ShowBottomNavSearchKey, true)
     var showBottomNavLibrary by preference(ShowBottomNavLibraryKey, true)

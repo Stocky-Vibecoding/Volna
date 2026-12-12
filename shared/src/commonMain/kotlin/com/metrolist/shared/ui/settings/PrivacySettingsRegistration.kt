@@ -127,6 +127,12 @@ internal fun SettingsUiRegistryBuilder.registerPrivacySettings(host: SharedSetti
             }
         }
         group("blocklists", stringResource(Res.string.privacy_blocklists)) {
+            switch(
+                id = "blockAiSlopArtists",
+                title = stringResource(Res.string.block_ai_slop_artists),
+                description = stringResource(Res.string.block_ai_slop_artists_desc),
+                checked = settings.blockAiSlopArtists,
+            ) { settings.blockAiSlopArtists = it }
             if (SettingsPageId.BLOCKED_SONGS in host.availablePages) {
                 navigation(
                     id = "blockedSongs",

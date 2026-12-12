@@ -160,6 +160,7 @@ import com.metrolist.android.custom.AiWaveEngine
 import com.metrolist.android.custom.CustomConfigStore
 import com.metrolist.android.custom.CustomMediaCacheManager
 import com.metrolist.android.custom.GeminiClient
+import com.metrolist.android.custom.TelegramSyncManager
 import com.metrolist.android.custom.VkMusicProvider
 import com.metrolist.android.custom.WaveHomeScreen
 import com.metrolist.android.custom.YandexMusicProvider
@@ -181,12 +182,10 @@ import com.metrolist.android.ui.component.TabTopBarHeight
 import com.metrolist.android.ui.component.TopBarIconButton
 import com.metrolist.android.ui.component.floatingBarCircle
 import com.metrolist.android.ui.components.AccountMenu
-import com.metrolist.android.ui.components.DesktopCaptionBar
 import com.metrolist.android.ui.components.DesktopMiniPlayerHeight
 import com.metrolist.android.ui.components.MiniPlayer
 import com.metrolist.android.ui.components.calculateMiniPlayerInsets
 import com.metrolist.android.ui.components.calculateNavigationContentInset
-import com.metrolist.android.ui.components.shouldUseDesktopCaption
 import com.metrolist.android.ui.components.shouldUseDesktopMiniPlayer
 import com.metrolist.android.ui.player.AndroidPlayerPlatform
 import com.metrolist.android.ui.player.PictureInPictureHelper
@@ -448,26 +447,19 @@ fun MetrolistApp(
         val appBackground = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surface
         val horizontalSystemBars = WindowInsets.navigationBars.union(WindowInsets.displayCutout)
         val playerBackgroundOpaque = MaterialTheme.colorScheme.surfaceContainer.alpha == 1f
-        val initialStartRoute = remember { resolveAndPersistStartupScreen(customConfigStore.current.useWaveAsHome) }
-        val topLevelRoutes = remember { setOf(Screen.EasterEgg, Screen.Home, Screen.Search, Screen.Library) }
+        val initialStartRoute = remember { resolveAndPersistStartupScreen() }
+        val topLevelRoutes = remember { setOf(Screen.Wave, Screen.Home, Screen.Search, Screen.Library) }
         val navigationState =
             key(navigationSaveKey) {
                 rememberNavigationState(
                     startRoute = initialStartRoute,
                     topLevelRoutes = topLevelRoutes,
-                    initialDestination =
-                        remember {
-                            if (customConfigStore.current.useWaveAsHome) {
-                                Screen.EasterEgg
-                            } else {
-                                defaultOpenTabScreen(Settings.shared.defaultOpenTab)
-                            }
-                        },
+                    initialDestination = remember { defaultOpenTabScreen(Settings.shared.defaultOpenTab) },
                 )
             }
 
         val currentRoute = navigationState.backStacks[navigationState.topLevelRoute]?.last()
-        val isWaveTabActive = currentRoute == Screen.EasterEgg
+        val isWaveTabActive = currentRoute == Screen.Wave
         val startupPresentation = LocalStartupPresentation.current
         SideEffect {
             startupPresentation?.homeRequired = currentRoute == Screen.Home
@@ -639,9 +631,6 @@ fun MetrolistApp(
         val useDesktopUi = adaptiveLayout.formFactor == AdaptiveFormFactor.DESKTOP
         val useDesktopMiniPlayer =
             shouldUseDesktopMiniPlayer(useDesktopUi, LocalConfiguration.current.smallestScreenWidthDp, Settings.shared.miniPlayerType)
-        val captionHeight = WindowInsets.captionBar.getTop(LocalDensity.current)
-        val statusBarHeight = WindowInsets.statusBars.getTop(LocalDensity.current)
-        val hasDesktopCaption = shouldUseDesktopCaption(Build.VERSION.SDK_INT, captionHeight, useDesktopLayout, statusBarHeight)
         val shouldShowNavigationBar =
             useDesktopUi || currentRoute in topLevelRoutes
         val usesDirectionalNavigation = isAndroidTv || isAutomotive
@@ -674,7 +663,7 @@ fun MetrolistApp(
         val shouldShowTopBar =
             navigationState.topLevelRoute in topLevelScreens && currentRoute in topLevelScreens
 
-        val useFloatingTopBar = Settings.shared.floatingTopBar && !hasDesktopCaption
+        val useFloatingTopBar = Settings.shared.floatingTopBar
         val topAppBarScrollBehavior = appBarScrollBehavior()
         val selectedRailFocusRequester = remember { FocusRequester() }
         val contentFocusRequester = remember { FocusRequester() }
@@ -818,8 +807,16 @@ fun MetrolistApp(
             LocalPlaylistAdder provides addToPlaylist,
         ) {
             val appAccountButton: @Composable (Modifier) -> Unit = { buttonModifier ->
-                val accountName = authManager.accountName
-                val accountThumbnail = authManager.accountThumbnail
+                val tgProfile by TelegramSyncManager.profile.collectAsState()
+                val tgAvatarFile =
+                    remember(tgProfile?.avatarPath, customCfg.telegramAvatarPath) {
+                        val path = tgProfile?.avatarPath?.takeIf { it.isNotBlank() } ?: customCfg.telegramAvatarPath
+                        path.takeIf { it.isNotBlank() }?.let { java.io.File(it) }?.takeIf { it.exists() }
+                    }
+                val accountName =
+                    tgProfile?.displayName?.takeIf { it.isNotBlank() }
+                        ?: customCfg.telegramDisplayName.takeIf { it.isNotBlank() }
+                        ?: customCfg.localAccountName
                 var showAccountMenu by remember { mutableStateOf(false) }
                 Box {
                     IconButton(
@@ -835,34 +832,17 @@ fun MetrolistApp(
                     ) {
                         TopBarProfileAvatar(
                             accountName = accountName,
-                            accountThumbnail = accountThumbnail,
+                            accountThumbnail = authManager.accountThumbnail,
+                            localAvatarFile = tgAvatarFile,
                         )
                     }
                     if (showAccountMenu) {
                         AccountMenu(
                             onClose = { showAccountMenu = false },
-                            onNavigateToLogin = { navigator.navigate(Screen.Login) },
-                            onNavigateToTokenLogin = { navigator.navigate(Screen.TokenLogin) },
-                            onNavigateToSwitchChannel = {
-                                navigator.navigate(Screen.SwitchChannel)
-                            },
                             onNavigateToHistory = { navigator.navigate(Screen.History) },
                             onNavigateToStatistics = { navigator.navigate(Screen.Statistics) },
-                            onNavigateToIntegrations = { navigator.navigate(Screen.Settings) },
+                            onNavigateToDownloads = { navigator.navigate(Screen.AutoPlaylist("downloaded")) },
                             onNavigateToSettings = { navigator.navigate(Screen.Settings) },
-                            onLogout = {
-                                coroutineScope.launch {
-                                    authManager.clearAllCredentials()
-                                    context.packageManager
-                                        .getLaunchIntentForPackage(context.packageName)
-                                        ?.apply {
-                                            addFlags(
-                                                Intent.FLAG_ACTIVITY_NEW_TASK or
-                                                    Intent.FLAG_ACTIVITY_CLEAR_TASK,
-                                            )
-                                        }?.let(context::startActivitySafely)
-                                }
-                            },
                         )
                     }
                 }
@@ -879,53 +859,11 @@ fun MetrolistApp(
                         if (right > 0f) drawRect(appBackground, topLeft = Offset(size.width - right, 0f), size = Size(right, size.height))
                     },
             ) {
-                DesktopCaptionBar(
-                    enabled = hasDesktopCaption,
-                    darkTheme = darkTheme,
-                    color = appBackground,
-                ) {
-                    val captionSize = with(LocalDensity.current) { captionHeight.toDp() }
-                    appAccountButton(Modifier.size(captionSize).systemGestureExclusion())
-                    BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        if (currentRoute != Screen.Search) {
-                            if (maxWidth < 240.dp) {
-                                IconButton(
-                                    onClick = { navigator.navigateToRoot(Screen.Search) },
-                                    modifier = Modifier.size(captionSize).systemGestureExclusion(),
-                                    shapes = IconButtonDefaults.shapes(),
-                                ) {
-                                    Icon(MetrolistIcons.Outlined.Search, contentDescription = stringResource(Res.string.search))
-                                }
-                            } else {
-                                Row(
-                                    modifier =
-                                        Modifier
-                                            .fillMaxWidth(0.6f)
-                                            .height(captionSize)
-                                            .systemGestureExclusion()
-                                            .clickable { navigator.navigateToRoot(Screen.Search) }
-                                            .padding(horizontal = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(MetrolistIcons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Text(stringResource(Res.string.search), style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                                }
-                            }
-                        }
-                    }
-                }
                 BoxWithConstraints(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .then(
-                            if (hasDesktopCaption) {
-                                Modifier.consumeWindowInsets(WindowInsets.captionBar)
-                            } else {
-                                Modifier.windowInsetsPadding(WindowInsets.captionBar)
-                            },
-                        ),
+                        .windowInsetsPadding(WindowInsets.captionBar),
                 ) {
                     val maxHeight = this.maxHeight
 
@@ -1339,9 +1277,7 @@ fun MetrolistApp(
                                                             )
                                                         }
                                                     }
-                                                    if (!hasDesktopCaption) {
-                                                        appAccountButton(if (useFloatingTopBar) Modifier.floatingBarCircle() else Modifier)
-                                                    }
+                                                    appAccountButton(if (useFloatingTopBar) Modifier.floatingBarCircle() else Modifier)
                                                 }
                                                 if (useFloatingTopBar) {
                                                     FloatingTopAppBar(
@@ -1466,7 +1402,7 @@ fun MetrolistApp(
                                                                 if (navigator.goBack() &&
                                                                     !navigationState.topLevelRoute.isVisibleNavigationScreen()
                                                                 ) {
-                                                                    val target = resolveAndPersistStartupScreen(customCfg.useWaveAsHome)
+                                                                    val target = resolveAndPersistStartupScreen()
                                                                     navigationState.startRoute = target
                                                                     navigator.navigate(target)
                                                                 }
@@ -1786,8 +1722,11 @@ fun MetrolistApp(
 private fun TopBarProfileAvatar(
     accountName: String,
     accountThumbnail: String,
+    localAvatarFile: java.io.File? = null,
 ) {
     val startupPresentation = LocalStartupPresentation.current
+    val avatarModel: Any? =
+        localAvatarFile ?: accountThumbnail.takeIf { accountName.isNotEmpty() && it.isNotEmpty() }
     Box(modifier = Modifier.size(30.dp)) {
         Box(
             modifier =
@@ -1798,16 +1737,16 @@ private fun TopBarProfileAvatar(
                     .background(MaterialTheme.colorScheme.surfaceContainer),
             contentAlignment = Alignment.Center,
         ) {
-            if (accountName.isNotEmpty() && accountThumbnail.isNotEmpty()) {
+            if (avatarModel != null) {
                 val context = LocalContext.current
-                var avatarReady by remember(accountThumbnail) { mutableStateOf(false) }
-                var avatarLoaded by remember(accountThumbnail) { mutableStateOf(false) }
+                var avatarReady by remember(avatarModel) { mutableStateOf(false) }
+                var avatarLoaded by remember(avatarModel) { mutableStateOf(false) }
                 SideEffect { startupPresentation?.avatarReady = avatarReady }
                 val request =
-                    remember(context, accountThumbnail) {
+                    remember(context, avatarModel) {
                         ImageRequest
                             .Builder(context)
-                            .data(accountThumbnail)
+                            .data(avatarModel)
                             .build()
                     }
                 if (!avatarLoaded) {
@@ -2012,20 +1951,13 @@ fun Intent.widgetTargetDestination(): IncomingDestination? {
 
 fun String.sanitizeRoomCode(): String = filter { it.isLetterOrDigit() }.uppercase().take(8)
 
-fun resolveAndPersistStartupScreen(useWaveAsHome: Boolean = false): Screen {
+fun resolveAndPersistStartupScreen(): Screen {
     val default =
-        when {
-            useWaveAsHome || Settings.shared.defaultOpenTab == "MYSTERIOUS" -> {
-                Screen.EasterEgg
-            }
-
-            else -> {
-                when (defaultOpenTabRoot(Settings.shared.defaultOpenTab)) {
-                    "SEARCH" -> Screen.Search
-                    "LIBRARY" -> Screen.Library
-                    else -> Screen.Home
-                }
-            }
+        when (defaultOpenTabRoot(Settings.shared.defaultOpenTab)) {
+            "WAVE" -> Screen.Wave
+            "SEARCH" -> Screen.Search
+            "LIBRARY" -> Screen.Library
+            else -> Screen.Home
         }
     Settings.shared.isExpanded = false
     return default
@@ -2033,7 +1965,7 @@ fun resolveAndPersistStartupScreen(useWaveAsHome: Boolean = false): Screen {
 
 fun NavKey.isVisibleNavigationScreen(): Boolean =
     when (this) {
-        Screen.EasterEgg, Screen.Home, Screen.Search, Screen.Library -> true
+        Screen.Wave, Screen.Home, Screen.Search, Screen.Library -> true
         else -> false
     }
 
@@ -2059,7 +1991,7 @@ fun getEntryProvider(
     onSearchResultsVisible: (Boolean) -> Unit = {},
 ): (NavKey) -> NavEntry<NavKey> =
     entryProvider<NavKey> {
-        entry<Screen.EasterEgg>(metadata = navTabMetadata) {
+        entry<Screen.Wave>(metadata = navTabMetadata) {
             WaveHomeScreen(
                 configStore = customConfigStore,
                 aiWaveEngine = aiWaveEngine,
@@ -2304,7 +2236,7 @@ fun getEntryProvider(
         entry<Screen.Settings>(metadata = navTabMetadata) {
             SettingsScreen(
                 onNavigateBack = {
-                    val target = resolveAndPersistStartupScreen(customConfigStore.current.useWaveAsHome)
+                    val target = resolveAndPersistStartupScreen()
                     navigator.state.startRoute = target
                     navigator.goBack()
                     if (!navigator.state.topLevelRoute.isVisibleNavigationScreen()) navigator.navigate(target)
@@ -2318,7 +2250,7 @@ fun getEntryProvider(
             SettingsScreen(
                 initialPage = route.page,
                 onNavigateBack = {
-                    val target = resolveAndPersistStartupScreen(customConfigStore.current.useWaveAsHome)
+                    val target = resolveAndPersistStartupScreen()
                     navigator.state.startRoute = target
                     navigator.goBack()
                     if (!navigator.state.topLevelRoute.isVisibleNavigationScreen()) navigator.navigate(target)
