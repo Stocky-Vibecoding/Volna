@@ -28,9 +28,6 @@ fun rememberMetrolistSettingsRegistry(
     builder.registerAppearanceSettings(host)
     builder.registerPlaybackSettings(host)
     builder.registerContentSettings(host)
-    if (host.platform != SettingsPlatform.ANDROID) {
-        builder.registerLyricsSettings(host)
-    }
     builder.registerPrivacySettings(host)
 
     if (SettingsPageId.CUSTOM_ENGINE in host.availablePages) {

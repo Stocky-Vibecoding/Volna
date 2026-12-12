@@ -2333,8 +2333,8 @@ class AiWaveEngine(
         songs.filter { isCandidateFeedbackClean(it, respectSessionSkips, respectPlayedCooldown) }
 
     /**
-     * Единая модель вкуса строго на локальной базе (без истории YouTube и без Last.fm):
-     * локальные лайки + локальные скробблы + локальный топ артистов + сигналы текущей сессии + externalTasteProfile (+ опционально ListenBrainz).
+     * Единая модель вкуса строго на локальной базе:
+     * локальные лайки + локальные скробблы + локальный топ артистов + сигналы текущей сессии + externalTasteProfile.
      */
     private suspend fun collectStructuredTasteProfile(cfg: CustomAppConfig): StructuredTasteProfile =
         withContext(Dispatchers.IO) {

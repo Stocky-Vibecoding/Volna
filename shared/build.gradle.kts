@@ -155,13 +155,9 @@ kotlin {
                 implementation(libs.ui.tooling.preview)
                 implementation(libs.compose.reorderable)
                 implementation(libs.swipe)
-                api(libs.markdown.renderer)
-                implementation(libs.markdown.renderer.m3)
-                implementation(libs.markdown.renderer.coil3)
                 implementation(libs.ktor.client.core)
                 implementation(libs.ktor.client.content.negotiation)
                 implementation(libs.ktor.client.encoding)
-                implementation(libs.ktor.client.websockets)
                 implementation(libs.ktor.serialization.json)
 
                 implementation(libs.kotlinx.serialization.json)

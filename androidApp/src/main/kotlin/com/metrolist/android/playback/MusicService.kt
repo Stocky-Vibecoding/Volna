@@ -107,8 +107,6 @@ import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.settings.displayName
 import com.metrolist.shared.settings.getAutomotivePinnedPlaylists
 import com.metrolist.shared.state.GlobalYouTubeRepository
-import com.metrolist.shared.state.PodcastLibrary
-import com.metrolist.shared.state.PodcastPlaybackProgress
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.state.SongMetadataState
 import com.metrolist.shared.utils.normalizePlaybackTempo
@@ -293,16 +291,6 @@ class MusicService :
                 _shuffleModeEnabled.value = player.isShuffleEnabled
             }
         }
-    private val podcastWriterScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val podcastProgress by lazy {
-        PodcastPlaybackProgress(
-            writerScope = podcastWriterScope,
-            save = { song, position, duration, metadata ->
-                PodcastLibrary.updatePlaybackPosition(database, song, position, duration, metadata)
-            },
-            onError = { Timber.e(it, "Failed to persist podcast progress") },
-        )
-    }
     private lateinit var listeningHistory: AndroidListeningHistory
     private val externalReportingEnabled: Boolean get() = listeningHistory.enabled
     lateinit var sleepTimerController: SleepTimerController
@@ -438,9 +426,7 @@ class MusicService :
                 musicVideoResolver = musicVideoResolver,
                 queue = queueCoordinator,
                 fetchPlaybackResource = { song, wantVideo -> fetchPlaybackResource(song, wantVideo).resource },
-                episodeResumePosition = { song, duration ->
-                    withContext(Dispatchers.IO) { PodcastLibrary.resumePosition(database, song, durationMs = duration) }
-                },
+                episodeResumePosition = { _, _ -> 0L },
                 onPreloadFailure = { resource, song, wantVideo, error ->
                     streamResolver.reportPlaybackFailure(
                         videoId = resource.videoId,
@@ -788,13 +774,6 @@ class MusicService :
     }
 
     private fun observePlaybackEvents() {
-        serviceScope.launch {
-            merge(
-                player.currentSong.map { Unit },
-                player.currentPosition.map { Unit },
-                player.isPlaying.map { Unit },
-            ).collect { updatePodcastProgress() }
-        }
         // Отслеживание реального времени прослушивания (>75%), быстрых скипов (<28с) и локального скробблинга приложения
         serviceScope.launch {
             combine(
@@ -1569,17 +1548,9 @@ class MusicService :
                             )
                     )
             }
-        podcastProgress.flush()?.join()
         val requestedPosition =
             if (stagedShouldCommit == null) queueCoordinator.takeRestorePosition(request.song, request.positionMs) else request.positionMs
-        val targetPosition =
-            withContext(Dispatchers.IO) {
-                PodcastLibrary.resumePosition(
-                    database,
-                    request.song,
-                    requestedPosition.takeIf { it > 0L },
-                )
-            }
+        val targetPosition = requestedPosition.coerceAtLeast(0L)
         if (!isCurrentRequest()) return false
         val hasInitialCustomLocal =
             withContext(Dispatchers.IO) { CustomMediaCacheManager.hasLocalFile(request.song.id) }
@@ -1745,17 +1716,6 @@ class MusicService :
                 errorReason = result.errorReason
                 playbackFailure = result.failure
                 var resource = result.resource ?: return@withQueueLoading false
-                if (playbackSong.isPodcast && playbackSong.duration == null) {
-                    playbackPosition =
-                        withContext(Dispatchers.IO) {
-                            PodcastLibrary.resumePosition(
-                                database,
-                                playbackSong,
-                                requestedPosition.takeIf { it > 0L },
-                                durationMs = resource.durationSeconds?.times(1000L) ?: 0L,
-                            )
-                        }
-                }
                 var budget = PlaybackRecoveryBudget.starting(SystemClock.elapsedRealtime())
                 while (budget.canStart(SystemClock.elapsedRealtime())) {
                     if (!canCommitSelection()) return@withQueueLoading false
@@ -2387,21 +2347,6 @@ class MusicService :
         )
     }
 
-    private fun updatePodcastProgress() {
-        if (player.currentPlaybackInstanceId == 0L) return
-        podcastProgress.update(
-            player.currentSong.value,
-            player.getRealtimePositionMs(),
-            player.duration.value,
-            player.isPlaying.value,
-        )
-    }
-
-    private fun flushPodcastProgress(): Job? {
-        updatePodcastProgress()
-        return podcastProgress.flush()
-    }
-
     private fun startPlaybackPersistence() {
         player.addPlayerListener(
             object : Player.Listener {
@@ -2411,8 +2356,6 @@ class MusicService :
                     reason: Int,
                 ) {
                     if (reason != Player.DISCONTINUITY_REASON_SEEK && reason != Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) return
-                    updatePodcastProgress()
-                    podcastProgress.flush(force = true)
                     savePlaybackState()
                 }
             },
@@ -2427,7 +2370,6 @@ class MusicService :
                     if (foreground) {
                         streamResolver.resetExtractionBackoff()
                     } else {
-                        flushPodcastProgress()
                         saveFinalPlaybackState()
                     }
                 }
@@ -2539,7 +2481,6 @@ class MusicService :
             trackedFinalized = true
             AiWaveEngine.sharedInstance?.recordTrackCompletion(completedSong, completed = true)
         }
-        flushPodcastProgress()
         savePlaybackState()
         if (sleepTimerController.isStopAfterCurrentSong) {
             sleepTimerController.onEndOfMediaItem()
@@ -2883,13 +2824,11 @@ class MusicService :
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (!::player.isInitialized) return
         saveFinalPlaybackState()
-        flushPodcastProgress()
         taskRemoved.value = true
     }
 
     override fun onDestroy() {
         if (!::player.isInitialized) {
-            podcastWriterScope.cancel()
             serviceScope.cancel()
             super.onDestroy()
             return
@@ -2907,14 +2846,10 @@ class MusicService :
     private fun releasePlaybackState() {
         finalizePreviousTrackedPlayback()
         val checkpoint = saveFinalPlaybackState()
-        updatePodcastProgress()
-        val podcastWrite = podcastProgress.flush()
-        if (podcastWrite == null) podcastWriterScope.cancel() else podcastWrite.invokeOnCompletion { podcastWriterScope.cancel() }
         val historyWrite = listeningHistory.flush()
         runBlocking {
             awaitFinalPlaybackCheckpoint(checkpoint)
             awaitFinalPlaybackCheckpoint(historyWrite)
-            awaitFinalPlaybackCheckpoint(podcastWrite)
         }
         isRunning = false
         running.value = false

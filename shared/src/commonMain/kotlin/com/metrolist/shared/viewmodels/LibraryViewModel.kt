@@ -417,11 +417,7 @@ class LibraryViewModel(
                 val canReconcile = repository.canManagePlaylists()
                 val musicResult = repository.getCompleteLibraryItemsResult(force = force)
                 val (podcastsResult, episodesResult) =
-                    if (canReconcile) {
-                        loadPodcastLibrary(repository, canReconcile = true)
-                    } else {
-                        Result.success(emptyList<PodcastItem>()) to Result.success(emptyList<EpisodeItem>())
-                    }
+                    Result.success(emptyList<PodcastItem>()) to Result.success(emptyList<EpisodeItem>())
                 if (musicResult.items.isEmpty() && musicResult.uploadedSongs == null && podcastsResult.isFailure &&
                     episodesResult.isFailure
                 ) {

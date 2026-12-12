@@ -203,7 +203,6 @@ import com.metrolist.android.ui.screens.HomeSectionScreen
 import com.metrolist.android.ui.screens.LibraryScreen
 import com.metrolist.android.ui.screens.LoginScreen
 import com.metrolist.android.ui.screens.PlaylistScreen
-import com.metrolist.android.ui.screens.PodcastScreen
 import com.metrolist.android.ui.screens.RecognitionHistoryScreen
 import com.metrolist.android.ui.screens.RecognitionScreen
 import com.metrolist.android.ui.screens.SearchScreen
@@ -325,7 +324,6 @@ import com.metrolist.shared.ui.player.LocalPlayerPlatform
 import com.metrolist.shared.ui.player.PlayerScreen
 import com.metrolist.shared.ui.player.shouldShowMusicVideoSurface
 import com.metrolist.shared.ui.screens.CustomLibraryPreviewBridge
-import com.metrolist.shared.ui.screens.SupportPrompt
 import com.metrolist.shared.ui.screens.pageKey
 import com.metrolist.shared.ui.screens.toHomeSection
 import com.metrolist.shared.ui.settings.SettingsPageId
@@ -333,7 +331,6 @@ import com.metrolist.shared.ui.theme.resolveThemeSeedColor
 import com.metrolist.shared.ui.tv.tvFocusHighlight
 import com.metrolist.shared.ui.utils.LocalMouseScrollFactors
 import com.metrolist.shared.utils.BlockScreenshots
-import com.metrolist.shared.utils.parseYouTubePodcastId
 import com.metrolist.shared.utils.parseYouTubeStartPositionMs
 import com.metrolist.shared.utils.parseYouTubeUrl
 import com.metrolist.shared.viewmodels.PlayerViewModel
@@ -533,8 +530,6 @@ fun MetrolistApp(
         var pendingSearchQuery by remember { mutableStateOf<String?>(null) }
         var continuePlaybackPromptHandled by rememberSaveable { mutableStateOf(false) }
         var showContinuePlaybackPrompt by rememberSaveable { mutableStateOf(false) }
-
-        SupportPrompt()
 
         val playerConnection = playbackViewModel.playerConnection
         val playbackController = remember(playerConnection) { AndroidPlaybackController(playerConnection, coroutineScope) }
@@ -1107,10 +1102,6 @@ fun MetrolistApp(
 
                             is IncomingDestination.Artist -> {
                                 navigator.navigate(Screen.Artist(destination.id))
-                            }
-
-                            is IncomingDestination.Podcast -> {
-                                navigator.navigate(Screen.Podcast(destination.id))
                             }
 
                             is IncomingDestination.Playlist -> {
@@ -1867,10 +1858,6 @@ private fun TopBarProfileAvatar(
 val navTabMetadata: Map<String, Any> = mapOf("nav_tab" to true)
 
 sealed class IncomingDestination {
-    data class Podcast(
-        val id: String,
-    ) : IncomingDestination()
-
     object Home : IncomingDestination()
 
     object Library : IncomingDestination()
@@ -1974,7 +1961,6 @@ fun Intent.toIncomingDestination(): IncomingDestination? {
 }
 
 private fun incomingUrlDestination(rawUri: String): IncomingDestination? {
-    parseYouTubePodcastId(rawUri)?.let { return IncomingDestination.Podcast(it) }
     when (val parsed = parseYouTubeUrl(rawUri)) {
         is YouTubeUrlParser.ParsedUrl.Video -> {
             return IncomingDestination.PlayVideo(parsed.id, null, parseYouTubeStartPositionMs(rawUri))
@@ -2306,14 +2292,6 @@ fun getEntryProvider(
                     )
                 }
             }
-        }
-
-        entry<Screen.Podcast>(metadata = navTabMetadata) { podcast ->
-            PodcastScreen(
-                podcastId = podcast.id,
-                onNavigateBack = { navigator.goBack() },
-                onChannelClick = { navigator.navigate(Screen.Artist(it)) },
-            )
         }
 
         entry<Screen.AutoPlaylist>(metadata = navTabMetadata) { autoPlaylist ->

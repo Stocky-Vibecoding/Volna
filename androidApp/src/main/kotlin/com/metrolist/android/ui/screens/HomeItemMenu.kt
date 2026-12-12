@@ -20,7 +20,6 @@ import com.metrolist.android.ui.menu.AlbumMenu
 import com.metrolist.android.ui.menu.ArtistMenu
 import com.metrolist.android.ui.menu.CollectionExportDialog
 import com.metrolist.android.ui.menu.PlaylistMenu
-import com.metrolist.android.ui.menu.PodcastMenu
 import com.metrolist.android.ui.menu.SongDetailsSheet
 import com.metrolist.android.ui.menu.SongMenu
 import com.metrolist.android.ui.utils.playSong
@@ -236,27 +235,6 @@ internal fun HomeItemMenu(
                             shareArtistText,
                         )
                     },
-                )
-            }
-
-            is PodcastItem -> {
-                PodcastMenu(
-                    podcast = item,
-                    onDismiss = { onDismiss() },
-                    onPlay = { withCollectionSongs(item) { playerConnection?.playQueue(it, queueTitle = item.title) } },
-                    onShuffle = {
-                        withCollectionSongs(item) {
-                            playerConnection?.shuffleQueue(it, queueTitle = item.title)
-                        }
-                    },
-                    onShare = {
-                        share(
-                            ShareUrls.podcast(item.id),
-                            sharePodcastText,
-                        )
-                    },
-                    onPlayNext = { queueCollection(item, playNext = true) },
-                    onAddToQueue = { queueCollection(item, playNext = false) },
                 )
             }
 

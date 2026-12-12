@@ -10,7 +10,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.metrolist.shared.api.lyrics.AiProviderPresets
 import com.metrolist.shared.constants.ActiveLyricsTextPositionKey
 import com.metrolist.shared.constants.AiSlopBlocklistCacheKey
 import com.metrolist.shared.constants.AiSlopBlocklistUpdatedAtKey
@@ -305,7 +304,7 @@ class Settings(
     var explicitOnly by preference(ExplicitOnlyKey, false)
     var hideVideoSongs by preference(false)
     var hideNonMusicalVideos by preference(HideNonMusicalVideosKey, false)
-    var hidePodcasts by preference(false)
+    var hidePodcasts by preference(true)
     var hideShortSongs by preference(HideShortSongsKey, false)
     var minimumSongDurationSeconds by preference(MinimumSongDurationSecondsKey, 30)
     var blockAiSlopArtists by preference(BlockAiSlopArtistsKey, true)
@@ -517,21 +516,10 @@ class Settings(
     }
 
     fun lyricsAiCredentials(provider: String): Pair<String, String> =
-        if (provider == "OpenRouter") {
-            lyricsOpenRouterOAuthKey.takeIf(String::isNotBlank)?.let { it to "https://openrouter.ai/api/v1/chat/completions" }
-                ?: (lyricsAiApiKeyFor(provider) to lyricsAiBaseUrl)
-        } else {
-            val baseUrl =
-                if (provider == "Gemini" && lyricsAiBaseUrl == AiProviderPresets.LEGACY_GEMINI_ENDPOINT) {
-                    AiProviderPresets.find("Gemini")?.endpoint ?: lyricsAiBaseUrl
-                } else {
-                    lyricsAiBaseUrl
-                }
-            lyricsAiApiKeyFor(provider) to baseUrl
-        }
+        lyricsAiApiKeyFor(provider) to lyricsAiBaseUrl
 
-    var lyricsAiBaseUrl by preference("https://openrouter.ai/api/v1/chat/completions")
-    var lyricsAiModel by preference(AiProviderPresets.DEFAULT_LYRICS_AI_MODEL)
+    var lyricsAiBaseUrl by preference("")
+    var lyricsAiModel by preference("")
 
     var lyricsAiTargetLanguage by preference("device")
     var lyricsAiTranslationMode by preference("Literal")

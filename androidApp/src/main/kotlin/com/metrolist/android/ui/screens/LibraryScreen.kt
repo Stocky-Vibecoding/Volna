@@ -82,7 +82,6 @@ import com.metrolist.android.ui.menu.AlbumMenu
 import com.metrolist.android.ui.menu.ArtistMenu
 import com.metrolist.android.ui.menu.CollectionExportDialog
 import com.metrolist.android.ui.menu.PlaylistMenu
-import com.metrolist.android.ui.menu.PodcastMenu
 import com.metrolist.android.ui.menu.SongMenu
 import com.metrolist.android.ui.utils.playSong
 import com.metrolist.android.utils.startActivitySafely
@@ -449,30 +448,8 @@ fun LibraryScreen(
     }
 
     val content: @Composable () -> Unit = {
-        if (selectedFilter == LibraryFilter.PODCASTS && !Settings.shared.hidePodcasts) {
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .padding(top = topPadding),
-            ) {
-                val text = libraryContentText()
-                ChipShelf(
-                    options = LibraryFilter.entries,
-                    selectedOption = selectedFilter,
-                    onSelectionChange = onFilterChange,
-                    label = { text.filterLabels.getValue(it) },
-                    modifier = Modifier.padding(top = 1.dp),
-                )
-                PodcastLibraryScreen(
-                    onNavigateToPodcast = onNavigateToPodcast,
-                    onNavigateToArtist = onNavigateToArtist,
-                    onNavigateToAutoPlaylist = onNavigateToAutoPlaylist ?: {},
-                )
-            }
-        } else {
-            LibraryContent(
-                presentation = viewModel.presentation,
+        LibraryContent(
+            presentation = viewModel.presentation,
                 text = libraryContentText(),
                 items = uiState.items,
                 autoPlaylists = autoPlaylists,
@@ -555,9 +532,8 @@ fun LibraryScreen(
                 },
                 bottomPadding = miniPlayerInset,
                 extraBottomPadding = 0.dp,
-                scrollState = activeLibraryGridState,
-            )
-        }
+            scrollState = activeLibraryGridState,
+        )
     }
 
     menuItem?.takeIf { rootActive }?.let { (hiddenItem, item) ->
@@ -688,23 +664,6 @@ fun LibraryScreen(
                     onHideFromLibrary = hideFromLibrary.takeUnless { isHistoryPlaylist },
                     onExport = { exportItem = item },
                     loadSongs = { loadSongs(item) },
-                )
-            }
-
-            item is PodcastItem -> {
-                PodcastMenu(
-                    podcast = item,
-                    onDismiss = { menuItem = null },
-                    onPlay = { withSongs(item) { playerConnection?.playQueue(it, queueTitle = item.title, finite = true) } },
-                    onShuffle = {
-                        withSongs(item) {
-                            playerConnection?.shuffleQueue(it, queueTitle = item.title, finite = true)
-                        }
-                    },
-                    onShare = { share(ShareUrls.podcast(item.id), sharePodcastText) },
-                    onPlayNext = { queue(item, playNext = true) },
-                    onAddToQueue = { queue(item, playNext = false) },
-                    onRemoveFromLibrary = hideFromLibrary,
                 )
             }
 

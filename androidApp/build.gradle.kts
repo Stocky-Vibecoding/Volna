@@ -462,7 +462,6 @@ dependencies {
 
     implementation(libs.ktor.client.okhttp)
     implementation(libs.ktor.client.cio)
-    implementation(libs.ktor.client.websockets)
     implementation(libs.okhttp)
     implementation(libs.tdlib)
     implementation(libs.splashscreen)

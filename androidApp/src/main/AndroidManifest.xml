@@ -25,8 +25,6 @@
     <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE"
         tools:ignore="ForegroundServicesPolicy" />
@@ -44,10 +42,6 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- Required by the user-initiated updater in direct-distribution builds. -->
-    <uses-permission
-        android:name="android.permission.REQUEST_INSTALL_PACKAGES"
-        tools:ignore="RequestInstallPackagesPolicy" />
 
     <queries>
         <provider android:authorities="androidx.car.app.connection" />
@@ -135,20 +129,12 @@
                 <data android:scheme="https" />
                 <data android:host="metrolist.cc" />
                 <data android:pathPrefix="/listen" />
-                <data android:pathPrefix="/party" />
                 <data android:pathPrefix="/watch" />
                 <data android:pathPrefix="/playlist" />
                 <data android:pathPrefix="/channel/" />
                 <data android:pathPrefix="/browse/" />
                 <data android:pathPrefix="/album/" />
                 <data android:pathPrefix="/artist/" />
-            </intent-filter>
-
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="metrolist" android:host="listen-together" />
             </intent-filter>
 
             <intent-filter android:autoVerify="true">

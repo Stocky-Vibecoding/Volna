@@ -66,8 +66,6 @@ class ArtistViewModel(
     private var loadGeneration = 0L
     private val tracksLoader = ArtistTracksLoader(artistId, scope, _uiState)
     private var appleMusicArtworkRequestKey: String? = null
-    private var lastFmCacheJob: Job? = null
-    private var lastFmLanguage: String? = null
     private var appleMusicArtworkJob: Job? = null
     val uiState: StateFlow<ArtistUiState> = _uiState.asStateFlow()
 
@@ -124,7 +122,6 @@ class ArtistViewModel(
                 loadItemMetadata(filteredSections.values.flatten().filter { it.id in metadataToReload })
                 val artistName = artistInfo?.title
                 if (artistName != null) {
-                    fetchLastFmMetadata(artistInfo.id, artistName, artistCatalogTitles(artistPage.sections))
                     fetchAppleMusicArtwork(artistName)
                 }
             } catch (e: CancellationException) {
@@ -162,13 +159,7 @@ class ArtistViewModel(
             ?.let(::fetchAppleMusicArtwork)
     }
 
-    fun refreshLastFmForLanguage() {
-        val state = _uiState.value
-        val artist = state.artistInfo ?: return
-        if (lastFmLanguage != LastFmArtistCache.shared.currentLanguage()) {
-            fetchLastFmMetadata(artist.id, artist.title, artistCatalogTitles(state.unfilteredSections))
-        }
-    }
+    fun refreshLastFmForLanguage() = Unit
 
     private fun applyBlockedContentFilter() {
         _uiState.update { state ->
@@ -236,34 +227,6 @@ class ArtistViewModel(
                     }
                 }
             }
-    }
-
-    private fun fetchLastFmMetadata(
-        cacheId: String,
-        artistName: String,
-        catalogTitles: List<String>,
-    ) {
-        val cache = LastFmArtistCache.shared
-        lastFmLanguage = cache.currentLanguage()
-        lastFmCacheJob?.cancel()
-        lastFmCacheJob =
-            scope.launch(Dispatchers.Default) {
-                cache.artist(cacheId).filterNotNull().collect { data ->
-                    _uiState.update {
-                        it.copy(lastFmPhotoUrl = data.photos.firstOrNull()?.url ?: it.lastFmPhotoUrl, lastFmBio = data.summary)
-                    }
-                }
-            }
-        scope.launch(Dispatchers.Default) {
-            Logger.d(TAG, "metadata load start artistId=$artistId")
-            try {
-                cache.refresh(cacheId, artistName, catalogTitles)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Logger.w(TAG, "metadata load failed artistId=$artistId type=${e::class.simpleName ?: "unknown"}", e)
-            }
-        }
     }
 
     data class ArtistUiState(
