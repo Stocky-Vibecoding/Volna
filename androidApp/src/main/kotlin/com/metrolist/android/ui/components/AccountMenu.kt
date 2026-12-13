@@ -62,7 +62,7 @@ fun AccountMenu(
     val initialFocusRequester = remember { FocusRequester() }
     RequestTvFocus(initialFocusRequester)
 
-    val likesCount = maxOf(cfg.likedTracksBackup.size, likedIds.size)
+    val likesCount = likedIds.size
     val isTgLinked = tgProfile != null || cfg.telegramUserId != 0L
     val displayName =
         tgProfile?.displayName?.takeIf { it.isNotBlank() }

@@ -267,7 +267,7 @@ private enum class OAuthProvider(
     val title: String,
     val authUrl: String,
 ) {
-    VK("Вход в ВКонтакте (веб-сессия)", VK_WEB_LOGIN_URL),
+    VK("Вход во ВКонтакте", VK_WEB_LOGIN_URL),
     YANDEX("Вход в Яндекс.Музыку", YANDEX_OAUTH_URL),
 }
 
@@ -435,7 +435,7 @@ private fun ServiceOAuthWebViewDialog(
                                 errorMessage
                                     ?: statusHint
                                     ?: if (provider == OAuthProvider.VK) {
-                                        "Войди в ВК — веб-сессия подхватится автоматически"
+                                        "Войди во ВКонтакте — авторизация подхватится автоматически"
                                     } else {
                                         "Войди в аккаунт — токен подхватится автоматически"
                                     },
@@ -753,6 +753,15 @@ private fun pickFallbackMascotPhrase(
                     "Погнали — ритм прям то что надо.",
                     "Вот под такой вайб не заскучаешь.",
                     "Хороший разгон, держим волну!",
+                )
+
+            WaveMood.FUN ->
+                listOf(
+                    "Лёгкий и бодрый вайб — отлично поднимает настроение!",
+                    "Вот это уже по-настоящему солнечный трек.",
+                    "Позитив пошёл, держим этот настрой!",
+                    "Улыбка сама появляется, классная подача.",
+                    "Бодро и легко — прямо в точку!",
                 )
 
             WaveMood.NIGHT ->
@@ -2630,9 +2639,9 @@ private fun WaveFilterSheetContent(
     val sourceHint =
         when (config.waveSource) {
             WaveSource.GEMINI -> null
-            WaveSource.YANDEX -> "Нативная «Моя волна» Яндекса через ротор с вашими лайками и фильтрами"
-            WaveSource.VK -> "Персональные рекомендации ВКонтакте на базе вашей аудиотеки VK"
-            WaveSource.YOUTUBE -> "Бесконечное радио YouTube Music от ваших лайкнутых треков"
+            WaveSource.YANDEX -> "Нативная «Моя волна» Яндекса с её родными фильтрами и обратной связью — без цензуры и ИИ-треков"
+            WaveSource.VK -> "Нативные рекомендации ВКонтакте — без ИИ-треков и лишних подмешиваний"
+            WaveSource.YOUTUBE -> "Нативное радио YouTube Music — без ИИ-треков и лишних подмешиваний"
         }
 
     val eraHint =
@@ -2669,7 +2678,14 @@ private fun WaveFilterSheetContent(
             WaveSource.entries.forEach { source ->
                 FilterChip(
                     selected = config.waveSource == source,
-                    onClick = { onUpdate { it.copy(waveSource = source) } },
+                    onClick = {
+                        onUpdate {
+                            it.copy(
+                                waveSource = source,
+                                waveMood = if (source == WaveSource.YANDEX) it.waveMood.toYandexMood() else it.waveMood,
+                            )
+                        }
+                    },
                     label = { Text(source.label, maxLines = 1) },
                 )
             }
@@ -2728,12 +2744,15 @@ private fun WaveFilterSheetContent(
             }
 
             FilterGroupTitle("Настроение")
+            val isYandexWave = config.waveSource == WaveSource.YANDEX
+            val moodItems = if (isYandexWave) WaveMood.YANDEX_MOODS else WaveMood.entries
+            val activeMood = if (isYandexWave) config.waveMood.toYandexMood() else config.waveMood
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                WaveMood.entries.forEach { item ->
+                moodItems.forEach { item ->
                     FilterChip(
-                        selected = config.waveMood == item,
+                        selected = activeMood == item,
                         onClick = { onUpdate { it.copy(waveMood = item) } },
-                        label = { Text(item.label, maxLines = 1) },
+                        label = { Text(if (isYandexWave) item.yandexLabel() else item.label, maxLines = 1) },
                     )
                 }
             }
@@ -3143,7 +3162,7 @@ fun CustomEngineSettingsContent(
     val vkStatusLabel =
         vkCheckNote ?: when {
             vkInput.isBlank() -> "Не подключён"
-            VkWebSession.isCookieSession(vkInput) -> "Подключён (веб-сессия)"
+            VkWebSession.isCookieSession(vkInput) -> "Подключён"
             else -> "Старый токен — нажми для обновления"
         }
     val yandexStatusLabel =
@@ -3161,7 +3180,7 @@ fun CustomEngineSettingsContent(
         }
     val mutedCount = cfg.artistReputation.values.count { it.isAutoMuted }
     val overridesCount = cfg.trackSourceOverrides.keys.count { !it.startsWith("id::") }
-    val savedLikesCount = maxOf(cfg.likedTracksBackup.size, likedIds.size)
+    val savedLikesCount = likedIds.size
     val topArtistsCount = cfg.localArtistStats.size
     val hasCleanupItems =
         cfg.dislikedTracks.isNotEmpty() ||
@@ -3216,7 +3235,7 @@ fun CustomEngineSettingsContent(
                             Material3SettingsItem(
                                 icon = MetrolistIcons.Outlined.PlayArrow,
                                 title = { Text("YouTube Music") },
-                                description = { Text(if (isYouTubeLoggedIn) "Подключён" else "Локальный режим (без входа)") },
+                                description = { Text(if (isYouTubeLoggedIn) "Подключён" else "Не подключён (по желанию)") },
                                 trailingContent = { ValuePillBadge(if (isYouTubeLoggedIn) "Обновить" else "Войти") },
                                 onClick = onOpenYouTubeLogin,
                             ),
@@ -3235,7 +3254,7 @@ fun CustomEngineSettingsContent(
                         Material3SettingsItem(
                             icon = MetrolistIcons.Outlined.Tune,
                             title = { Text("Ввести токены вручную") },
-                            description = { Text("Прямая вставка токена Яндекса или веб-сессии ВК") },
+                            description = { Text("Прямая вставка токена Яндекса или сессии ВК") },
                             onClick = { showManualTokensDialog = true },
                         ),
                     )
@@ -4599,7 +4618,7 @@ fun CustomEngineSettingsContent(
                         vkProvider.resetFloodCooldown()
                         configStore.update { it.copy(vkToken = capturedToken) }
                         CustomCatalogProvider.triggerBackgroundTasteScan(configStore, force = true)
-                        statusMessage = "Веб-сессия ВК сохранена — проверяю аудио…"
+                        statusMessage = "Вход в ВК выполнен — проверяю аудио…"
                         scope.launch {
                             statusMessage =
                                 vkProvider.checkTokenDetailed(capturedToken).fold(
@@ -4630,6 +4649,107 @@ fun CustomEngineSettingsContent(
     }
 }
 
+private data class SearchAiPlaylistState(
+    val isLoading: Boolean = true,
+    val result: AiPlaylistResult? = null,
+    val errorText: String? = null,
+    val savedToLibrary: Boolean = false,
+)
+
+private object SearchAiPlaylistStore {
+    private const val MAX_CACHED_QUERIES = 12
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Any()
+    private val activeJobs = LinkedHashMap<String, Job>()
+    private val _states = MutableStateFlow<Map<String, SearchAiPlaylistState>>(emptyMap())
+    val states: StateFlow<Map<String, SearchAiPlaylistState>> = _states.asStateFlow()
+
+    fun keyFor(query: String): String = query.trim().lowercase(Locale.getDefault())
+
+    fun ensureLoaded(
+        query: String,
+        aiWaveEngine: AiWaveEngine,
+        forceReload: Boolean = false,
+    ) {
+        val key = keyFor(query)
+        if (key.isBlank()) return
+        synchronized(lock) {
+            val existing = _states.value[key]
+            val runningJob = activeJobs[key]
+            if (!forceReload && existing != null && (existing.result != null || (existing.isLoading && runningJob?.isActive == true))) {
+                return
+            }
+            runningJob?.cancel()
+            updateLocked(
+                key,
+                SearchAiPlaylistState(
+                    isLoading = true,
+                    result = if (forceReload) null else existing?.result,
+                    errorText = null,
+                    savedToLibrary = false,
+                ),
+            )
+            val job =
+                scope.launch {
+                    aiWaveEngine
+                        .generateCustomPlaylist(
+                            requestText = query,
+                            onPartialReady = { partial ->
+                                if (partial.isNotEmpty()) {
+                                    synchronized(lock) {
+                                        val cur = _states.value[key] ?: SearchAiPlaylistState()
+                                        updateLocked(
+                                            key,
+                                            cur.copy(
+                                                result = AiPlaylistResult(query = query, songs = partial),
+                                                errorText = null,
+                                            ),
+                                        )
+                                    }
+                                }
+                            },
+                        ).onSuccess { built ->
+                            synchronized(lock) {
+                                val cur = _states.value[key] ?: SearchAiPlaylistState()
+                                updateLocked(key, cur.copy(isLoading = false, result = built, errorText = null))
+                            }
+                        }.onFailure { err ->
+                            synchronized(lock) {
+                                val cur = _states.value[key] ?: SearchAiPlaylistState()
+                                val msg = if (cur.result == null) (err.message ?: "Не удалось собрать подборку") else null
+                                updateLocked(key, cur.copy(isLoading = false, errorText = msg))
+                            }
+                        }
+                }
+            activeJobs[key] = job
+        }
+    }
+
+    fun markSaved(query: String) {
+        val key = keyFor(query)
+        synchronized(lock) {
+            val cur = _states.value[key] ?: return
+            updateLocked(key, cur.copy(savedToLibrary = true))
+        }
+    }
+
+    private fun updateLocked(
+        key: String,
+        state: SearchAiPlaylistState,
+    ) {
+        val next = LinkedHashMap(_states.value)
+        next.remove(key)
+        next[key] = state
+        while (next.size > MAX_CACHED_QUERIES) {
+            val oldest = next.keys.firstOrNull() ?: break
+            if (activeJobs[oldest]?.isActive == true) break
+            next.remove(oldest)
+            activeJobs.remove(oldest)
+        }
+        _states.value = next
+    }
+}
+
 @Composable
 fun SearchAiPlaylistCard(
     query: String,
@@ -4639,31 +4759,16 @@ fun SearchAiPlaylistCard(
     onSaveToLibrary: ((String, List<SongItem>) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    var isLoading by remember(query) { mutableStateOf(true) }
-    var result by remember(query) { mutableStateOf<AiPlaylistResult?>(null) }
-    var errorText by remember(query) { mutableStateOf<String?>(null) }
-    var savedToLibrary by remember(query) { mutableStateOf(false) }
+    val allStates by SearchAiPlaylistStore.states.collectAsState()
+    val stateKey = remember(query) { SearchAiPlaylistStore.keyFor(query) }
+    val state = allStates[stateKey] ?: SearchAiPlaylistState()
+    val isLoading = state.isLoading
+    val result = state.result
+    val errorText = state.errorText
+    val savedToLibrary = state.savedToLibrary
 
-    LaunchedEffect(query) {
-        isLoading = true
-        errorText = null
-        result = null
-        savedToLibrary = false
-        aiWaveEngine
-            .generateCustomPlaylist(
-                requestText = query,
-                onPartialReady = { partial ->
-                    if (partial.isNotEmpty()) {
-                        result = AiPlaylistResult(query = query, songs = partial)
-                    }
-                },
-            ).onSuccess { built -> result = built }
-            .onFailure { err ->
-                if (result == null) {
-                    errorText = err.message ?: "Не удалось собрать подборку"
-                }
-            }
-        isLoading = false
+    LaunchedEffect(stateKey) {
+        SearchAiPlaylistStore.ensureLoaded(query = query, aiWaveEngine = aiWaveEngine, forceReload = false)
     }
 
     Surface(
@@ -4743,11 +4848,25 @@ fun SearchAiPlaylistCard(
                                 enabled = !savedToLibrary,
                                 onClick = {
                                     onSaveToLibrary(result!!.query, songs)
-                                    savedToLibrary = true
+                                    SearchAiPlaylistStore.markSaved(query)
                                 },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             ) {
                                 Text(if (savedToLibrary) "Сохранено" else "В плейлисты")
+                            }
+                        }
+                        if (!isLoading) {
+                            TextButton(
+                                onClick = {
+                                    SearchAiPlaylistStore.ensureLoaded(
+                                        query = query,
+                                        aiWaveEngine = aiWaveEngine,
+                                        forceReload = true,
+                                    )
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text("Обновить")
                             }
                         }
                     }

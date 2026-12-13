@@ -10,7 +10,9 @@ import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -19,6 +21,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -91,7 +94,14 @@ class AiWaveEngine(
     private var lastYandexRotorTrackId: String? = null
 
     @Volatile
+    private var lastYandexRotorSettingsKey: String? = null
+
+    @Volatile
     private var lastYouTubeRadioContinuation: String? = null
+
+    private val feedbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val yandexRotorMetaBySongId = ConcurrentHashMap<String, Pair<String, String?>>()
+    private val yandexRotorStartedSent = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var consecutiveQuickSkips: Int = 0
@@ -458,6 +468,7 @@ class AiWaveEngine(
         if (song.title.isNotBlank()) {
             configStore.markTrackHeard(artist = artist, title = song.title)
         }
+        sendYandexRotorFeedback(song.id, type = "trackStarted", oncePerSong = true)
     }
 
     fun recordSessionSkip(
@@ -488,6 +499,8 @@ class AiWaveEngine(
         }
         // Не дублируем быстрый скип, если трек только что дизлайкнули (окно 15с)
         if (isQuickSkip && !isRecentlyDisliked(song.id)) {
+            val playedSec = (playedMs.coerceAtLeast(1_000L)) / 1000.0
+            sendYandexRotorFeedback(song.id, type = "skip", totalPlayedSeconds = playedSec)
             consecutiveQuickSkips += 1
             val reaction =
                 if (playedMs in 0L..9_999L) {
@@ -510,6 +523,15 @@ class AiWaveEngine(
             artist = artist,
             reaction = if (completed) TrackReactionType.COMPLETED else TrackReactionType.PARTIAL_LISTEN,
         )
+        if (completed) {
+            sendYandexRotorFeedback(
+                songId = song.id,
+                type = "trackFinished",
+                totalPlayedSeconds = (song.duration?.takeIf { it > 0L } ?: 180L).toDouble(),
+            )
+        } else {
+            sendYandexRotorFeedback(songId = song.id, type = "skip", totalPlayedSeconds = 35.0)
+        }
         // Даже частичное прослушивание (>28с) прерывает серию быстрых скипов
         consecutiveQuickSkips = 0
         if (completed) {
@@ -571,6 +593,7 @@ class AiWaveEngine(
         val artist = song.artists.joinToString(", ") { it.name }.trim()
         configStore.dislikeTrack(artist = artist, title = song.title)
         configStore.recordArtistReaction(artist = artist, reaction = TrackReactionType.DISLIKE)
+        sendYandexRotorFeedback(song.id, type = "dislike")
         recordSessionSkip(song, isQuickSkip = false)
     }
 
@@ -579,6 +602,7 @@ class AiWaveEngine(
         val realThumb = song.thumbnail?.takeUnless { it == CustomMascotAssets.fallbackCoverUri }
         configStore.likeTrack(artist = artist, title = song.title, songId = song.id, thumbnail = realThumb)
         configStore.recordArtistReaction(artist = artist, reaction = TrackReactionType.LIKE)
+        sendYandexRotorFeedback(song.id, type = "like")
         consecutiveQuickSkips = 0
         val key = CustomConfigStore.buildTrackKey(artist, song.title)
         sessionSkippedUntilMs.remove(key)
@@ -1484,53 +1508,117 @@ class AiWaveEngine(
         ).take(limit)
     }
 
-    /** Резервная дозагрузка похожих треков через автономный граф Яндекс.Музыки + Deezer (при 429/сбое Gemini). */
+    private fun sendYandexRotorFeedback(
+        songId: String,
+        type: String,
+        totalPlayedSeconds: Double? = null,
+        oncePerSong: Boolean = false,
+    ) {
+        val meta = yandexRotorMetaBySongId[songId] ?: return
+        if (oncePerSong && !yandexRotorStartedSent.add(songId)) return
+        feedbackScope.launch {
+            yandexProvider.sendRotorFeedback(
+                type = type,
+                trackKey = meta.first,
+                totalPlayedSeconds = totalPlayedSeconds,
+                batchId = meta.second,
+            )
+        }
+    }
+
     private suspend fun generateExternalSourceWaveSongs(
         cfg: CustomAppConfig,
         targetCount: Int,
         pivotVibe: Boolean,
         excludeIds: Set<String>,
         excludeTrackKeys: Set<String>,
-        showUiProgress: Boolean,
-        onEarlyBatchReady: ((List<SongItem>) -> Unit)?,
+        @Suppress("UNUSED_PARAMETER") showUiProgress: Boolean,
+        @Suppress("UNUSED_PARAMETER") onEarlyBatchReady: ((List<SongItem>) -> Unit)?,
     ): Result<List<SongItem>> =
         when (cfg.waveSource) {
             WaveSource.YANDEX -> {
-                if (pivotVibe) lastYandexRotorTrackId = null
+                val effectiveMood = cfg.waveMood.toYandexMood()
+                val settingsKey = "${cfg.waveCharacter.name}|${cfg.waveLanguage.name}|${effectiveMood.name}"
+                val isNewSession = pivotVibe || lastYandexRotorTrackId == null || lastYandexRotorSettingsKey != settingsKey
+                if (isNewSession) {
+                    lastYandexRotorTrackId = null
+                    lastYandexRotorSettingsKey = settingsKey
+                    yandexRotorStartedSent.clear()
+                    feedbackScope.launch { yandexProvider.sendRotorFeedback(type = "radioStarted") }
+                }
                 val rotor =
-                    yandexProvider.fetchRotorWaveTracks(
+                    yandexProvider.fetchRotorWaveBatch(
                         character = cfg.waveCharacter,
                         language = cfg.waveLanguage,
-                        mood = cfg.waveMood,
+                        mood = effectiveMood,
                         lastTrackId = lastYandexRotorTrackId,
-                        limit = (targetCount + 8).coerceAtMost(28),
+                        applySettings = isNewSession,
+                        limit = (targetCount + 8).coerceAtMost(30),
                     )
-                rotor.map { (rawSuggestions, nextLastId) ->
-                    lastYandexRotorTrackId = nextLastId
-                    resolveExternalSuggestions(
-                        rawSuggestions = rawSuggestions,
-                        cfg = cfg,
-                        targetCount = targetCount,
-                        excludeIds = excludeIds,
-                        excludeTrackKeys = excludeTrackKeys,
-                        showUiProgress = showUiProgress,
-                        onEarlyBatchReady = onEarlyBatchReady,
-                    )
+                rotor.map { batch ->
+                    lastYandexRotorTrackId = batch.lastTrackId
+                    if (yandexRotorMetaBySongId.size > 400) {
+                        yandexRotorMetaBySongId.clear()
+                    }
+                    val seenKeys = HashSet(excludeTrackKeys)
+                    val songs =
+                        batch.tracks
+                            .mapNotNull { t ->
+                                if (LocalCensorshipAdvisor.isAiSlopTrack(t.artist, t.title)) return@mapNotNull null
+                                if (configStore.isTrackDisliked(t.artist, t.title)) return@mapNotNull null
+                                val songId = "ym_${t.trackId}"
+                                if (songId in excludeIds) return@mapNotNull null
+                                val key = CustomConfigStore.buildCanonicalTrackKey(t.artist, t.title)
+                                if (key.isNotBlank() && !seenKeys.add(key)) return@mapNotNull null
+                                val song =
+                                    ExternalCatalogTrack(
+                                        source = "yandex",
+                                        externalId = songId,
+                                        artist = t.artist,
+                                        title = t.title,
+                                        durationSec = t.durationSec,
+                                        coverUrl = t.coverUrl,
+                                        isExplicit = t.isExplicit,
+                                    ).toSongItem()
+                                TrackBindingCache.put(song.id, t.artist, t.title) { prev ->
+                                    prev.copy(
+                                        yandexId = t.trackId,
+                                        hdCoverUrl = t.coverUrl ?: prev.hdCoverUrl,
+                                        durationSec = t.durationSec ?: prev.durationSec,
+                                        isExplicit = t.isExplicit || prev.isExplicit,
+                                    )
+                                }
+                                yandexRotorMetaBySongId[song.id] = t.rotorTrackKey to batch.batchId
+                                withFallbackCover(song)
+                            }.distinctBy { it.id }
+                            .take(targetCount)
+                    songs
                 }
             }
 
             WaveSource.VK -> {
-                val vkRecs = vkProvider.fetchRecommendationTracks(limit = (targetCount + 10).coerceAtMost(35))
-                vkRecs.map { rawSuggestions ->
-                    resolveExternalSuggestions(
-                        rawSuggestions = rawSuggestions,
-                        cfg = cfg,
-                        targetCount = targetCount,
-                        excludeIds = excludeIds,
-                        excludeTrackKeys = excludeTrackKeys,
-                        showUiProgress = showUiProgress,
-                        onEarlyBatchReady = onEarlyBatchReady,
-                    )
+                val vkRecs = vkProvider.fetchRecommendationCatalogTracks(limit = (targetCount + 10).coerceAtMost(35))
+                vkRecs.map { rawTracks ->
+                    val seenKeys = HashSet(excludeTrackKeys)
+                    rawTracks
+                        .mapNotNull { track ->
+                            if (LocalCensorshipAdvisor.isAiSlopTrack(track.artist, track.title)) return@mapNotNull null
+                            if (configStore.isTrackDisliked(track.artist, track.title)) return@mapNotNull null
+                            val song = track.toSongItem()
+                            if (song.id in excludeIds) return@mapNotNull null
+                            val key = CustomConfigStore.buildCanonicalTrackKey(track.artist, track.title)
+                            if (key.isNotBlank() && !seenKeys.add(key)) return@mapNotNull null
+                            TrackBindingCache.put(song.id, track.artist, track.title) { prev ->
+                                prev.copy(
+                                    vkAudioKey = song.id.takeIf { it.startsWith("vk_") }?.removePrefix("vk_") ?: prev.vkAudioKey,
+                                    hdCoverUrl = track.coverUrl ?: prev.hdCoverUrl,
+                                    durationSec = track.durationSec ?: prev.durationSec,
+                                    isExplicit = track.isExplicit || prev.isExplicit,
+                                )
+                            }
+                            withFallbackCover(song)
+                        }.distinctBy { it.id }
+                        .take(targetCount)
                 }
             }
 
@@ -1591,6 +1679,7 @@ class AiWaveEngine(
                             repo.startRadioQueue(seedId)
                         }
                     lastYouTubeRadioContinuation = page.continuation
+                    val seenKeys = HashSet(excludeTrackKeys)
                     val filtered =
                         page.songs
                             .filter { song ->
@@ -1598,8 +1687,9 @@ class AiWaveEngine(
                                 val key = CustomConfigStore.buildCanonicalTrackKey(art, song.title)
                                 !song.isUnavailable &&
                                     song.id !in excludeIds &&
-                                    (key.isBlank() || key !in excludeTrackKeys) &&
-                                    isCandidateFeedbackClean(song, respectPlayedCooldown = true)
+                                    (key.isBlank() || seenKeys.add(key)) &&
+                                    !LocalCensorshipAdvisor.isAiSlopTrack(art, song.title) &&
+                                    !configStore.isTrackDisliked(art, song.title)
                             }.distinctBy { it.id }
                             .map(::withFallbackCover)
                             .take(targetCount)

@@ -2660,7 +2660,7 @@ class HybridStreamResolver(
                             videoId.takeIf { it.startsWith("ym_") && !it.startsWith("ym_alb_") }?.removePrefix("ym_")
                                 ?: diskBinding?.yandexId
                         val allowCensored = isManualCustom || yandexCensorshipDetected || cfg.vkToken.isBlank() || !cfg.preferVkForExplicit
-                        if (directYmId != null && !localCensored && !isManualCustom && !yandexCensorshipDetected && !cachedCensored) {
+                        if (directYmId != null && allowCensored && !localCensored && !isManualCustom && !yandexCensorshipDetected && !cachedCensored) {
                             resolved =
                                 yandexProvider.resolveDirectById(
                                     trackId = directYmId,

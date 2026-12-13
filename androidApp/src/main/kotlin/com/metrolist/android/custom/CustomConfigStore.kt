@@ -155,10 +155,32 @@ enum class WaveMood(
 ) {
     ANY("Любое", "естественное настроение по истории прослушиваний"),
     DRIVE("Драйв", "энергично, качает, высокий темп, адреналин"),
+    FUN("Весёлое", "весёлое, позитивное, лёгкое, солнечное настроение"),
     NIGHT("Ночь", "атмосферно, ночная поездка, глубокий вайб, тёмное звучание"),
     HARD_BASS("Жёсткий бас", "жирный саббас, 808, фонк, трэп, басовые бэнгеры"),
     CHILL("Чилл", "расслабленно, плавно, спокойно, без агрессии"),
     SAD("Грусть", "меланхолично, лирично, эмоционально"),
+    ;
+
+    fun yandexLabel(): String =
+        when (this) {
+            ANY -> "Любое"
+            DRIVE, HARD_BASS -> "Бодрое"
+            FUN -> "Весёлое"
+            CHILL, NIGHT -> "Спокойное"
+            SAD -> "Грустное"
+        }
+
+    fun toYandexMood(): WaveMood =
+        when (this) {
+            HARD_BASS -> DRIVE
+            NIGHT -> CHILL
+            else -> this
+        }
+
+    companion object {
+        val YANDEX_MOODS: List<WaveMood> = listOf(ANY, DRIVE, FUN, CHILL, SAD)
+    }
 }
 
 enum class WaveSource(
@@ -235,7 +257,9 @@ data class CustomAppConfig(
                     if (waveCharacter != WaveCharacter.DEFAULT) add(waveCharacter.label)
                     if (waveSource == WaveSource.GEMINI && waveEra != WaveEra.ANY) add(waveEra.label)
                     if (waveLanguage != WaveLanguage.ANY) add(waveLanguage.label)
-                    if (waveMood != WaveMood.ANY) add(waveMood.label)
+                    if (waveMood != WaveMood.ANY) {
+                        add(if (waveSource == WaveSource.YANDEX) waveMood.yandexLabel() else waveMood.label)
+                    }
                 }
             }
         return if (parts.isEmpty()) "Настроить волну" else parts.joinToString(" • ")

@@ -7,7 +7,9 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
@@ -29,6 +31,26 @@ data class YandexResolveOutcome(
     val coverUrl: String? = null,
     val censorshipDetected: Boolean = false,
     val censorshipReason: String? = null,
+)
+
+data class YandexRotorTrack(
+    val trackId: String,
+    val albumId: String?,
+    val artist: String,
+    val title: String,
+    val durationSec: Long?,
+    val coverUrl: String?,
+    val isExplicit: Boolean,
+    val available: Boolean,
+) {
+    val rotorTrackKey: String
+        get() = if (!albumId.isNullOrBlank()) "$trackId:$albumId" else trackId
+}
+
+data class YandexRotorBatch(
+    val batchId: String?,
+    val tracks: List<YandexRotorTrack>,
+    val lastTrackId: String?,
 )
 
 private data class YandexTrackCandidate(
@@ -66,56 +88,59 @@ class YandexMusicProvider(
     ): List<AiTrackSuggestion> = fetchArtistBriefGraph(artistName).second.take(limit)
 
     /**
-     * Загружает порцию треков из нативной «Моей волны» Яндекс.Музыки (/rotor/station/user:onyourwave/tracks)
-     * с применением фильтров характера, языка и настроения через /settings2.
+     * Загружает нативную пачку треков из «Моей волны» Яндекс.Музыки (/rotor/station/user:onyourwave/tracks)
+     * с родными настройками (/settings2) и сохранением trackId/albumId/batchId для обратной связи ротора.
      */
-    suspend fun fetchRotorWaveTracks(
+    suspend fun fetchRotorWaveBatch(
         character: WaveCharacter = WaveCharacter.DEFAULT,
         language: WaveLanguage = WaveLanguage.ANY,
         mood: WaveMood = WaveMood.ANY,
         lastTrackId: String? = null,
+        applySettings: Boolean = true,
         limit: Int = 20,
-    ): Result<Pair<List<AiTrackSuggestion>, String?>> {
+    ): Result<YandexRotorBatch> {
         val token = sanitizeToken(configStore.current.yandexToken)
         if (token.isBlank()) {
             return Result.failure(IllegalStateException("Войди в Яндекс.Музыку в настройках, чтобы слушать волну Яндекса"))
         }
         val headers = authHeaders(token)
-        val diversity =
-            when (character) {
-                WaveCharacter.FAVORITE -> "favorite"
-                WaveCharacter.DISCOVERY -> "discover"
-                WaveCharacter.POPULAR -> "popular"
-                WaveCharacter.DEFAULT -> "default"
+        if (applySettings) {
+            val diversity =
+                when (character) {
+                    WaveCharacter.FAVORITE -> "favorite"
+                    WaveCharacter.DISCOVERY -> "discover"
+                    WaveCharacter.POPULAR -> "popular"
+                    WaveCharacter.DEFAULT -> "default"
+                }
+            val lang =
+                when (language) {
+                    WaveLanguage.RUSSIAN -> "russian"
+                    WaveLanguage.FOREIGN -> "not-russian"
+                    WaveLanguage.INSTRUMENTAL -> "without-words"
+                    WaveLanguage.ANY -> "any"
+                }
+            val moodEnergy =
+                when (mood) {
+                    WaveMood.DRIVE, WaveMood.HARD_BASS -> "active"
+                    WaveMood.FUN -> "fun"
+                    WaveMood.CHILL, WaveMood.NIGHT -> "calm"
+                    WaveMood.SAD -> "sad"
+                    WaveMood.ANY -> "all"
+                }
+            runCatching {
+                val settingsBody =
+                    JSONObject()
+                        .put("diversity", diversity)
+                        .put("language", lang)
+                        .put("moodEnergy", moodEnergy)
+                        .toString()
+                CustomHttp.postJson(
+                    url = "$API_BASE/rotor/station/user:onyourwave/settings2",
+                    jsonBody = settingsBody,
+                    headers = headers,
+                    timeoutMs = 5_000,
+                )
             }
-        val lang =
-            when (language) {
-                WaveLanguage.RUSSIAN -> "russian"
-                WaveLanguage.FOREIGN -> "not-russian"
-                WaveLanguage.INSTRUMENTAL -> "without-words"
-                WaveLanguage.ANY -> "any"
-            }
-        val moodEnergy =
-            when (mood) {
-                WaveMood.DRIVE, WaveMood.HARD_BASS -> "active"
-                WaveMood.CHILL -> "calm"
-                WaveMood.SAD, WaveMood.NIGHT -> "sad"
-                WaveMood.ANY -> "all"
-            }
-        // Применяем параметры станции перед выдачей (ошибку настроек игнорируем, чтобы не рвать поток)
-        runCatching {
-            val settingsBody =
-                JSONObject()
-                    .put("diversity", diversity)
-                    .put("language", lang)
-                    .put("moodEnergy", moodEnergy)
-                    .toString()
-            CustomHttp.postJson(
-                url = "$API_BASE/rotor/station/user:onyourwave/settings2",
-                jsonBody = settingsBody,
-                headers = headers,
-                timeoutMs = 5_000,
-            )
         }
         return try {
             val queueParam = lastTrackId?.takeIf { it.isNotBlank() }?.let { "&queue=${CustomHttp.urlEncode(it)}" }.orEmpty()
@@ -124,17 +149,20 @@ class YandexMusicProvider(
             if (!resp.isSuccess) {
                 return Result.failure(IllegalStateException("Яндекс Волна: HTTP ${resp.code}"))
             }
-            val sequence = JSONObject(resp.body).optJSONObject("result")?.optJSONArray("sequence")
-                ?: return Result.failure(IllegalStateException("Яндекс Волна вернула пустой ответ"))
+            val resultObj = JSONObject(resp.body).optJSONObject("result")
+            val batchId = resultObj?.optString("batchId")?.trim()?.takeIf { it.isNotBlank() }
+            val sequence =
+                resultObj?.optJSONArray("sequence")
+                    ?: return Result.failure(IllegalStateException("Яндекс Волна вернула пустой ответ"))
             var nextLastId: String? = lastTrackId
-            val suggestions =
+            val tracks =
                 buildList {
                     for (i in 0 until sequence.length()) {
                         val entry = sequence.optJSONObject(i) ?: continue
                         val track = entry.optJSONObject("track") ?: continue
                         val id = track.optString("id").trim()
-                        if (id.isNotBlank()) nextLastId = id
-                        if (!track.optBoolean("available", true)) continue
+                        if (id.isBlank()) continue
+                        nextLastId = id
                         val title = track.optString("title").trim()
                         if (title.isBlank()) continue
                         val artistsArr = track.optJSONArray("artists")
@@ -147,14 +175,42 @@ class YandexMusicProvider(
                                 }
                             }.joinToString(", ")
                         if (artist.isBlank()) continue
-                        add(AiTrackSuggestion(artist = artist, title = title))
+                        val albumId =
+                            track
+                                .optJSONArray("albums")
+                                ?.optJSONObject(0)
+                                ?.optString("id")
+                                ?.trim()
+                                ?.takeIf { it.isNotBlank() }
+                        val durationSec =
+                            track
+                                .optLong("durationMs", -1L)
+                                .takeIf { it > 0L }
+                                ?.div(1000L)
+                        val coverUrl = formatHdCover(track.optString("coverUri"))
+                        val isExplicit =
+                            track.optString("contentWarning").equals("explicit", ignoreCase = true) ||
+                                hasDisclaimerToken(track.optJSONArray("disclaimers"), "explicit")
+                        val available = track.optBoolean("available", true)
+                        add(
+                            YandexRotorTrack(
+                                trackId = id,
+                                albumId = albumId,
+                                artist = artist,
+                                title = title,
+                                durationSec = durationSec,
+                                coverUrl = coverUrl,
+                                isExplicit = isExplicit,
+                                available = available,
+                            ),
+                        )
                         if (size >= limit) break
                     }
                 }
-            if (suggestions.isEmpty()) {
+            if (tracks.isEmpty()) {
                 Result.failure(IllegalStateException("Яндекс Волна не вернула треков"))
             } else {
-                Result.success(suggestions to nextLastId)
+                Result.success(YandexRotorBatch(batchId = batchId, tracks = tracks, lastTrackId = nextLastId))
             }
         } catch (e: CancellationException) {
             throw e
@@ -162,6 +218,61 @@ class YandexMusicProvider(
             Result.failure(e)
         }
     }
+
+    /**
+     * Отправляет обратную связь в ротор Яндекс.Музыки (/rotor/station/user:onyourwave/feedback):
+     * `radioStarted`, `trackStarted`, `trackFinished`, `skip`, `like`, `dislike`.
+     */
+    suspend fun sendRotorFeedback(
+        type: String,
+        trackKey: String? = null,
+        totalPlayedSeconds: Double? = null,
+        batchId: String? = null,
+    ) {
+        val token = sanitizeToken(configStore.current.yandexToken)
+        if (token.isBlank()) return
+        val timestamp =
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+                .apply { timeZone = TimeZone.getTimeZone("UTC") }
+                .format(Date())
+        val body =
+            JSONObject()
+                .put("type", type)
+                .put("timestamp", timestamp)
+                .apply {
+                    if (type == "radioStarted") put("from", "volna-android")
+                    if (!trackKey.isNullOrBlank()) put("trackId", trackKey)
+                    if (totalPlayedSeconds != null && totalPlayedSeconds >= 0.0) {
+                        put("totalPlayedSeconds", totalPlayedSeconds)
+                    }
+                }.toString()
+        val batchQuery = batchId?.takeIf { it.isNotBlank() }?.let { "?batch-id=${CustomHttp.urlEncode(it)}" }.orEmpty()
+        runCatching {
+            CustomHttp.postJson(
+                url = "$API_BASE/rotor/station/user:onyourwave/feedback$batchQuery",
+                jsonBody = body,
+                headers = authHeaders(token),
+                timeoutMs = 5_000,
+            )
+        }
+    }
+
+    suspend fun fetchRotorWaveTracks(
+        character: WaveCharacter = WaveCharacter.DEFAULT,
+        language: WaveLanguage = WaveLanguage.ANY,
+        mood: WaveMood = WaveMood.ANY,
+        lastTrackId: String? = null,
+        limit: Int = 20,
+    ): Result<Pair<List<AiTrackSuggestion>, String?>> =
+        fetchRotorWaveBatch(
+            character = character,
+            language = language,
+            mood = mood,
+            lastTrackId = lastTrackId,
+            limit = limit,
+        ).map { batch ->
+            batch.tracks.map { AiTrackSuggestion(artist = it.artist, title = it.title) } to batch.lastTrackId
+        }
 
     private suspend fun fetchArtistBriefGraph(artistName: String): Pair<List<String>, List<AiTrackSuggestion>> {
         val clean = TrackMatcher.cleanSearchTerm(artistName).trim()

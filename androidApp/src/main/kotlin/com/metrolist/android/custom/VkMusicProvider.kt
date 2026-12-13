@@ -392,9 +392,9 @@ class VkMusicProvider(
     ): Boolean = checkTokenDetailed(token).isSuccess
 
     /**
-     * Загружает персональные рекомендации ВКонтакте (audio.getRecommendations) для режима волны VK.
+     * Загружает нативные рекомендации ВКонтакте (audio.getRecommendations) как готовые треки каталога VK.
      */
-    suspend fun fetchRecommendationTracks(limit: Int = 25): Result<List<AiTrackSuggestion>> {
+    suspend fun fetchRecommendationCatalogTracks(limit: Int = 25): Result<List<ExternalCatalogTrack>> {
         val rawStored = configStore.current.vkToken.trim()
         if (rawStored.isBlank()) {
             return Result.failure(IllegalStateException("Войди во ВКонтакте в настройках, чтобы слушать волну VK"))
@@ -443,22 +443,45 @@ class VkMusicProvider(
             val items =
                 root.optJSONObject("response")?.optJSONArray("items")
                     ?: return Result.failure(IllegalStateException("VK не вернул рекомендации"))
-            val suggestions =
+            val tracks =
                 buildList {
                     for (i in 0 until items.length()) {
                         val item = items.optJSONObject(i) ?: continue
+                        val ownerId = item.optLong("owner_id", 0L)
+                        val audioId = item.optLong("id", 0L)
                         val artist = item.optString("artist").trim()
                         val title = item.optString("title").trim()
-                        if (artist.isNotBlank() && title.isNotBlank()) {
-                            add(AiTrackSuggestion(artist = artist, title = title))
-                        }
+                        if (artist.isBlank() || title.isBlank()) continue
+                        val duration = item.optLong("duration", -1L).takeIf { it > 0L }
+                        val thumb = item.optJSONObject("album")?.optJSONObject("thumb")
+                        val cover =
+                            thumb?.optString("photo_1200")?.takeIf { it.isNotBlank() }
+                                ?: thumb?.optString("photo_600")?.takeIf { it.isNotBlank() }
+                                ?: thumb?.optString("photo_300")?.takeIf { it.isNotBlank() }
+                        val extId =
+                            if (ownerId != 0L && audioId != 0L) {
+                                "vk_${ownerId}_$audioId"
+                            } else {
+                                ""
+                            }
+                        add(
+                            ExternalCatalogTrack(
+                                source = "vk",
+                                externalId = extId,
+                                artist = artist,
+                                title = title,
+                                durationSec = duration,
+                                coverUrl = cover,
+                                isExplicit = item.optBoolean("is_explicit", false),
+                            ),
+                        )
                         if (size >= limit) break
                     }
                 }
-            if (suggestions.isEmpty()) {
+            if (tracks.isEmpty()) {
                 Result.failure(IllegalStateException("Список рекомендаций VK пуст"))
             } else {
-                Result.success(suggestions)
+                Result.success(tracks)
             }
         } catch (e: CancellationException) {
             throw e
@@ -466,6 +489,14 @@ class VkMusicProvider(
             Result.failure(e)
         }
     }
+
+    /**
+     * Загружает персональные рекомендации ВКонтакте (audio.getRecommendations) для режима волны VK.
+     */
+    suspend fun fetchRecommendationTracks(limit: Int = 25): Result<List<AiTrackSuggestion>> =
+        fetchRecommendationCatalogTracks(limit).map { list ->
+            list.map { AiTrackSuggestion(artist = it.artist, title = it.title) }
+        }
 
     suspend fun checkTokenDetailed(
         token: String = configStore.current.vkToken,
