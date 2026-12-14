@@ -21,23 +21,32 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
@@ -58,6 +67,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
@@ -73,11 +87,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.metrolist.android.LocalMiniPlayerBottomInset
 import com.metrolist.android.LocalStartupPresentation
+import com.metrolist.android.custom.AiWaveEngine
 import com.metrolist.android.custom.CustomCatalogProvider
 import com.metrolist.android.custom.CustomConfigStore
 import com.metrolist.android.custom.CustomMascotAssets
 import com.metrolist.android.custom.CustomMediaCacheManager
 import com.metrolist.android.custom.ExternalCatalogTrack
+import com.metrolist.android.custom.LocalCensorshipAdvisor
 import com.metrolist.android.custom.SoundCloudProvider
 import com.metrolist.android.custom.WaveQualityValidator
 import com.metrolist.android.playback.LocalPlayerConnection
@@ -109,12 +125,14 @@ import com.metrolist.shared.model.YTItem
 import com.metrolist.shared.model.isAvailableOffline
 import com.metrolist.shared.settings.LibraryFilterType
 import com.metrolist.shared.state.GlobalYouTubeRepository
+import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.ui.LocalIsTv
 import com.metrolist.shared.ui.components.ChipShelf
 import com.metrolist.shared.ui.components.CollectionPreviews
 import com.metrolist.shared.ui.components.HomeLoadingPlaceholder
 import com.metrolist.shared.ui.components.PopupVisibility
 import com.metrolist.shared.ui.components.RefreshIndicator
+import com.metrolist.shared.ui.components.images.AsyncImage
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.navigation.LocalRootContentActive
 import com.metrolist.shared.ui.screens.CustomHomeShelvesBridge
@@ -183,6 +201,7 @@ fun HomeScreen(
     val database: MusicDatabase = koinInject()
     val customConfigStore: CustomConfigStore = koinInject()
     val soundCloudProvider: SoundCloudProvider = koinInject()
+    val aiWaveEngine: AiWaveEngine = koinInject()
     val scope = rememberCoroutineScope()
     val networkState by PlaybackNetworkStateStore.state.collectAsStateWithLifecycle()
     val cachedSongIds by remember(database) {
@@ -338,9 +357,42 @@ fun HomeScreen(
             deezerArtistItems,
             radarSongs,
             offlineCachedSongs,
+            scTopSongs,
+            scTrendingSongs,
+            scSearchResults,
         ) {
             when (selectedSource) {
                 HomeSourceTab.YOUTUBE -> null
+
+                HomeSourceTab.SOUNDCLOUD ->
+                    buildList {
+                        if (scSearchResults.isEmpty()) {
+                            if (scTopSongs.isNotEmpty()) {
+                                add(
+                                    HomeShelf(
+                                        key = "sc_top_chart_grid",
+                                        title = "Топ чарт • SoundCloud",
+                                        items = scTopSongs,
+                                        style = HomeShelfStyle.SONG_GRID,
+                                        headerAction = HomeShelfHeaderAction.PLAY_ALL,
+                                        rows = 4,
+                                        compactRows = true,
+                                    ),
+                                )
+                            }
+                            if (scTrendingSongs.isNotEmpty()) {
+                                add(
+                                    HomeShelf(
+                                        key = "sc_trending_carousel",
+                                        title = "В тренде • SoundCloud",
+                                        items = scTrendingSongs,
+                                        style = HomeShelfStyle.CAROUSEL,
+                                        headerAction = HomeShelfHeaderAction.PLAY_ALL,
+                                    ),
+                                )
+                            }
+                        }
+                    }
 
                 HomeSourceTab.YANDEX ->
                     buildList {
@@ -834,6 +886,180 @@ fun HomeScreen(
                                     modifier = Modifier.padding(top = 1.dp),
                                 )
                             }
+                        }
+                    }
+                } else if (selectedSource == HomeSourceTab.SOUNDCLOUD) {
+                    item(key = "sc_search_bar") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = scQuery,
+                                onValueChange = { scQuery = it },
+                                placeholder = { Text("Поиск треков и ремиксов в SoundCloud…") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { runSoundCloudSearch() }),
+                                trailingIcon = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (scQuery.isNotBlank()) {
+                                            IconButton(
+                                                onClick = {
+                                                    scQuery = ""
+                                                    scSubmittedQuery = ""
+                                                    scSearchResults = emptyList()
+                                                    scError = null
+                                                },
+                                            ) {
+                                                Icon(
+                                                    imageVector = MetrolistIcons.Outlined.Close,
+                                                    contentDescription = "Очистить",
+                                                )
+                                            }
+                                        }
+                                        IconButton(onClick = { runSoundCloudSearch() }) {
+                                            Icon(
+                                                imageVector = MetrolistIcons.Outlined.Search,
+                                                contentDescription = "Искать",
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (scLoading) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = if (scSubmittedQuery.isNotBlank()) "Ищу в SoundCloud…" else "Загружаю чарты SoundCloud…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (!scError.isNullOrBlank()) {
+                                Text(
+                                    text = scError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    }
+                    if (scSearchResults.isNotEmpty()) {
+                        item(key = "sc_search_header") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Результаты SoundCloud (${scSearchResults.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                TextButton(
+                                    onClick = {
+                                        playerConnection?.playQueue(scSearchResults, queueTitle = "SoundCloud")
+                                    },
+                                ) {
+                                    Text("Слушать все")
+                                }
+                            }
+                        }
+                        items(scSearchResults.size, key = { idx -> "sc_res_${scSearchResults[idx].id}" }) { idx ->
+                            val song = scSearchResults[idx]
+                            val artistLabel = song.artists.joinToString(", ") { it.name }.trim()
+                            val isLikedNow = song.id in likedIds
+                            val coverUrl = song.thumbnail?.takeIf { it.isNotBlank() } ?: CustomMascotAssets.fallbackCoverUri
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 3.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            playerConnection?.playQueue(
+                                                scSearchResults,
+                                                startIndex = idx,
+                                                queueTitle = "SoundCloud",
+                                            )
+                                        },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    AsyncImage(
+                                        url = coverUrl,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)),
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = song.title,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (artistLabel.isNotBlank()) {
+                                            Text(
+                                                text = artistLabel,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val willLike = !isLikedNow
+                                            SongLikeState.toggleLike(song)
+                                            if (willLike) {
+                                                customConfigStore.likeTrack(
+                                                    artist = artistLabel,
+                                                    title = song.title,
+                                                    songId = song.id,
+                                                    thumbnail = song.thumbnail?.takeUnless { it == CustomMascotAssets.fallbackCoverUri },
+                                                )
+                                                aiWaveEngine.recordLike(song)
+                                                if (customConfigStore.current.cacheWaveAndDownloadLikes) {
+                                                    CustomMediaCacheManager.downloadLikedTrack(song, null)
+                                                }
+                                                Toast.makeText(context, "Добавлено в лайки Volna", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                customConfigStore.removeLikedTrackBackup(song.id, artistLabel, song.title)
+                                                CustomMediaCacheManager.removeLikedDownload(song.id)
+                                            }
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isLikedNow) MetrolistIcons.Filled.Favorite else MetrolistIcons.Outlined.FavoriteBorder,
+                                            contentDescription = "Лайк",
+                                            tint = if (isLikedNow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else if (!scLoading && scSubmittedQuery.isNotBlank() && scError.isNullOrBlank()) {
+                        item(key = "sc_empty_search") {
+                            Text(
+                                text = "По запросу «$scSubmittedQuery» ничего не найдено",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                            )
                         }
                     }
                 } else {
