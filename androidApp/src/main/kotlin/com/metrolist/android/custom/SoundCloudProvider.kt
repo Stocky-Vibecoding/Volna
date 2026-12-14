@@ -18,6 +18,7 @@ private data class SoundCloudTranscoding(
     val url: String,
     val protocol: String,
     val mimeType: String,
+    val trackAuthorization: String? = null,
 )
 
 /**
@@ -133,9 +134,14 @@ class SoundCloudProvider(
 
                     for (tc in ordered) {
                         val sep = if (tc.url.contains('?')) "&" else "?"
+                        val authParam =
+                            tc.trackAuthorization
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { "&track_authorization=${CustomHttp.urlEncode(it)}" }
+                                .orEmpty()
                         val mediaResp =
                             CustomHttp.get(
-                                url = "${tc.url}${sep}client_id=$clientId",
+                                url = "${tc.url}${sep}client_id=$clientId$authParam",
                                 headers = WEB_HEADERS,
                                 timeoutMs = 8_000,
                             )
@@ -239,6 +245,7 @@ class SoundCloudProvider(
     private fun extractTranscodings(trackObj: JSONObject): List<SoundCloudTranscoding> {
         val media = trackObj.optJSONObject("media") ?: return emptyList()
         val arr = media.optJSONArray("transcodings") ?: return emptyList()
+        val trackAuth = trackObj.optString("track_authorization").trim().takeIf { it.isNotBlank() }
         return buildList {
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
@@ -249,7 +256,14 @@ class SoundCloudProvider(
                 val protocol = format?.optString("protocol").orEmpty().trim().lowercase()
                 val mimeType = format?.optString("mime_type").orEmpty().trim().lowercase()
                 if (protocol == "progressive" || protocol == "hls") {
-                    add(SoundCloudTranscoding(url = url, protocol = protocol, mimeType = mimeType))
+                    add(
+                        SoundCloudTranscoding(
+                            url = url,
+                            protocol = protocol,
+                            mimeType = mimeType,
+                            trackAuthorization = trackAuth,
+                        ),
+                    )
                 }
             }
         }
@@ -353,7 +367,7 @@ class SoundCloudProvider(
 
     companion object {
         private const val TAG = "SoundCloudProvider"
-        private const val API_V2 = "https://api-v2.sndcdn.com"
+        private const val API_V2 = "https://api-v2.soundcloud.com"
         private const val PREFS_NAME = "volna_soundcloud_prefs"
         private const val KEY_CLIENT_ID = "sc_client_id"
         private const val KEY_CLIENT_ID_TS = "sc_client_id_ts"

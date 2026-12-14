@@ -25,13 +25,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -48,7 +51,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -68,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -82,6 +85,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -233,6 +237,7 @@ fun HomeScreen(
     }
 
     var selectedSource by rememberSaveable { mutableStateOf(HomeSourceTab.YANDEX) }
+    var scSearchExpanded by rememberSaveable { mutableStateOf(false) }
     var scQuery by rememberSaveable { mutableStateOf("") }
     var scSubmittedQuery by rememberSaveable { mutableStateOf("") }
     var scSearchResults by remember { mutableStateOf<List<SongItem>>(emptyList()) }
@@ -240,12 +245,21 @@ fun HomeScreen(
     var scTrendingSongs by remember { mutableStateOf<List<SongItem>>(emptyList()) }
     var scLoading by remember { mutableStateOf(false) }
     var scError by remember { mutableStateOf<String?>(null) }
+    val scSearchFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
     val likedIds by SongLikeState.likedSongIdsForDisplay.collectAsState(initial = SongLikeState.likedSongIds)
 
-    LaunchedEffect(selectedSource) {
-        if (selectedSource == HomeSourceTab.SOUNDCLOUD && scTopSongs.isEmpty() && scTrendingSongs.isEmpty() && !isOffline) {
-            scLoading = true
-            scError = null
+    LaunchedEffect(scSearchExpanded) {
+        if (scSearchExpanded) {
+            runCatching { scSearchFocusRequester.requestFocus() }
+        }
+    }
+
+    fun reloadSoundCloudCharts() {
+        if (isOffline) return
+        scLoading = true
+        scError = null
+        scope.launch {
             val res = soundCloudProvider.fetchCharts(limit = 20)
             scLoading = false
             res.onSuccess { (top, trend) ->
@@ -265,6 +279,12 @@ fun HomeScreen(
             }.onFailure { err ->
                 scError = err.message ?: "Не удалось загрузить SoundCloud"
             }
+        }
+    }
+
+    LaunchedEffect(selectedSource) {
+        if (selectedSource == HomeSourceTab.SOUNDCLOUD && scTopSongs.isEmpty() && scTrendingSongs.isEmpty() && !isOffline) {
+            reloadSoundCloudCharts()
         }
     }
 
@@ -834,16 +854,71 @@ fun HomeScreen(
                 }
 
                 item(key = "home_source_tabs") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        items(HomeSourceTab.entries) { tab ->
-                            FilterChip(
-                                selected = selectedSource == tab,
-                                onClick = { selectedSource = tab },
-                                label = { Text(tab.label) },
-                            )
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            contentPadding =
+                                PaddingValues(
+                                    start = 16.dp,
+                                    end = if (selectedSource == HomeSourceTab.SOUNDCLOUD) 8.dp else 16.dp,
+                                ),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(HomeSourceTab.entries) { tab ->
+                                FilterChip(
+                                    selected = selectedSource == tab,
+                                    onClick = {
+                                        selectedSource = tab
+                                        if (tab != HomeSourceTab.SOUNDCLOUD) {
+                                            scSearchExpanded = false
+                                        }
+                                    },
+                                    label = { Text(tab.label) },
+                                )
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = selectedSource == HomeSourceTab.SOUNDCLOUD,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                        ) {
+                            val isSearchActive = scSearchExpanded || scSubmittedQuery.isNotBlank()
+                            Surface(
+                                onClick = {
+                                    if (scSearchExpanded && scQuery.isBlank() && scSubmittedQuery.isBlank()) {
+                                        scSearchExpanded = false
+                                        keyboardController?.hide()
+                                    } else {
+                                        scSearchExpanded = !scSearchExpanded
+                                        if (!scSearchExpanded) keyboardController?.hide()
+                                    }
+                                },
+                                shape = CircleShape,
+                                color =
+                                    if (isSearchActive) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                contentColor =
+                                    if (isSearchActive) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                modifier = Modifier.padding(end = 16.dp).size(36.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = MetrolistIcons.Outlined.Search,
+                                        contentDescription = "Поиск в SoundCloud",
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -889,64 +964,127 @@ fun HomeScreen(
                         }
                     }
                 } else if (selectedSource == HomeSourceTab.SOUNDCLOUD) {
-                    item(key = "sc_search_bar") {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedTextField(
-                                value = scQuery,
-                                onValueChange = { scQuery = it },
-                                placeholder = { Text("Поиск треков и ремиксов в SoundCloud…") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { runSoundCloudSearch() }),
-                                trailingIcon = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (scQuery.isNotBlank()) {
+                    if (scSearchExpanded || scLoading || !scError.isNullOrBlank()) {
+                        item(key = "sc_search_bar") {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AnimatedVisibility(visible = scSearchExpanded) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxSize().padding(start = 14.dp, end = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = MetrolistIcons.Outlined.Search,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Box(
+                                                modifier = Modifier.weight(1f),
+                                                contentAlignment = Alignment.CenterStart,
+                                            ) {
+                                                if (scQuery.isEmpty()) {
+                                                    Text(
+                                                        text = "Поиск в SoundCloud…",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                                BasicTextField(
+                                                    value = scQuery,
+                                                    onValueChange = { scQuery = it },
+                                                    singleLine = true,
+                                                    textStyle =
+                                                        MaterialTheme.typography.bodyMedium.copy(
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                        ),
+                                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                                    keyboardActions =
+                                                        KeyboardActions(
+                                                            onSearch = {
+                                                                keyboardController?.hide()
+                                                                runSoundCloudSearch()
+                                                            },
+                                                        ),
+                                                    modifier =
+                                                        Modifier
+                                                            .fillMaxWidth()
+                                                            .focusRequester(scSearchFocusRequester),
+                                                )
+                                            }
                                             IconButton(
                                                 onClick = {
-                                                    scQuery = ""
-                                                    scSubmittedQuery = ""
-                                                    scSearchResults = emptyList()
-                                                    scError = null
+                                                    if (scQuery.isNotBlank()) {
+                                                        scQuery = ""
+                                                        scSubmittedQuery = ""
+                                                        scSearchResults = emptyList()
+                                                        scError = null
+                                                    } else {
+                                                        scSearchExpanded = false
+                                                        keyboardController?.hide()
+                                                    }
                                                 },
+                                                modifier = Modifier.size(32.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = MetrolistIcons.Outlined.Close,
-                                                    contentDescription = "Очистить",
+                                                    contentDescription = "Закрыть",
+                                                    modifier = Modifier.size(18.dp),
                                                 )
                                             }
                                         }
-                                        IconButton(onClick = { runSoundCloudSearch() }) {
-                                            Icon(
-                                                imageVector = MetrolistIcons.Outlined.Search,
-                                                contentDescription = "Искать",
-                                            )
+                                    }
+                                }
+                                if (scLoading) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.padding(vertical = 2.dp),
+                                    ) {
+                                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = if (scSubmittedQuery.isNotBlank()) "Ищу в SoundCloud…" else "Загружаю SoundCloud…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                if (!scError.isNullOrBlank()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = scError.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                if (scSubmittedQuery.isNotBlank()) {
+                                                    runSoundCloudSearch(scQuery)
+                                                } else {
+                                                    reloadSoundCloudCharts()
+                                                }
+                                            },
+                                        ) {
+                                            Text(stringResource(Res.string.try_again))
                                         }
                                     }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (scLoading) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                                    Text(
-                                        text = if (scSubmittedQuery.isNotBlank()) "Ищу в SoundCloud…" else "Загружаю чарты SoundCloud…",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
                                 }
-                            }
-                            if (!scError.isNullOrBlank()) {
-                                Text(
-                                    text = scError.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
                             }
                         }
                     }
@@ -958,16 +1096,37 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "Результаты SoundCloud (${scSearchResults.size})",
+                                    text = "«$scSubmittedQuery» (${scSearchResults.size})",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
-                                TextButton(
-                                    onClick = {
-                                        playerConnection?.playQueue(scSearchResults, queueTitle = "SoundCloud")
-                                    },
-                                ) {
-                                    Text("Слушать все")
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(
+                                        onClick = {
+                                            playerConnection?.playQueue(scSearchResults, queueTitle = "SoundCloud")
+                                        },
+                                    ) {
+                                        Text("Слушать все")
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            scQuery = ""
+                                            scSubmittedQuery = ""
+                                            scSearchResults = emptyList()
+                                            scSearchExpanded = false
+                                            scError = null
+                                        },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = MetrolistIcons.Outlined.Close,
+                                            contentDescription = "Сбросить поиск",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
