@@ -240,9 +240,14 @@ fun HomeScreen(
     var scSearchExpanded by rememberSaveable { mutableStateOf(false) }
     var scQuery by rememberSaveable { mutableStateOf("") }
     var scSubmittedQuery by rememberSaveable { mutableStateOf("") }
+    var scActiveTag by rememberSaveable { mutableStateOf<String?>(null) }
     var scSearchResults by remember { mutableStateOf<List<SongItem>>(emptyList()) }
     var scTopSongs by remember { mutableStateOf<List<SongItem>>(emptyList()) }
     var scTrendingSongs by remember { mutableStateOf<List<SongItem>>(emptyList()) }
+    var scRemixSongs by remember { mutableStateOf<List<SongItem>>(emptyList()) }
+    var scElectronicSongs by remember { mutableStateOf<List<SongItem>>(emptyList()) }
+    var scHipHopSongs by remember { mutableStateOf<List<SongItem>>(emptyList()) }
+    var scChillSongs by remember { mutableStateOf<List<SongItem>>(emptyList()) }
     var scLoading by remember { mutableStateOf(false) }
     var scError by remember { mutableStateOf<String?>(null) }
     val scSearchFocusRequester = remember { FocusRequester() }
@@ -255,35 +260,47 @@ fun HomeScreen(
         }
     }
 
+    fun filterScTracks(list: List<ExternalCatalogTrack>): List<SongItem> {
+        val minDur = customConfigStore.current.minWaveTrackDurationSec
+        return list
+            .filter {
+                WaveQualityValidator.isRealCatalogTrack(it, minDurationSec = minDur) &&
+                    !customConfigStore.isTrackDisliked(it.artist, it.title) &&
+                    !customConfigStore.isArtistSuppressed(it.artist)
+            }.map(ExternalCatalogTrack::toSongItem)
+            .distinctBy(SongItem::id)
+    }
+
     fun reloadSoundCloudCharts() {
         if (isOffline) return
         scLoading = true
         scError = null
         scope.launch {
-            val res = soundCloudProvider.fetchCharts(limit = 20)
+            val res = soundCloudProvider.fetchHomeFeed(limit = 20)
             scLoading = false
-            res.onSuccess { (top, trend) ->
-                val minDur = customConfigStore.current.minWaveTrackDurationSec
-                scTopSongs =
-                    top.filter {
-                        WaveQualityValidator.isRealCatalogTrack(it, minDurationSec = minDur) &&
-                            !customConfigStore.isTrackDisliked(it.artist, it.title) &&
-                            !customConfigStore.isArtistSuppressed(it.artist)
-                    }.map(ExternalCatalogTrack::toSongItem).distinctBy(SongItem::id)
-                scTrendingSongs =
-                    trend.filter {
-                        WaveQualityValidator.isRealCatalogTrack(it, minDurationSec = minDur) &&
-                            !customConfigStore.isTrackDisliked(it.artist, it.title) &&
-                            !customConfigStore.isArtistSuppressed(it.artist)
-                    }.map(ExternalCatalogTrack::toSongItem).distinctBy(SongItem::id)
+            res.onSuccess { feed ->
+                scTrendingSongs = filterScTracks(feed.trending)
+                scTopSongs = filterScTracks(feed.topChart)
+                scRemixSongs = filterScTracks(feed.remixes)
+                scElectronicSongs = filterScTracks(feed.electronicPhonk)
+                scHipHopSongs = filterScTracks(feed.hipHop)
+                scChillSongs = filterScTracks(feed.chillNight)
             }.onFailure { err ->
                 scError = err.message ?: "Не удалось загрузить SoundCloud"
             }
         }
     }
 
+    val hasAnyScFeed =
+        scTopSongs.isNotEmpty() ||
+            scTrendingSongs.isNotEmpty() ||
+            scRemixSongs.isNotEmpty() ||
+            scElectronicSongs.isNotEmpty() ||
+            scHipHopSongs.isNotEmpty() ||
+            scChillSongs.isNotEmpty()
+
     LaunchedEffect(selectedSource) {
-        if (selectedSource == HomeSourceTab.SOUNDCLOUD && scTopSongs.isEmpty() && scTrendingSongs.isEmpty() && !isOffline) {
+        if (selectedSource == HomeSourceTab.SOUNDCLOUD && !hasAnyScFeed && !isOffline) {
             reloadSoundCloudCharts()
         }
     }
@@ -379,6 +396,10 @@ fun HomeScreen(
             offlineCachedSongs,
             scTopSongs,
             scTrendingSongs,
+            scRemixSongs,
+            scElectronicSongs,
+            scHipHopSongs,
+            scChillSongs,
             scSearchResults,
         ) {
             when (selectedSource) {
@@ -387,6 +408,28 @@ fun HomeScreen(
                 HomeSourceTab.SOUNDCLOUD ->
                     buildList {
                         if (scSearchResults.isEmpty()) {
+                            if (offlineCachedSongs.isNotEmpty()) {
+                                add(
+                                    HomeShelf(
+                                        key = "offline_cached_sc",
+                                        title = "Доступно офлайн",
+                                        items = offlineCachedSongs,
+                                        style = HomeShelfStyle.CAROUSEL,
+                                        headerAction = HomeShelfHeaderAction.PLAY_ALL,
+                                    ),
+                                )
+                            }
+                            if (scTrendingSongs.isNotEmpty()) {
+                                add(
+                                    HomeShelf(
+                                        key = "sc_trending_carousel",
+                                        title = "В тренде • SoundCloud",
+                                        items = scTrendingSongs,
+                                        style = HomeShelfStyle.CAROUSEL,
+                                        headerAction = HomeShelfHeaderAction.PLAY_ALL,
+                                    ),
+                                )
+                            }
                             if (scTopSongs.isNotEmpty()) {
                                 add(
                                     HomeShelf(
@@ -400,12 +443,49 @@ fun HomeScreen(
                                     ),
                                 )
                             }
-                            if (scTrendingSongs.isNotEmpty()) {
+                            if (scRemixSongs.isNotEmpty()) {
                                 add(
                                     HomeShelf(
-                                        key = "sc_trending_carousel",
-                                        title = "В тренде • SoundCloud",
-                                        items = scTrendingSongs,
+                                        key = "sc_remixes_grid",
+                                        title = "Ремиксы и эдиты",
+                                        items = scRemixSongs,
+                                        style = HomeShelfStyle.SONG_GRID,
+                                        headerAction = HomeShelfHeaderAction.PLAY_ALL,
+                                        rows = 4,
+                                        compactRows = true,
+                                    ),
+                                )
+                            }
+                            if (scElectronicSongs.isNotEmpty()) {
+                                add(
+                                    HomeShelf(
+                                        key = "sc_electronic_carousel",
+                                        title = "Электроника и Phonk",
+                                        items = scElectronicSongs,
+                                        style = HomeShelfStyle.CAROUSEL,
+                                        headerAction = HomeShelfHeaderAction.PLAY_ALL,
+                                    ),
+                                )
+                            }
+                            if (scHipHopSongs.isNotEmpty()) {
+                                add(
+                                    HomeShelf(
+                                        key = "sc_hiphop_grid",
+                                        title = "Хип-хоп и Рэп",
+                                        items = scHipHopSongs,
+                                        style = HomeShelfStyle.SONG_GRID,
+                                        headerAction = HomeShelfHeaderAction.PLAY_ALL,
+                                        rows = 4,
+                                        compactRows = true,
+                                    ),
+                                )
+                            }
+                            if (scChillSongs.isNotEmpty()) {
+                                add(
+                                    HomeShelf(
+                                        key = "sc_chill_carousel",
+                                        title = "Ночной вайб и Lo-Fi",
+                                        items = scChillSongs,
                                         style = HomeShelfStyle.CAROUSEL,
                                         headerAction = HomeShelfHeaderAction.PLAY_ALL,
                                     ),
@@ -854,71 +934,21 @@ fun HomeScreen(
                 }
 
                 item(key = "home_source_tabs") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        LazyRow(
-                            modifier = Modifier.weight(1f),
-                            contentPadding =
-                                PaddingValues(
-                                    start = 16.dp,
-                                    end = if (selectedSource == HomeSourceTab.SOUNDCLOUD) 8.dp else 16.dp,
-                                ),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(HomeSourceTab.entries) { tab ->
-                                FilterChip(
-                                    selected = selectedSource == tab,
-                                    onClick = {
-                                        selectedSource = tab
-                                        if (tab != HomeSourceTab.SOUNDCLOUD) {
-                                            scSearchExpanded = false
-                                        }
-                                    },
-                                    label = { Text(tab.label) },
-                                )
-                            }
-                        }
-                        AnimatedVisibility(
-                            visible = selectedSource == HomeSourceTab.SOUNDCLOUD,
-                            enter = fadeIn(),
-                            exit = fadeOut(),
-                        ) {
-                            val isSearchActive = scSearchExpanded || scSubmittedQuery.isNotBlank()
-                            Surface(
+                        items(HomeSourceTab.entries) { tab ->
+                            FilterChip(
+                                selected = selectedSource == tab,
                                 onClick = {
-                                    if (scSearchExpanded && scQuery.isBlank() && scSubmittedQuery.isBlank()) {
+                                    selectedSource = tab
+                                    if (tab != HomeSourceTab.SOUNDCLOUD) {
                                         scSearchExpanded = false
-                                        keyboardController?.hide()
-                                    } else {
-                                        scSearchExpanded = !scSearchExpanded
-                                        if (!scSearchExpanded) keyboardController?.hide()
                                     }
                                 },
-                                shape = CircleShape,
-                                color =
-                                    if (isSearchActive) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    },
-                                contentColor =
-                                    if (isSearchActive) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                modifier = Modifier.padding(end = 16.dp).size(36.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = MetrolistIcons.Outlined.Search,
-                                        contentDescription = "Поиск в SoundCloud",
-                                        modifier = Modifier.size(19.dp),
-                                    )
-                                }
-                            }
+                                label = { Text(tab.label) },
+                            )
                         }
                     }
                 }
@@ -964,6 +994,68 @@ fun HomeScreen(
                         }
                     }
                 } else if (selectedSource == HomeSourceTab.SOUNDCLOUD) {
+                    item(key = "sc_quick_actions") {
+                        val quickTags =
+                            remember {
+                                listOf(
+                                    "Ремиксы" to "remix edit",
+                                    "Фонк" to "phonk drift",
+                                    "Электроника" to "electronic house",
+                                    "Хип-хоп" to "hip hop rap",
+                                    "Lo-Fi" to "lofi chill",
+                                )
+                            }
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            item(key = "sc_chip_search") {
+                                FilterChip(
+                                    selected = scSearchExpanded || (scSubmittedQuery.isNotBlank() && scActiveTag == null),
+                                    onClick = {
+                                        if (scSearchExpanded && scQuery.isBlank() && scSubmittedQuery.isBlank()) {
+                                            scSearchExpanded = false
+                                            keyboardController?.hide()
+                                        } else {
+                                            scSearchExpanded = !scSearchExpanded
+                                            if (!scSearchExpanded) keyboardController?.hide()
+                                        }
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = MetrolistIcons.Outlined.Search,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    },
+                                    label = { Text("Поиск") },
+                                )
+                            }
+                            items(quickTags, key = { it.first }) { (tagLabel, tagQuery) ->
+                                val isTagSelected = scActiveTag == tagLabel
+                                FilterChip(
+                                    selected = isTagSelected,
+                                    onClick = {
+                                        if (isTagSelected) {
+                                            scActiveTag = null
+                                            scQuery = ""
+                                            scSubmittedQuery = ""
+                                            scSearchResults = emptyList()
+                                            scError = null
+                                        } else {
+                                            scActiveTag = tagLabel
+                                            scSearchExpanded = false
+                                            scQuery = tagQuery
+                                            keyboardController?.hide()
+                                            runSoundCloudSearch(tagQuery)
+                                        }
+                                    },
+                                    label = { Text(tagLabel) },
+                                )
+                            }
+                        }
+                    }
                     if (scSearchExpanded || scLoading || !scError.isNullOrBlank()) {
                         item(key = "sc_search_bar") {
                             Column(
@@ -1013,6 +1105,7 @@ fun HomeScreen(
                                                     keyboardActions =
                                                         KeyboardActions(
                                                             onSearch = {
+                                                                scActiveTag = null
                                                                 keyboardController?.hide()
                                                                 runSoundCloudSearch()
                                                             },
@@ -1026,6 +1119,7 @@ fun HomeScreen(
                                             IconButton(
                                                 onClick = {
                                                     if (scQuery.isNotBlank()) {
+                                                        scActiveTag = null
                                                         scQuery = ""
                                                         scSubmittedQuery = ""
                                                         scSearchResults = emptyList()
@@ -1113,6 +1207,7 @@ fun HomeScreen(
                                     }
                                     IconButton(
                                         onClick = {
+                                            scActiveTag = null
                                             scQuery = ""
                                             scSubmittedQuery = ""
                                             scSearchResults = emptyList()
@@ -1271,18 +1366,10 @@ fun HomeScreen(
                         isRefreshing = true
                         viewModel.shared.refresh { isRefreshing = false }
                     } else if (selectedSource == HomeSourceTab.SOUNDCLOUD) {
-                        if (scSubmittedQuery.isNotBlank()) runSoundCloudSearch(scQuery)
-                        else {
-                            scTopSongs = emptyList()
-                            scTrendingSongs = emptyList()
-                            scLoading = true
-                            scope.launch {
-                                soundCloudProvider.fetchCharts(limit = 20).onSuccess { (top, trend) ->
-                                    scTopSongs = top.map(ExternalCatalogTrack::toSongItem).distinctBy(SongItem::id)
-                                    scTrendingSongs = trend.map(ExternalCatalogTrack::toSongItem).distinctBy(SongItem::id)
-                                }
-                                scLoading = false
-                            }
+                        if (scSubmittedQuery.isNotBlank()) {
+                            runSoundCloudSearch(scQuery)
+                        } else {
+                            reloadSoundCloudCharts()
                         }
                     } else {
                         CustomHomeShelvesBridge.requestLoad(force = true)

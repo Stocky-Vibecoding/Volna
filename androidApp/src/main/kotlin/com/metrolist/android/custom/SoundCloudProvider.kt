@@ -21,6 +21,32 @@ private data class SoundCloudTranscoding(
     val trackAuthorization: String? = null,
 )
 
+data class SoundCloudHomeFeed(
+    val top: List<ExternalCatalogTrack> = emptyList(),
+    val trending: List<ExternalCatalogTrack> = emptyList(),
+    val remixes: List<ExternalCatalogTrack> = emptyList(),
+    val electronic: List<ExternalCatalogTrack> = emptyList(),
+    val hipHop: List<ExternalCatalogTrack> = emptyList(),
+)
+
+data class SoundCloudHomeFeed(
+    val trending: List<ExternalCatalogTrack> = emptyList(),
+    val topChart: List<ExternalCatalogTrack> = emptyList(),
+    val remixes: List<ExternalCatalogTrack> = emptyList(),
+    val electronicPhonk: List<ExternalCatalogTrack> = emptyList(),
+    val hipHop: List<ExternalCatalogTrack> = emptyList(),
+    val chillNight: List<ExternalCatalogTrack> = emptyList(),
+) {
+    val isEmpty: Boolean
+        get() =
+            trending.isEmpty() &&
+                topChart.isEmpty() &&
+                remixes.isEmpty() &&
+                electronicPhonk.isEmpty() &&
+                hipHop.isEmpty() &&
+                chillNight.isEmpty()
+}
+
 /**
  * Автономный клиент SoundCloud (API v2) без необходимости входа:
  * - Автоматически извлекает свежий `client_id` из веб-бандлов soundcloud.com и кэширует его;
@@ -58,33 +84,73 @@ class SoundCloudProvider(
             }
         }
 
-    suspend fun fetchCharts(
-        limit: Int = 24,
-    ): Result<Pair<List<ExternalCatalogTrack>, List<ExternalCatalogTrack>>> =
+    suspend fun fetchHomeFeed(
+        limit: Int = 20,
+    ): Result<SoundCloudHomeFeed> =
         withContext(Dispatchers.IO) {
             runWithClientId { clientId ->
                 coroutineScope {
-                    val topTask =
-                        async(Dispatchers.IO) {
-                            fetchChartKind(kind = "top", limit = limit, clientId = clientId)
-                        }
                     val trendingTask =
                         async(Dispatchers.IO) {
-                            fetchChartKind(kind = "trending", limit = limit, clientId = clientId)
+                            val primary = fetchChartKind(kind = "trending", genre = "all-music", limit = limit, clientId = clientId)
+                            if (primary.size >= 6) primary else searchInternal("trending hits", limit = limit, clientId = clientId)
                         }
-                    val top = topTask.await()
-                    val trending = trendingTask.await()
-                    if (top.isEmpty() && trending.isEmpty()) {
-                        // Резерв, если SoundCloud ограничил /charts в регионе: берём свежие трендовые выборки через поиск
-                        val fallbackTop = searchInternal("remix 2025", limit = limit, clientId = clientId)
-                        val fallbackTrend = searchInternal("phonk electronic", limit = limit, clientId = clientId)
-                        fallbackTop to fallbackTrend
-                    } else {
-                        top to trending
-                    }
+                    val topTask =
+                        async(Dispatchers.IO) {
+                            val primary = fetchChartKind(kind = "top", genre = "all-music", limit = limit, clientId = clientId)
+                            if (primary.size >= 6) {
+                                primary
+                            } else {
+                                val pop = fetchChartKind(kind = "trending", genre = "pop", limit = limit, clientId = clientId)
+                                if (pop.size >= 6) pop else searchInternal("top hits 2026", limit = limit, clientId = clientId)
+                            }
+                        }
+                    val remixesTask =
+                        async(Dispatchers.IO) {
+                            searchInternal("remix edit", limit = limit, clientId = clientId)
+                        }
+                    val electronicTask =
+                        async(Dispatchers.IO) {
+                            val primary = fetchChartKind(kind = "trending", genre = "electronic", limit = limit, clientId = clientId)
+                            if (primary.size >= 6) primary else searchInternal("phonk house electronic", limit = limit, clientId = clientId)
+                        }
+                    val hipHopTask =
+                        async(Dispatchers.IO) {
+                            val primary = fetchChartKind(kind = "trending", genre = "hiphoprap", limit = limit, clientId = clientId)
+                            if (primary.size >= 6) primary else searchInternal("hip hop rap", limit = limit, clientId = clientId)
+                        }
+                    val chillTask =
+                        async(Dispatchers.IO) {
+                            searchInternal("lofi chill night vibe", limit = limit, clientId = clientId)
+                        }
+
+                    val seen = HashSet<String>()
+                    fun dedup(list: List<ExternalCatalogTrack>): List<ExternalCatalogTrack> =
+                        list.filter { seen.add(it.externalId) }
+
+                    val trending = dedup(trendingTask.await())
+                    val topChart = dedup(topTask.await())
+                    val remixes = dedup(remixesTask.await())
+                    val electronic = dedup(electronicTask.await())
+                    val hipHop = dedup(hipHopTask.await())
+                    val chill = dedup(chillTask.await())
+
+                    SoundCloudHomeFeed(
+                        trending = trending,
+                        topChart = topChart,
+                        remixes = remixes,
+                        electronicPhonk = electronic,
+                        hipHop = hipHop,
+                        chillNight = chill,
+                    )
                 }
             }
         }
+
+    suspend fun fetchCharts(
+        limit: Int = 24,
+    ): Result<Pair<List<ExternalCatalogTrack>, List<ExternalCatalogTrack>>> =
+        fetchHomeFeed(limit = limit).map { feed -> feed.topChart to feed.trending }
 
     suspend fun resolveStream(
         scTrackId: String,
@@ -176,11 +242,12 @@ class SoundCloudProvider(
 
     private suspend fun fetchChartKind(
         kind: String,
+        genre: String = "all-music",
         limit: Int,
         clientId: String,
     ): List<ExternalCatalogTrack> {
         val url =
-            "$API_V2/charts?kind=$kind&genre=soundcloud%3Agenres%3Aall-music&high_tier_only=false&limit=${limit.coerceIn(5, 40)}&client_id=$clientId"
+            "$API_V2/charts?kind=$kind&genre=soundcloud%3Agenres%3A$genre&high_tier_only=false&limit=${limit.coerceIn(5, 40)}&client_id=$clientId"
         val resp = CustomHttp.get(url = url, headers = WEB_HEADERS, timeoutMs = 9_000)
         if (resp.code == 401 || resp.code == 403) throw ClientIdExpiredException()
         if (!resp.isSuccess) return emptyList()
