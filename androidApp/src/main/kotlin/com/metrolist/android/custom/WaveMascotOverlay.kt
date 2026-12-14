@@ -1582,7 +1582,7 @@ fun WaveHomeScreen(
                         AnimatedWaveMascotStage(
                             isPlaying = isPlaying,
                             isGenerating = isGenerating,
-                            mascotMode = cfg.mascotMode,
+                            showMascot = cfg.mascotEnabled,
                             isStageVisible = isMascotVideoActive,
                             speechBubbleText = activeBubbleText,
                             onSpeechBubbleClick = ::refreshMascotPhraseOnTap,
@@ -1611,7 +1611,7 @@ fun WaveHomeScreen(
                     AnimatedWaveMascotStage(
                         isPlaying = isPlaying,
                         isGenerating = isGenerating,
-                        mascotMode = cfg.mascotMode,
+                        showMascot = cfg.mascotEnabled,
                         isStageVisible = isMascotVideoActive,
                         speechBubbleText = activeBubbleText,
                         onSpeechBubbleClick = ::refreshMascotPhraseOnTap,
@@ -2007,7 +2007,6 @@ private fun ReturnToWavePillButton(
 private fun LiveMascotVideoLayer(
     isPlaying: Boolean,
     isStageVisible: Boolean,
-    emiliaMode: Boolean = false,
     bassEnergyProvider: () -> Float,
     modifier: Modifier = Modifier,
 ) {
@@ -2018,7 +2017,6 @@ private fun LiveMascotVideoLayer(
     val sleepRes = CustomMascotAssets.sleepVideoResId
     val wakeRes = CustomMascotAssets.wakeVideoResId
     val awakeRes = CustomMascotAssets.awakeVideoResId
-    val danceResIds = CustomMascotAssets.danceVideoResIds
 
     fun rawUri(resId: Int): Uri = Uri.parse("android.resource://${context.packageName}/$resId")
 
@@ -2105,13 +2103,7 @@ private fun LiveMascotVideoLayer(
                 ) {
                     if (isInWakeTransition && exoPlayer.currentMediaItemIndex > 0) {
                         isInWakeTransition = false
-                        val activeDanceLoops = if (emiliaMode) danceResIds else emptyList()
-                        if (activeDanceLoops.size > 1) {
-                            exoPlayer.setMediaItems(activeDanceLoops.map { MediaItem.fromUri(rawUri(it)) }, false)
-                            exoPlayer.repeatMode = Player.REPEAT_MODE_ALL
-                        } else {
-                            exoPlayer.repeatMode = Player.REPEAT_MODE_ONE
-                        }
+                        exoPlayer.repeatMode = Player.REPEAT_MODE_ONE
                     }
                 }
             }
@@ -2143,31 +2135,26 @@ private fun LiveMascotVideoLayer(
         exoPlayer.playWhenReady = shouldRenderVideo
     }
 
-    LaunchedEffect(isPlaying, sleepRes, wakeRes, awakeRes, emiliaMode, danceResIds) {
+    LaunchedEffect(isPlaying, sleepRes, wakeRes, awakeRes) {
         val previous = wasPlaying
         wasPlaying = isPlaying
 
         if (isPlaying) {
-            val activeDanceLoops = if (emiliaMode) danceResIds else emptyList()
-            val primaryLoop = activeDanceLoops.firstOrNull() ?: awakeRes.takeIf { it != 0 } ?: wakeRes.takeIf { it != 0 } ?: sleepRes
-            if (previous == false && wakeRes != 0 && primaryLoop != 0) {
+            val loopTarget = awakeRes.takeIf { it != 0 } ?: wakeRes.takeIf { it != 0 } ?: sleepRes
+            if (previous == false && wakeRes != 0 && awakeRes != 0) {
                 isInWakeTransition = true
                 exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
                 exoPlayer.setMediaItems(
                     listOf(
                         MediaItem.fromUri(rawUri(wakeRes)),
-                        MediaItem.fromUri(rawUri(primaryLoop)),
+                        MediaItem.fromUri(rawUri(awakeRes)),
                     ),
                     true,
                 )
-            } else if (activeDanceLoops.size > 1) {
-                isInWakeTransition = false
-                exoPlayer.repeatMode = Player.REPEAT_MODE_ALL
-                exoPlayer.setMediaItems(activeDanceLoops.map { MediaItem.fromUri(rawUri(it)) }, true)
-            } else if (primaryLoop != 0) {
+            } else if (loopTarget != 0) {
                 isInWakeTransition = false
                 exoPlayer.repeatMode = Player.REPEAT_MODE_ONE
-                exoPlayer.setMediaItem(MediaItem.fromUri(rawUri(primaryLoop)))
+                exoPlayer.setMediaItem(MediaItem.fromUri(rawUri(loopTarget)))
             }
             exoPlayer.prepare()
             exoPlayer.playWhenReady = shouldRenderVideo
@@ -2184,7 +2171,7 @@ private fun LiveMascotVideoLayer(
         }
     }
 
-    LaunchedEffect(shouldRenderVideo, isPlaying, isInWakeTransition, emiliaMode) {
+    LaunchedEffect(shouldRenderVideo, isPlaying, isInWakeTransition) {
         if (!shouldRenderVideo || !isPlaying || isInWakeTransition) {
             exoPlayer.setPlaybackSpeed(1f)
             return@LaunchedEffect
@@ -2192,17 +2179,12 @@ private fun LiveMascotVideoLayer(
         var lastAppliedSpeed = 1f
         while (isActive) {
             val energy = currentBassProvider().coerceIn(0f, 1f)
-            val targetSpeed =
-                if (emiliaMode) {
-                    (0.92f + energy * 0.48f).coerceIn(0.88f, 1.42f)
-                } else {
-                    (0.90f + energy * 0.30f).coerceIn(0.88f, 1.22f)
-                }
-            if (abs(targetSpeed - lastAppliedSpeed) >= 0.035f) {
+            val targetSpeed = (0.90f + energy * 0.30f).coerceIn(0.88f, 1.22f)
+            if (abs(targetSpeed - lastAppliedSpeed) >= 0.04f) {
                 exoPlayer.setPlaybackSpeed(targetSpeed)
                 lastAppliedSpeed = targetSpeed
             }
-            delay(if (emiliaMode) 140L else 220L)
+            delay(220L)
         }
     }
 
@@ -2240,7 +2222,7 @@ private fun LiveMascotVideoLayer(
 private fun AnimatedWaveMascotStage(
     isPlaying: Boolean,
     isGenerating: Boolean,
-    mascotMode: MascotMode,
+    showMascot: Boolean,
     isStageVisible: Boolean,
     speechBubbleText: String?,
     onSpeechBubbleClick: () -> Unit,
@@ -2249,15 +2231,12 @@ private fun AnimatedWaveMascotStage(
     onClick: () -> Unit,
     onDoubleClick: () -> Unit = {},
 ) {
-    val showMascot = mascotMode != MascotMode.OFF
-    val isEmiliaMode = mascotMode == MascotMode.EMILIA
     val primaryColor = MaterialTheme.colorScheme.primary
     val tertiaryColor = MaterialTheme.colorScheme.tertiary
     val containerColor = MaterialTheme.colorScheme.primaryContainer
     val onContainerColor = MaterialTheme.colorScheme.onPrimaryContainer
 
     val bassEnergy = remember { mutableFloatStateOf(0f) }
-    val midEnergy = remember { mutableFloatStateOf(0f) }
     val beatKick = remember { mutableFloatStateOf(0f) }
     val eqBars = remember { FloatArray(28) }
     val eqTick = remember { mutableLongStateOf(0L) }
@@ -2307,16 +2286,8 @@ private fun AnimatedWaveMascotStage(
                             (levels.getOrElse(1) { 0f } * 0.35f) +
                             (levels.getOrElse(2) { 0f } * 0.20f)
                     ).coerceIn(0f, 1f)
-                val rawMid =
-                    (
-                        (levels.getOrElse(3) { rawBass } * 0.35f) +
-                            (levels.getOrElse(4) { rawBass } * 0.35f) +
-                            (levels.getOrElse(5) { rawBass } * 0.30f)
-                    ).coerceIn(0f, 1f)
                 bassEnergy.floatValue =
                     if (rawBass > bassEnergy.floatValue) rawBass else (bassEnergy.floatValue * 0.76f + rawBass * 0.24f)
-                midEnergy.floatValue =
-                    if (rawMid > midEnergy.floatValue) rawMid else (midEnergy.floatValue * 0.78f + rawMid * 0.22f)
 
                 val delta = (rawBass - avgBass).coerceAtLeast(0f)
                 avgBass = avgBass * 0.88f + rawBass * 0.12f
@@ -2460,23 +2431,6 @@ private fun AnimatedWaveMascotStage(
                     center = center,
                 )
 
-                if (isEmiliaMode) {
-                    val shockR = maxR * (0.64f + kick * 0.26f + energy * 0.08f)
-                    drawCircle(
-                        color = primaryColor.copy(alpha = (0.12f + kick * 0.38f).coerceIn(0.08f, 0.55f)),
-                        radius = shockR,
-                        center = center,
-                        style = Stroke(width = (1.6.dp + (kick * 2f).dp).toPx()),
-                    )
-                    val innerAuraR = maxR * (0.50f + energy * 0.12f)
-                    drawCircle(
-                        color = tertiaryColor.copy(alpha = (0.10f + energy * 0.25f).coerceIn(0.06f, 0.40f)),
-                        radius = innerAuraR,
-                        center = center,
-                        style = Stroke(width = 1.2.dp.toPx()),
-                    )
-                }
-
                 val barCount = eqBars.size
                 val innerRingR = maxR * (0.62f + kick * 0.03f)
                 val maxBarLen = maxR * 0.24f
@@ -2532,57 +2486,13 @@ private fun AnimatedWaveMascotStage(
                             .size(width = stageSize * 0.98f, height = stageSize * 0.84f)
                             .graphicsLayer {
                                 val pulse = bassEnergy.floatValue.coerceIn(0f, 1f)
-                                val mids = midEnergy.floatValue.coerceIn(0f, 1f)
                                 val kick = beatKick.floatValue.coerceIn(0f, 1f)
-                                val sway = headSwayPhase.value
-                                val breath = breathPhase.value
-                                cameraDistance = 14f * density
-
-                                if (isEmiliaMode && isStageVisible) {
-                                    if (isPlaying) {
-                                        val beatDir = if (kickCounter.intValue % 2 == 0) 1f else -1f
-                                        val motif = (kickCounter.intValue / 4) % 4
-                                        val swayBoost = if (motif == 2) 1.35f else 1.0f
-                                        val hopBoost = if (motif == 1 || motif == 3) 1.30f else 1.0f
-                                        translationY = (kick * 11.dp.toPx() * hopBoost) - (mids * 5.dp.toPx())
-                                        translationX = sway * (9.dp.toPx() * swayBoost * (0.45f + pulse * 0.8f))
-                                        rotationZ = sway * (3.6f + pulse * 4.2f) * swayBoost + beatDir * kick * 2.8f
-                                        rotationY = sway * (6.5f + mids * 5.5f)
-                                        rotationX = kick * 5.0f - mids * 2.0f
-                                        scaleX = (1.02f + kick * 0.060f + pulse * 0.024f) * (1f + sway * 0.015f)
-                                        scaleY = (1.02f - kick * 0.050f + mids * 0.030f) * (1f - sway * 0.012f)
-                                    } else {
-                                        translationY = 2.dp.toPx() - breath * 2.5.dp.toPx()
-                                        translationX = 0f
-                                        rotationZ = -1.4f + breath * 1.2f
-                                        rotationY = 0f
-                                        rotationX = 0f
-                                        scaleX = 1f + breath * 0.012f
-                                        scaleY = 1f + breath * 0.020f
-                                    }
-                                } else if (isPlaying && isStageVisible) {
-                                    val beatDir = if (kickCounter.intValue % 2 == 0) 1f else -1f
-                                    translationY = (kick * 6.dp.toPx()) + (pulse * 1.5.dp.toPx())
-                                    translationX = sway * (3.dp.toPx() * (0.35f + pulse))
-                                    rotationZ = sway * (1.8f + pulse * 2.2f) + beatDir * kick * 1.2f
-                                    rotationY = 0f
-                                    rotationX = 0f
-                                    scaleX = 1f + kick * 0.030f + pulse * 0.015f
-                                    scaleY = 1f - kick * 0.024f + pulse * 0.015f
-                                } else if (isStageVisible) {
-                                    translationY = 2.dp.toPx() - breath * 2.dp.toPx()
-                                    translationX = 0f
-                                    rotationZ = -1.2f + breath * 0.8f
-                                    rotationY = 0f
-                                    rotationX = 0f
-                                    scaleX = 1f + breath * 0.010f
-                                    scaleY = 1f + breath * 0.016f
+                                if (isPlaying && isStageVisible) {
+                                    translationY = (kick * 7.dp.toPx()) + (pulse * 1.5.dp.toPx())
+                                    scaleX = 1f + kick * 0.025f
+                                    scaleY = 1f - kick * 0.022f
                                 } else {
                                     translationY = 0f
-                                    translationX = 0f
-                                    rotationZ = 0f
-                                    rotationY = 0f
-                                    rotationX = 0f
                                     scaleX = 1f
                                     scaleY = 1f
                                 }
@@ -2591,7 +2501,6 @@ private fun AnimatedWaveMascotStage(
                     LiveMascotVideoLayer(
                         isPlaying = isPlaying,
                         isStageVisible = isStageVisible,
-                        emiliaMode = isEmiliaMode,
                         bassEnergyProvider = { bassEnergy.floatValue },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -3123,7 +3032,7 @@ private fun WaveFilterSheetContent(
         }
 
         if (!config.waveAutoPivotEnabled) {
-            if (config.mascotMode == MascotMode.OFF) {
+            if (!config.mascotEnabled) {
                 OutlinedButton(
                     enabled = !isGenerating,
                     onClick = onPivotWave,
@@ -3320,7 +3229,6 @@ fun CustomEngineSettingsContent(
     var showTelegramTracksSheet by remember { mutableStateOf(false) }
     var showLocalBackupSheet by remember { mutableStateOf(false) }
     var showLikeSyncSheet by remember { mutableStateOf(false) }
-    var showMascotModeSheet by remember { mutableStateOf(false) }
     var showSettingsUpdateSheet by remember { mutableStateOf(false) }
     var activeOAuthProvider by remember { mutableStateOf<OAuthProvider?>(null) }
 
@@ -3773,12 +3681,12 @@ fun CustomEngineSettingsContent(
                         ),
                     )
                     add(
-                        Material3SettingsItem(
+                        customSwitchItem(
                             icon = MetrolistIcons.Outlined.PlayArrow,
-                            title = { Text("Режим маскота") },
-                            description = { Text(cfg.mascotMode.description) },
-                            trailingContent = { ValuePillBadge(cfg.mascotMode.label) },
-                            onClick = { showMascotModeSheet = true },
+                            title = "Анимированный маскот",
+                            description = "Отображать маскота и реакции на экране «Волны»",
+                            checked = cfg.mascotEnabled,
+                            onCheckedChange = { v -> configStore.update { it.copy(mascotEnabled = v) } },
                         ),
                     )
                 },
@@ -3926,83 +3834,6 @@ fun CustomEngineSettingsContent(
                     ),
                 ),
         )
-        }
-    }
-
-    if (showMascotModeSheet) {
-        val sheetState =
-            rememberModalSheetState(
-                initialValue = SheetValue.Hidden,
-                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-            )
-        AdaptiveModalBottomSheet(
-            onDismissRequest = { showMascotModeSheet = false },
-            sheetState = sheetState,
-        ) {
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = "Режим маскота",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "Выбери стиль отображения маскота на экране «Моя волна»:",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                MascotMode.entries.forEach { mode ->
-                    val selected = cfg.mascotMode == mode
-                    Surface(
-                        onClick = {
-                            configStore.update {
-                                it.copy(
-                                    mascotMode = mode,
-                                    mascotEnabled = mode != MascotMode.OFF,
-                                )
-                            }
-                            showMascotModeSheet = false
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color =
-                            if (selected) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
-                        border =
-                            if (selected) {
-                                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
-                            } else {
-                                null
-                            },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = mode.label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = mode.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-            }
         }
     }
 

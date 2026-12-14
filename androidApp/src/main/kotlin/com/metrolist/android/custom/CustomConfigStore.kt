@@ -48,10 +48,6 @@ object CustomMascotAssets {
         private set
 
     @Volatile
-    var danceVideoResIds: List<Int> = emptyList()
-        private set
-
-    @Volatile
     var fallbackCoverUri: String? = null
         private set
 
@@ -76,10 +72,6 @@ object CustomMascotAssets {
         sleepVideoResId = res.getIdentifier("mascot_sleep", "raw", pkg)
         wakeVideoResId = res.getIdentifier("mascot_wake", "raw", pkg)
         awakeVideoResId = res.getIdentifier("mascot_awake", "raw", pkg)
-        danceVideoResIds =
-            (1..4)
-                .map { idx -> res.getIdentifier("mascot_dance_$idx", "raw", pkg) }
-                .filter { it != 0 }
         val customTrackCoverId = res.getIdentifier("volna_track_cover", "drawable", pkg)
         val fallbackId = if (customTrackCoverId != 0) customTrackCoverId else girlId
         val fallback = if (fallbackId != 0) "android.resource://$pkg/$fallbackId" else null
@@ -237,15 +229,6 @@ enum class NeonColorMode(
     CRIMSON("Алый"),
 }
 
-enum class MascotMode(
-    val label: String,
-    val description: String,
-) {
-    OFF("Выкл", "Маскот скрыт — только кнопка запуска и эквалайзер"),
-    CLASSIC("Как сейчас", "Спокойный классический маскот с мягким покачиванием"),
-    EMILIA("Активный (как Эмилия)", "Живые энергичные движения в бит, быстрый отклик на бас и смена танцевальных циклов"),
-}
-
 data class CustomAppConfig(
     val localAccountName: String = "Локальный профиль",
     val useLocalAccountOnly: Boolean = true,
@@ -272,7 +255,6 @@ data class CustomAppConfig(
     val lastTelegramBackupMs: Long = 0L,
     val useWaveAsHome: Boolean = true,
     val mascotEnabled: Boolean = true,
-    val mascotMode: MascotMode = MascotMode.CLASSIC,
     val mascotFolderUri: String = "",
     val waveCrossfadeEnabled: Boolean = true,
     val waveCrossfadeDurationSec: Int = 3,
@@ -1128,8 +1110,7 @@ class CustomConfigStore(
             put("telegramAvatarPath", cfg.telegramAvatarPath)
             put("lastTelegramBackupMs", cfg.lastTelegramBackupMs)
             put("useWaveAsHome", cfg.useWaveAsHome)
-            put("mascotEnabled", cfg.mascotMode != MascotMode.OFF)
-            put("mascotMode", cfg.mascotMode.name)
+            put("mascotEnabled", cfg.mascotEnabled)
             put("mascotFolderUri", cfg.mascotFolderUri)
             put("waveCrossfadeEnabled", cfg.waveCrossfadeEnabled)
             put("waveCrossfadeDurationSec", cfg.waveCrossfadeDurationSec)
@@ -1422,20 +1403,7 @@ class CustomConfigStore(
             telegramAvatarPath = obj.optString("telegramAvatarPath", ""),
             lastTelegramBackupMs = obj.optLong("lastTelegramBackupMs", 0L).coerceAtLeast(0L),
             useWaveAsHome = obj.optBoolean("useWaveAsHome", defaults.useWaveAsHome),
-            mascotEnabled =
-                if (obj.has("mascotMode")) {
-                    enumByName(obj.optString("mascotMode"), defaults.mascotMode) != MascotMode.OFF
-                } else {
-                    obj.optBoolean("mascotEnabled", defaults.mascotEnabled)
-                },
-            mascotMode =
-                if (obj.has("mascotMode")) {
-                    enumByName(obj.optString("mascotMode"), defaults.mascotMode)
-                } else if (!obj.optBoolean("mascotEnabled", defaults.mascotEnabled)) {
-                    MascotMode.OFF
-                } else {
-                    MascotMode.CLASSIC
-                },
+            mascotEnabled = obj.optBoolean("mascotEnabled", defaults.mascotEnabled),
             mascotFolderUri = obj.optString("mascotFolderUri", defaults.mascotFolderUri),
             waveCrossfadeEnabled = obj.optBoolean("waveCrossfadeEnabled", defaults.waveCrossfadeEnabled),
             waveCrossfadeDurationSec = obj.optInt("waveCrossfadeDurationSec", defaults.waveCrossfadeDurationSec).coerceIn(2, 4),
