@@ -82,7 +82,7 @@ jobs:
           chmod +x gradlew
           ./gradlew :androidApp:assembleCustomRelease
 
-      - name: Package APK files
+      - name: Package APK file
         run: |
           APK_SRC=$(find androidApp/build/outputs/apk/customRelease -type f -name "*.apk" | head -n 1)
           if [ -z "$APK_SRC" ]; then
@@ -91,7 +91,6 @@ jobs:
           fi
           APP_VERSION=$(grep -E '^appVersion=' gradle.properties | cut -d'=' -f2 | tr -d '\r')
           mkdir -p dist
-          cp "$APK_SRC" "dist/Volna.apk"
           cp "$APK_SRC" "dist/Volna-v${APP_VERSION}.apk"
           echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
           ls -lh dist/
@@ -146,7 +145,7 @@ jobs:
             echo "${CHANGES}"
             echo ""
             echo "### Установка"
-            echo "1. Скачай \`Volna.apk\` (или \`Volna-v${APP_VERSION}.apk\`) ниже и установи на Android 7.0+."
+            echo "1. Скачай \`Volna-v${APP_VERSION}.apk\` ниже и установи на Android 7.0+."
             echo "2. Обновление ставится прямо поверх предыдущей версии **Volna** с сохранением всех данных."
             echo ""
             echo "---"
@@ -156,10 +155,10 @@ jobs:
           } > release_notes.md
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "dist/Volna.apk" "dist/Volna-v${APP_VERSION}.apk" --clobber
+            gh release upload "$TAG" "dist/Volna-v${APP_VERSION}.apk" --clobber
             gh release edit "$TAG" --title "$TITLE" --notes-file release_notes.md --latest
           else
-            gh release create "$TAG" "dist/Volna.apk" "dist/Volna-v${APP_VERSION}.apk" \
+            gh release create "$TAG" "dist/Volna-v${APP_VERSION}.apk" \
               --title "$TITLE" \
               --notes-file release_notes.md \
               --latest

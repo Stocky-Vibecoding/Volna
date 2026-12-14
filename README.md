@@ -37,7 +37,7 @@
 
 ## Установка и перенос данных
 
-1. Перейди в раздел **[Releases](https://github.com/Stocky-Vibecoding/Volna/releases/latest)** и скачай `Volna.apk` (или `Volna-v1.0.0.apk`).
+1. Перейди в раздел **[Releases](https://github.com/Stocky-Vibecoding/Volna/releases/latest)** и скачай актуальный `Volna-v*.apk`.
 2. Установи на Android 7.0+ (`com.stocky.volna` ставится отдельно и не конфликтует с другими плеерами).
 3. Если переезжаешь со старой сборки Metrolist++ — просто экспортируй `.json` бэкап там и загрузи его в настройках **Volna** (лайки, вкус, настройки и скробблы перенесутся автоматически).
 
