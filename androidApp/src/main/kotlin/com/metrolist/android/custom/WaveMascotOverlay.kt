@@ -859,6 +859,7 @@ fun WaveHomeScreen(
     var lastPhraseSongId by remember { mutableStateOf<String?>(null) }
     var waveGenJob by remember { mutableStateOf<Job?>(null) }
     var phraseRefreshJob by remember { mutableStateOf<Job?>(null) }
+    var transientBubbleJob by remember { mutableStateOf<Job?>(null) }
     var showWaveSettingsSheet by remember { mutableStateOf(false) }
     var showSourcePickerSheet by remember { mutableStateOf(false) }
     var pivotPulseTrigger by remember { mutableIntStateOf(0) }
@@ -966,8 +967,25 @@ fun WaveHomeScreen(
             }
     }
 
-    fun regenerateWave() {
+    fun showTransientBubble(
+        text: String,
+        durationMs: Long = 3_800L,
+    ) {
+        transientBubbleJob?.cancel()
+        eventBubbleText = text
+        transientBubbleJob =
+            scope.launch {
+                delay(durationMs)
+                if (eventBubbleText == text) {
+                    eventBubbleText = null
+                }
+            }
+    }
+
+    fun regenerateWave(showAppliedFeedback: Boolean = false) {
         val conn = playerConnection ?: return
+        transientBubbleJob?.cancel()
+        eventBubbleText = null
         val startSongId = currentSong?.id
         val startQueueTitle = conn.queueTitle.value
         val excludeCurrent = setOfNotNull(startSongId)
@@ -1060,7 +1078,7 @@ fun WaveHomeScreen(
                 var earlyStarted = hasInstantSeed || keepCurrentPlaying
                 aiWaveEngine
                     .generateWaveSongs(
-                        backgroundLabel = hasInstantSeed || keepCurrentPlaying,
+                        backgroundLabel = false,
                         excludeIds = effectiveExclude,
                         excludeTrackKeys = effectiveExcludeKeys,
                         recentQueueLabels = currentQueueLabels,
@@ -1089,11 +1107,17 @@ fun WaveHomeScreen(
                             if (canApplyWaveToPlayer()) {
                                 conn.replaceUpcomingWaveQueue(fresh, promoteWaveTitle = true)
                                 if (isOfflineNow) conn.markWaveOfflineFallback(true)
+                                if (showAppliedFeedback) {
+                                    showTransientBubble("Волна обновлена — со следующего трека")
+                                }
                             }
                         } else if (earlyStarted) {
                             if (conn.queueTitle.value?.startsWith("Моя волна") == true) {
                                 conn.replaceUpcomingWaveQueue(fresh)
                                 if (isOfflineNow) conn.markWaveOfflineFallback(true)
+                                if (showAppliedFeedback) {
+                                    showTransientBubble("Волна обновлена", durationMs = 2_600L)
+                                }
                             }
                         } else if (canApplyWaveToPlayer()) {
                             conn.playQueue(
@@ -1103,6 +1127,9 @@ fun WaveHomeScreen(
                                 forceStartPlaying = true,
                             )
                             if (isOfflineNow) conn.markWaveOfflineFallback(true)
+                            if (showAppliedFeedback) {
+                                showTransientBubble("Волна обновлена", durationMs = 2_600L)
+                            }
                         }
                     }.onFailure { err ->
                         if (!earlyStarted && canApplyWaveToPlayer()) {
@@ -1119,6 +1146,8 @@ fun WaveHomeScreen(
                             } else {
                                 Toast.makeText(context, err.message ?: "Не удалось обновить волну", Toast.LENGTH_SHORT).show()
                             }
+                        } else if (showAppliedFeedback) {
+                            Toast.makeText(context, err.message ?: "Не удалось обновить волну", Toast.LENGTH_SHORT).show()
                         }
                     }
             }
@@ -1568,7 +1597,7 @@ fun WaveHomeScreen(
                 onUpdate = { transform -> configStore.update(transform) },
                 onApplyOrRefresh = {
                     showWaveSettingsSheet = false
-                    regenerateWave()
+                    regenerateWave(showAppliedFeedback = true)
                 },
                 onPivotWave = {
                     showWaveSettingsSheet = false
@@ -2634,12 +2663,31 @@ private fun WaveFilterSheetContent(
     onStartWarmup: () -> Unit,
     onCancelWarmup: () -> Unit,
 ) {
-    val hasCustomFilters =
-        config.waveSource != WaveSource.GEMINI ||
-            config.waveCharacter != WaveCharacter.DEFAULT ||
-            config.waveEra != WaveEra.ANY ||
-            config.waveLanguage != WaveLanguage.ANY ||
-            config.waveMood != WaveMood.ANY
+    fun waveStateSnapshot(c: CustomAppConfig): List<Any> =
+        when (c.waveSource) {
+            WaveSource.GEMINI ->
+                listOf(c.waveSource, c.waveCharacter, c.waveEra, c.waveLanguage, c.waveMood)
+            WaveSource.YANDEX ->
+                listOf(c.waveSource, c.waveCharacter, WaveEra.ANY, c.waveLanguage, c.waveMood.toYandexMood())
+            WaveSource.VK, WaveSource.YOUTUBE ->
+                listOf(c.waveSource, WaveCharacter.DEFAULT, WaveEra.ANY, WaveLanguage.ANY, WaveMood.ANY)
+        }
+
+    val initialSnapshot = remember { waveStateSnapshot(config) }
+    val hasChanges = waveStateSnapshot(config) != initialSnapshot
+    val hasActiveFilters =
+        when (config.waveSource) {
+            WaveSource.GEMINI ->
+                config.waveCharacter != WaveCharacter.DEFAULT ||
+                    config.waveEra != WaveEra.ANY ||
+                    config.waveLanguage != WaveLanguage.ANY ||
+                    config.waveMood != WaveMood.ANY
+            WaveSource.YANDEX ->
+                config.waveCharacter != WaveCharacter.DEFAULT ||
+                    config.waveLanguage != WaveLanguage.ANY ||
+                    config.waveMood.toYandexMood() != WaveMood.ANY
+            WaveSource.VK, WaveSource.YOUTUBE -> false
+        }
 
     val sourceHint =
         when (config.waveSource) {
@@ -2769,12 +2817,11 @@ private fun WaveFilterSheetContent(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (hasCustomFilters) {
+            if (hasActiveFilters) {
                 OutlinedButton(
                     onClick = {
                         onUpdate {
                             it.copy(
-                                waveSource = WaveSource.GEMINI,
                                 waveCharacter = WaveCharacter.DEFAULT,
                                 waveEra = WaveEra.ANY,
                                 waveLanguage = WaveLanguage.ANY,
@@ -2793,7 +2840,7 @@ private fun WaveFilterSheetContent(
                 modifier = Modifier.weight(1f).height(48.dp),
             ) {
                 Text(
-                    text = if (hasCustomFilters) "Применить" else "Обновить волну",
+                    text = if (hasChanges) "Применить" else "Обновить волну",
                     fontWeight = FontWeight.SemiBold,
                 )
             }
