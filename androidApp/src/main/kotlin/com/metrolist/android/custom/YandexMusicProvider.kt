@@ -474,15 +474,15 @@ class YandexMusicProvider(
                 mapOf("User-Agent" to CLIENT_USER_AGENT, "Accept-Language" to "ru")
             }
         val artistId = lookupArtistId(clean, headers) ?: return emptyList()
-        val tracks =
+        val tracks: List<YandexRotorTrack> =
             try {
                 val resp = CustomHttp.get("$API_BASE/artists/$artistId/brief-info", headers = headers, timeoutMs = 4_000)
                 if (!resp.isSuccess) {
-                    emptyList()
+                    emptyList<YandexRotorTrack>()
                 } else {
                     val result = JSONObject(resp.body).optJSONObject("result")
                     val tracksArr = result?.optJSONArray("popularTracks")
-                    buildList {
+                    buildList<YandexRotorTrack> {
                         if (tracksArr != null) {
                             for (i in 0 until minOf(tracksArr.length(), 12)) {
                                 val item = tracksArr.optJSONObject(i) ?: continue
@@ -540,7 +540,7 @@ class YandexMusicProvider(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                emptyList()
+                emptyList<YandexRotorTrack>()
             }
         if (tracks.isNotEmpty()) {
             if (artistPopularTracksCache.size > 250) artistPopularTracksCache.clear()

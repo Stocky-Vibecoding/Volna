@@ -2487,12 +2487,25 @@ private fun AnimatedWaveMascotStage(
                             .graphicsLayer {
                                 val pulse = bassEnergy.floatValue.coerceIn(0f, 1f)
                                 val kick = beatKick.floatValue.coerceIn(0f, 1f)
+                                val sway = headSwayPhase.value
+                                val breath = breathPhase.value
                                 if (isPlaying && isStageVisible) {
-                                    translationY = (kick * 7.dp.toPx()) + (pulse * 1.5.dp.toPx())
-                                    scaleX = 1f + kick * 0.025f
-                                    scaleY = 1f - kick * 0.022f
+                                    val beatDir = if (kickCounter.intValue % 2 == 0) 1f else -1f
+                                    translationY = (kick * 8.dp.toPx()) + (pulse * 2.dp.toPx())
+                                    translationX = sway * (5.dp.toPx() * (0.4f + pulse))
+                                    rotationZ = sway * (2.4f + pulse * 3.2f) + beatDir * kick * 1.8f
+                                    scaleX = (1f + kick * 0.042f + pulse * 0.02f) * (1f + sway * 0.012f)
+                                    scaleY = (1f - kick * 0.036f + pulse * 0.022f) * (1f - sway * 0.010f)
+                                } else if (isStageVisible) {
+                                    translationY = 3.dp.toPx() - breath * 2.5.dp.toPx()
+                                    translationX = 0f
+                                    rotationZ = -1.5f + breath * 1.0f
+                                    scaleX = 1f + breath * 0.012f
+                                    scaleY = 1f + breath * 0.020f
                                 } else {
                                     translationY = 0f
+                                    translationX = 0f
+                                    rotationZ = 0f
                                     scaleX = 1f
                                     scaleY = 1f
                                 }
@@ -3226,6 +3239,7 @@ fun CustomEngineSettingsContent(
     var showLogsSheet by remember { mutableStateOf(false) }
     var showCleanupSheet by remember { mutableStateOf(false) }
     var showTelegramBackupSheet by remember { mutableStateOf(false) }
+    var showTelegramTracksSheet by remember { mutableStateOf(false) }
     var showLocalBackupSheet by remember { mutableStateOf(false) }
     var showLikeSyncSheet by remember { mutableStateOf(false) }
     var showSettingsUpdateSheet by remember { mutableStateOf(false) }
@@ -4190,6 +4204,7 @@ fun CustomEngineSettingsContent(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val yandexConnected = yandexInput.isNotBlank()
                     val vkConnected = vkInput.isNotBlank()
+                    val tgConnected = tgProfile != null || cfg.telegramUserId != 0L || tgAuthState is TelegramAuthUiState.Authorized
                     val importSources =
                         listOf(
                             Triple("Я.Музыка", yandexConnected) {
@@ -4206,6 +4221,10 @@ fun CustomEngineSettingsContent(
                                 launchLibraryImport("Запускаю импорт из YouTube…") { limit, progress ->
                                     catalogProvider.importYouTubeLikes(limit, progress)
                                 }
+                            },
+                            Triple("Избранное TG", tgConnected) {
+                                showImportSheet = false
+                                showTelegramTracksSheet = true
                             },
                         )
                     importSources.forEach { (label, connected, onImportClick) ->
@@ -4418,6 +4437,318 @@ fun CustomEngineSettingsContent(
         }
     }
 
+    // Шторка импорта аудио-треков и ремиксов из «Избранного» Telegram
+    if (showTelegramTracksSheet) {
+        val sheetState =
+            rememberModalSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            )
+        var scanning by remember { mutableStateOf(true) }
+        var scanError by remember { mutableStateOf<String?>(null) }
+        var candidates by remember { mutableStateOf<List<TelegramSavedAudioCandidate>>(emptyList()) }
+        var editedMeta by remember { mutableStateOf<Map<Long, Pair<String, String>>>(emptyMap()) }
+        var editingCandidate by remember { mutableStateOf<TelegramSavedAudioCandidate?>(null) }
+        var importingMsgId by remember { mutableStateOf<Long?>(null) }
+        var importingAll by remember { mutableStateOf(false) }
+
+        fun reloadSavedAudio() {
+            scanning = true
+            scanError = null
+            scope.launch {
+                val res = TelegramSyncManager.scanSavedMessagesAudioTracks(context, configStore)
+                scanning = false
+                res.onSuccess { list ->
+                    candidates = list
+                }.onFailure { err ->
+                    scanError = err.message ?: "Не удалось просканировать «Избранное»"
+                }
+            }
+        }
+
+        LaunchedEffect(Unit) {
+            reloadSavedAudio()
+        }
+
+        fun formatDuration(sec: Long?): String {
+            if (sec == null || sec <= 0L) return ""
+            val m = sec / 60L
+            val s = sec % 60L
+            return "%d:%02d".format(Locale.US, m, s)
+        }
+
+        AdaptiveModalBottomSheet(
+            onDismissRequest = { if (!importingAll && importingMsgId == null) showTelegramTracksSheet = false },
+            sheetState = sheetState,
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Треки из «Избранного» TG",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    IconButton(
+                        enabled = !scanning && !importingAll && importingMsgId == null,
+                        onClick = ::reloadSavedAudio,
+                    ) {
+                        Icon(
+                            imageVector = MetrolistIcons.Outlined.Refresh,
+                            contentDescription = "Обновить",
+                        )
+                    }
+                }
+                Text(
+                    text = "Показаны только аудио-треки (без голосовых), ещё не добавленные из Telegram. Можно поправить название (✎) и добавить в лайки (+).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                when {
+                    scanning -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        ) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                            Text("Сканирую «Избранное»…", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+
+                    !scanError.isNullOrBlank() -> {
+                        Text(
+                            text = scanError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+
+                    candidates.isEmpty() -> {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Новых треков в «Избранном» не найдено. Перешли туда любой аудиофайл/ремикс и нажми обновить.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(14.dp),
+                            )
+                        }
+                    }
+
+                    else -> {
+                        if (candidates.size > 1) {
+                            Button(
+                                enabled = !importingAll && importingMsgId == null,
+                                onClick = {
+                                    importingAll = true
+                                    scope.launch {
+                                        var addedCount = 0
+                                        val snapshotList = candidates.toList()
+                                        for (cand in snapshotList) {
+                                            importingMsgId = cand.messageId
+                                            val (art, ttl) = editedMeta[cand.messageId] ?: (cand.artist to cand.title)
+                                            val res =
+                                                TelegramSyncManager.importSavedAudioTrack(
+                                                    context = context,
+                                                    configStore = configStore,
+                                                    candidate = cand,
+                                                    customArtist = art,
+                                                    customTitle = ttl,
+                                                    deleteFromSavedMessages = cfg.telegramDeleteImportedAudio,
+                                                )
+                                            if (res.isSuccess) {
+                                                addedCount += 1
+                                                candidates = candidates.filterNot { it.messageId == cand.messageId }
+                                            }
+                                        }
+                                        importingMsgId = null
+                                        importingAll = false
+                                        statusMessage = "Добавлено в лайки из Telegram: $addedCount"
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(if (importingAll) "Добавляю…" else "Добавить все (${candidates.size})")
+                            }
+                        }
+
+                        candidates.forEach { cand ->
+                            val (dispArtist, dispTitle) = editedMeta[cand.messageId] ?: (cand.artist to cand.title)
+                            val isBusyRow = importingMsgId == cand.messageId
+                            val sizeMb =
+                                if (cand.fileSizeBytes > 0L) {
+                                    String.format(Locale.US, "%.1f МБ", cand.fileSizeBytes / (1024.0 * 1024.0))
+                                } else {
+                                    ""
+                                }
+                            val durStr = formatDuration(cand.durationSec)
+                            val metaLine =
+                                listOfNotNull(
+                                    dispArtist.takeIf { it.isNotBlank() },
+                                    durStr.takeIf { it.isNotBlank() },
+                                    sizeMb.takeIf { it.isNotBlank() },
+                                ).joinToString(" • ")
+
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = dispTitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (metaLine.isNotBlank()) {
+                                            Text(
+                                                text = metaLine,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        enabled = !importingAll && importingMsgId == null,
+                                        onClick = { editingCandidate = cand },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = MetrolistIcons.Outlined.Edit,
+                                            contentDescription = "Изменить название",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    if (isBusyRow) {
+                                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                                    } else {
+                                        IconButton(
+                                            enabled = !importingAll && importingMsgId == null,
+                                            onClick = {
+                                                importingMsgId = cand.messageId
+                                                scope.launch {
+                                                    val res =
+                                                        TelegramSyncManager.importSavedAudioTrack(
+                                                            context = context,
+                                                            configStore = configStore,
+                                                            candidate = cand,
+                                                            customArtist = dispArtist,
+                                                            customTitle = dispTitle,
+                                                            deleteFromSavedMessages = cfg.telegramDeleteImportedAudio,
+                                                        )
+                                                    importingMsgId = null
+                                                    res.onSuccess {
+                                                        candidates = candidates.filterNot { it.messageId == cand.messageId }
+                                                        statusMessage = "Добавлено в лайки: $dispArtist — $dispTitle"
+                                                    }.onFailure { err ->
+                                                        statusMessage = "Ошибка: ${err.message}"
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.size(36.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = MetrolistIcons.Filled.Add,
+                                                contentDescription = "Добавить в лайки",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+
+        editingCandidate?.let { editTarget ->
+            val currentPair = editedMeta[editTarget.messageId] ?: (editTarget.artist to editTarget.title)
+            var artistDraft by remember(editTarget.messageId) { mutableStateOf(currentPair.first) }
+            var titleDraft by remember(editTarget.messageId) { mutableStateOf(currentPair.second) }
+            Dialog(onDismissRequest = { editingCandidate = null }) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 380.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "Изменить название трека",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        OutlinedTextField(
+                            value = artistDraft,
+                            onValueChange = { artistDraft = it },
+                            label = { Text("Исполнитель") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = titleDraft,
+                            onValueChange = { titleDraft = it },
+                            label = { Text("Название трека") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(onClick = { editingCandidate = null }) {
+                                Text("Отмена")
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = {
+                                    editedMeta =
+                                        editedMeta + (
+                                            editTarget.messageId to (
+                                                artistDraft.trim().ifBlank { editTarget.artist } to
+                                                    titleDraft.trim().ifBlank { editTarget.title }
+                                                )
+                                            )
+                                    editingCandidate = null
+                                },
+                            ) {
+                                Text("Сохранить")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (showTelegramBackupSheet) {
         val sheetState =
             rememberModalSheetState(
@@ -4602,6 +4933,21 @@ fun CustomEngineSettingsContent(
                                         }
                                     },
                                 ),
+                                Material3SettingsItem(
+                                    title = { Text("Удалять треки из «Избранного» после импорта") },
+                                    description = { Text("Сначала добавляет ремикс в лайки и кэш, затем очищает сообщение в чате") },
+                                    trailingContent = {
+                                        ExpressiveSwitch(
+                                            checked = cfg.telegramDeleteImportedAudio,
+                                            onCheckedChange = { enabled ->
+                                                configStore.update { it.copy(telegramDeleteImportedAudio = enabled) }
+                                            },
+                                        )
+                                    },
+                                    onClick = {
+                                        configStore.update { it.copy(telegramDeleteImportedAudio = !it.telegramDeleteImportedAudio) }
+                                    },
+                                ),
                             ),
                     )
 
@@ -4691,6 +5037,16 @@ fun CustomEngineSettingsContent(
                             },
                         ) {
                             Text("Восстановить")
+                        }
+
+                        OutlinedButton(
+                            enabled = !tgBusy,
+                            onClick = {
+                                showTelegramBackupSheet = false
+                                showTelegramTracksSheet = true
+                            },
+                        ) {
+                            Text("Треки из «Избранного»")
                         }
 
                         TextButton(

@@ -1,9 +1,13 @@
 package com.metrolist.android.custom
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.Log
 import com.metrolist.android.BuildConfig
+import com.metrolist.shared.model.ArtistTiny
+import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.state.SongLikeState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +82,23 @@ data class TelegramBackupDownloadResult(
     val fileName: String,
     val rawJson: String,
     val messageDateSec: Int,
+)
+
+data class TelegramSavedAudioCandidate(
+    val messageId: Long,
+    val chatId: Long,
+    val fileId: Int,
+    val uniqueId: String,
+    val songId: String,
+    val artist: String,
+    val title: String,
+    val fileName: String,
+    val mimeType: String,
+    val durationSec: Long?,
+    val fileSizeBytes: Long,
+    val thumbnailFileId: Int?,
+    val dateSec: Int,
+    val duplicateMessageIds: List<Long> = emptyList(),
 )
 
 /**
@@ -342,6 +363,10 @@ object TelegramSyncManager {
                     }
                     is TdApi.UpdateMessageSendSucceeded -> {
                         runCatching { tempFile.delete() }
+                        // Удаляем старые бэкапы Volna в «Избранном» ТОЛЬКО после подтверждения отправки нового
+                        runCatching {
+                            deleteOlderBackupMessages(chatId = chatId, keepMessageId = outcome.message.id)
+                        }
                         TelegramBackupUploadResult(fileName = fileName, sizeBytes = compressed.size)
                     }
                     else -> {
@@ -407,6 +432,366 @@ object TelegramSyncManager {
         GZIPOutputStream(out).use { it.write(data) }
         return out.toByteArray()
     }
+
+    private suspend fun deleteOlderBackupMessages(
+        chatId: Long,
+        keepMessageId: Long,
+    ) {
+        val oldIds = LinkedHashSet<Long>()
+        for (query in listOf(BACKUP_HASHTAG, LEGACY_HASHTAG, FILE_PREFIX)) {
+            val res =
+                runCatching {
+                    send<TdApi.FoundChatMessages>(
+                        TdApi.SearchChatMessages(
+                            chatId,
+                            null,
+                            query,
+                            null,
+                            0L,
+                            0,
+                            50,
+                            TdApi.SearchMessagesFilterDocument(),
+                        ),
+                    )
+                }.getOrNull() ?: continue
+            res.messages.orEmpty().forEach { msg ->
+                if (msg.id == keepMessageId) return@forEach
+                val doc = (msg.content as? TdApi.MessageDocument) ?: return@forEach
+                val fileName = doc.document.fileName.lowercase(Locale.US)
+                val caption = doc.caption?.text.orEmpty()
+                val isVolnaBackup =
+                    fileName.startsWith(FILE_PREFIX) ||
+                        fileName.startsWith(LEGACY_FILE_PREFIX) ||
+                        caption.contains(BACKUP_HASHTAG, ignoreCase = true) ||
+                        caption.contains(LEGACY_HASHTAG, ignoreCase = true)
+                if (isVolnaBackup) {
+                    oldIds.add(msg.id)
+                }
+            }
+        }
+        if (oldIds.isNotEmpty()) {
+            runCatching {
+                send<TdApi.Ok>(TdApi.DeleteMessages(chatId, oldIds.toLongArray(), true))
+            }
+        }
+    }
+
+    /**
+     * Сканирует «Избранное» (Saved Messages) на наличие аудио-треков (ремиксов и т.п.).
+     * Строго исключает голосовые сообщения (`MessageVoiceNote`, `.ogg`/`.oga`) и бэкапы Volna.
+     * Дубликаты проверяются ТОЛЬКО по `tg_<uniqueId>` (внутри «Избранного» и среди уже импортированных TG-треков),
+     * чтобы ремиксы с таким же названием, как у обычного трека в лайках, НЕ отбрасывались.
+     */
+    suspend fun scanSavedMessagesAudioTracks(
+        context: Context,
+        configStore: CustomConfigStore,
+    ): Result<List<TelegramSavedAudioCandidate>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                ensureAuthorizedOrWait(context, configStore)
+                val chatId = resolveSavedMessagesChatId()
+                runCatching { send<TdApi.Ok>(TdApi.OpenChat(chatId)) }
+
+                val alreadyImportedIds =
+                    buildSet {
+                        SongLikeState.likedSongIds.filter { it.startsWith("tg_") }.forEach(::add)
+                        configStore.current.likedTracksBackup.map { it.id }.filter { it.startsWith("tg_") }.forEach(::add)
+                    }
+
+                val collectedByUnique = LinkedHashMap<String, TelegramSavedAudioCandidate>()
+
+                fun registerCandidate(cand: TelegramSavedAudioCandidate) {
+                    if (cand.songId in alreadyImportedIds || CustomMediaCacheManager.hasLocalFile(cand.songId)) {
+                        return
+                    }
+                    val existing = collectedByUnique[cand.uniqueId]
+                    if (existing == null) {
+                        collectedByUnique[cand.uniqueId] = cand
+                    } else {
+                        // Тот же самый файл переслан в «Избранное» дважды — сохраняем его id, чтобы удалить оба после добавления
+                        val mergedDupes = (existing.duplicateMessageIds + cand.messageId).distinct()
+                        collectedByUnique[cand.uniqueId] = existing.copy(duplicateMessageIds = mergedDupes)
+                    }
+                }
+
+                // 1. Нативные аудио-треки Telegram (TdApi.MessageAudio — голосовые сюда не попадают)
+                val audioSearch =
+                    runCatching {
+                        send<TdApi.FoundChatMessages>(
+                            TdApi.SearchChatMessages(
+                                chatId,
+                                null,
+                                "",
+                                null,
+                                0L,
+                                0,
+                                60,
+                                TdApi.SearchMessagesFilterAudio(),
+                            ),
+                        )
+                    }.getOrNull()
+
+                audioSearch?.messages.orEmpty().forEach { msg ->
+                    val content = msg.content as? TdApi.MessageAudio ?: return@forEach
+                    val audio = content.audio ?: return@forEach
+                    val file = audio.audio ?: return@forEach
+                    val uniqueId =
+                        file.remote?.uniqueId?.takeIf { it.isNotBlank() }
+                            ?: "msg_${msg.id}"
+                    val safeUnique = uniqueId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(48)
+                    val songId = "tg_$safeUnique"
+                    val rawFileName = audio.fileName.orEmpty().trim()
+                    val (parsedArtist, parsedTitle) =
+                        parseTelegramTrackMeta(
+                            performer = audio.performer.orEmpty(),
+                            title = audio.title.orEmpty(),
+                            fileName = rawFileName,
+                        )
+                    registerCandidate(
+                        TelegramSavedAudioCandidate(
+                            messageId = msg.id,
+                            chatId = chatId,
+                            fileId = file.id,
+                            uniqueId = uniqueId,
+                            songId = songId,
+                            artist = parsedArtist,
+                            title = parsedTitle,
+                            fileName = rawFileName,
+                            mimeType = audio.mimeType.orEmpty().ifBlank { guessMimeFromFileName(rawFileName) },
+                            durationSec = audio.duration.takeIf { it > 0 }?.toLong(),
+                            fileSizeBytes = file.size,
+                            thumbnailFileId = audio.albumCoverThumbnail?.file?.id,
+                            dateSec = msg.date,
+                        ),
+                    )
+                }
+
+                // 2. Аудиофайлы, отправленные как документ (.mp3, .flac, .m4a, .wav, .aac, .opus) — строго БЕЗ .ogg/.oga голосовых и бэкапов
+                val docSearch =
+                    runCatching {
+                        send<TdApi.FoundChatMessages>(
+                            TdApi.SearchChatMessages(
+                                chatId,
+                                null,
+                                "",
+                                null,
+                                0L,
+                                0,
+                                50,
+                                TdApi.SearchMessagesFilterDocument(),
+                            ),
+                        )
+                    }.getOrNull()
+
+                docSearch?.messages.orEmpty().forEach { msg ->
+                    val content = msg.content as? TdApi.MessageDocument ?: return@forEach
+                    val doc = content.document ?: return@forEach
+                    val fileName = doc.fileName.orEmpty().trim()
+                    val lowerName = fileName.lowercase(Locale.US)
+                    if (lowerName.startsWith(FILE_PREFIX) || lowerName.startsWith(LEGACY_FILE_PREFIX)) return@forEach
+                    val ext = lowerName.substringAfterLast('.', "")
+                    if (ext !in ALLOWED_AUDIO_DOC_EXTENSIONS) return@forEach
+                    val file = doc.document ?: return@forEach
+                    val uniqueId =
+                        file.remote?.uniqueId?.takeIf { it.isNotBlank() }
+                            ?: "doc_${msg.id}"
+                    val safeUnique = uniqueId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(48)
+                    val songId = "tg_$safeUnique"
+                    val (parsedArtist, parsedTitle) =
+                        parseTelegramTrackMeta(
+                            performer = "",
+                            title = "",
+                            fileName = fileName,
+                        )
+                    registerCandidate(
+                        TelegramSavedAudioCandidate(
+                            messageId = msg.id,
+                            chatId = chatId,
+                            fileId = file.id,
+                            uniqueId = uniqueId,
+                            songId = songId,
+                            artist = parsedArtist,
+                            title = parsedTitle,
+                            fileName = fileName,
+                            mimeType = doc.mimeType.orEmpty().ifBlank { guessMimeFromFileName(fileName) },
+                            durationSec = null,
+                            fileSizeBytes = file.size,
+                            thumbnailFileId = doc.thumbnail?.file?.id,
+                            dateSec = msg.date,
+                        ),
+                    )
+                }
+
+                collectedByUnique.values.sortedByDescending { it.dateSec }
+            }
+        }
+
+    /**
+     * Импортирует выбранный трек из «Избранного» в локальные лайки Volna:
+     * 1) Скачивает аудиофайл и (если есть) обложку;
+     * 2) Сохраняет в защищённое локальное хранилище (не вытесняется лимитом кэша);
+     * 3) Добавляет в `SongLikeState` и `CustomConfigStore.likeTrack`;
+     * 4) ТОЛЬКО ПОСЛЕ успешного добавления в лайки удаляет сообщение (и дубли этого же файла в «Избранном»), если включена опция.
+     */
+    suspend fun importSavedAudioTrack(
+        context: Context,
+        configStore: CustomConfigStore,
+        candidate: TelegramSavedAudioCandidate,
+        customArtist: String,
+        customTitle: String,
+        deleteFromSavedMessages: Boolean,
+    ): Result<SongItem> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                ensureAuthorizedOrWait(context, configStore)
+                CustomMediaCacheManager.init(context.applicationContext)
+
+                val downloaded = send<TdApi.File>(TdApi.DownloadFile(candidate.fileId, 24, 0, 0, true))
+                val localPath =
+                    downloaded.local?.path?.takeIf { it.isNotBlank() && File(it).exists() }
+                        ?: error("Не удалось скачать аудиофайл из Telegram")
+                val audioFile = File(localPath)
+                if (audioFile.length() < 16_384L) {
+                    error("Аудиофайл повреждён или слишком маленький")
+                }
+
+                var detectedDuration = candidate.durationSec
+                var embeddedArtBytes: ByteArray? = null
+                var id3Artist: String? = null
+                var id3Title: String? = null
+                runCatching {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(audioFile.absolutePath)
+                        if (detectedDuration == null || detectedDuration <= 0L) {
+                            detectedDuration =
+                                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                                    ?.toLongOrNull()
+                                    ?.div(1_000L)
+                                    ?.takeIf { it > 0L }
+                        }
+                        id3Artist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()
+                        id3Title = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()
+                        embeddedArtBytes = mmr.embeddedPicture
+                    } finally {
+                        mmr.release()
+                    }
+                }
+
+                var coverFilePath: String? = null
+                if (embeddedArtBytes == null && candidate.thumbnailFileId != null) {
+                    runCatching {
+                        val thumbFile = send<TdApi.File>(TdApi.DownloadFile(candidate.thumbnailFileId, 16, 0, 0, true))
+                        coverFilePath = thumbFile.local?.path?.takeIf { it.isNotBlank() && File(it).exists() }
+                    }
+                }
+
+                val finalArtist =
+                    customArtist.trim()
+                        .ifBlank { id3Artist.orEmpty() }
+                        .ifBlank { candidate.artist }
+                        .ifBlank { "Telegram" }
+                val finalTitle =
+                    customTitle.trim()
+                        .ifBlank { id3Title.orEmpty() }
+                        .ifBlank { candidate.title }
+                        .ifBlank { candidate.fileName.substringBeforeLast('.').ifBlank { "Аудио из Telegram" } }
+
+                val savedCoverUri =
+                    CustomMediaCacheManager.saveImportedCover(
+                        videoId = candidate.songId,
+                        coverBytes = embeddedArtBytes,
+                        coverSourceFile = coverFilePath?.let(::File),
+                    )
+                val effectiveThumb = savedCoverUri ?: CustomMascotAssets.fallbackCoverUri
+                val parsedArtists =
+                    CustomConfigStore
+                        .splitArtistNames(finalArtist)
+                        .map { ArtistTiny(id = null, name = it) }
+                        .ifEmpty { listOf(ArtistTiny(id = null, name = finalArtist)) }
+
+                val songItem =
+                    SongItem(
+                        id = candidate.songId,
+                        title = finalTitle,
+                        thumbnail = effectiveThumb,
+                        artists = parsedArtists,
+                        album = null,
+                        duration = detectedDuration,
+                    )
+
+                val saved =
+                    CustomMediaCacheManager.saveImportedLocalTrack(
+                        song = songItem,
+                        sourceFile = audioFile,
+                        clientName = "telegram",
+                        mimeType = candidate.mimeType,
+                        durationSec = detectedDuration,
+                        coverUrl = savedCoverUri,
+                    )
+                if (!saved) {
+                    error("Не удалось сохранить аудиофайл в локальную библиотеку Volna")
+                }
+
+                // 1) Сначала гарантированно добавляем в локальные лайки Volna
+                withContext(Dispatchers.Main) {
+                    if (!SongLikeState.isLiked(songItem.id)) {
+                        SongLikeState.toggleLike(songItem)
+                    }
+                }
+                configStore.likeTrack(
+                    artist = finalArtist,
+                    title = finalTitle,
+                    songId = songItem.id,
+                    thumbnail = savedCoverUri,
+                )
+
+                // 2) И ТОЛЬКО ПОСЛЕ успешного добавления в лайки — удаляем из «Избранного» Telegram
+                if (deleteFromSavedMessages) {
+                    val idsToDelete = (listOf(candidate.messageId) + candidate.duplicateMessageIds).distinct().toLongArray()
+                    runCatching {
+                        send<TdApi.Ok>(TdApi.DeleteMessages(candidate.chatId, idsToDelete, true))
+                    }
+                }
+
+                songItem
+            }
+        }
+
+    private fun parseTelegramTrackMeta(
+        performer: String,
+        title: String,
+        fileName: String,
+    ): Pair<String, String> {
+        val cleanPerf = performer.trim()
+        val cleanTitle = title.trim()
+        if (cleanPerf.isNotBlank() && cleanTitle.isNotBlank()) {
+            return cleanPerf to cleanTitle
+        }
+        val baseName = fileName.substringBeforeLast('.').replace('_', ' ').trim()
+        for (sep in listOf(" - ", " — ", " – ")) {
+            val idx = baseName.indexOf(sep)
+            if (idx in 1..(baseName.length - sep.length - 1)) {
+                val left = baseName.substring(0, idx).trim()
+                val right = baseName.substring(idx + sep.length).trim()
+                if (left.isNotBlank() && right.isNotBlank()) {
+                    return (cleanPerf.ifBlank { left }) to (cleanTitle.ifBlank { right })
+                }
+            }
+        }
+        return (cleanPerf.ifBlank { "Telegram" }) to (cleanTitle.ifBlank { baseName.ifBlank { "Аудио из Telegram" } })
+    }
+
+    private fun guessMimeFromFileName(fileName: String): String =
+        when (fileName.lowercase(Locale.US).substringAfterLast('.', "")) {
+            "flac" -> "audio/flac"
+            "m4a", "mp4", "aac" -> "audio/mp4"
+            "opus" -> "audio/opus"
+            "wav" -> "audio/wav"
+            else -> "audio/mpeg"
+        }
+
+    private val ALLOWED_AUDIO_DOC_EXTENSIONS = setOf("mp3", "m4a", "flac", "wav", "aac", "opus")
 
     private suspend fun findLatestBackupMessage(
         chatId: Long,

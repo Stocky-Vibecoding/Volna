@@ -1384,12 +1384,91 @@ object CustomMediaCacheManager {
 
         var total = 0L
         for ((file, safe, _) in entries) {
+            if (safe.startsWith("tg_")) continue
             if ((total + file.length()) > maxBytes) {
                 file.delete()
                 File(dir, "$safe.json").delete()
             } else {
                 total += file.length()
             }
+        }
+    }
+
+    fun saveImportedCover(
+        videoId: String,
+        coverBytes: ByteArray? = null,
+        coverSourceFile: File? = null,
+    ): String? {
+        val dir = likedDownloadsDir ?: return null
+        if (videoId.isBlank()) return null
+        val safe = safeKey(videoId)
+        val dst = File(dir, "$safe.cover.jpg")
+        return runCatching {
+            when {
+                coverBytes != null && coverBytes.size > 128 -> {
+                    dst.writeBytes(coverBytes)
+                    Uri.fromFile(dst).toString()
+                }
+                coverSourceFile != null && coverSourceFile.exists() && coverSourceFile.length() > 128L -> {
+                    coverSourceFile.copyTo(dst, overwrite = true)
+                    Uri.fromFile(dst).toString()
+                }
+                else -> null
+            }
+        }.getOrNull()
+    }
+
+    /** Сохраняет импортированный локальный аудиофайл (например, ремикс из Telegram) в защищённый кэш лайков. */
+    suspend fun saveImportedLocalTrack(
+        song: SongItem,
+        sourceFile: File,
+        clientName: String = "telegram",
+        mimeType: String = "audio/mpeg",
+        durationSec: Long? = null,
+        coverUrl: String? = null,
+    ): Boolean {
+        val dir = likedDownloadsDir ?: return false
+        if (song.id.isBlank() || !sourceFile.exists() || sourceFile.length() <= 16_384L) return false
+        val safe = safeKey(song.id)
+        val tmpFile = File(dir, "$safe.tmp")
+        val finalFile = File(dir, "$safe.audio")
+        val metaTmpFile = File(dir, "$safe.json.tmp")
+        val metaFile = File(dir, "$safe.json")
+        return try {
+            sourceFile.copyTo(tmpFile, overwrite = true)
+            if (finalFile.exists()) finalFile.delete()
+            if (!tmpFile.renameTo(finalFile)) {
+                tmpFile.copyTo(finalFile, overwrite = true)
+                tmpFile.delete()
+            }
+            val artistStr = (song.canonicalArtists ?: song.artists).joinToString(", ") { it.name }.trim()
+            val meta =
+                JSONObject()
+                    .put("videoId", song.id)
+                    .put("clientName", clientName)
+                    .put("mimeType", mimeType.ifBlank { "audio/mpeg" })
+                    .put("bitrate", -1)
+                    .put("durationSec", durationSec ?: song.duration ?: -1L)
+                    .put("title", song.title)
+                    .put("artist", artistStr)
+                    .put("isExplicit", song.isExplicit)
+                    .put("cachedAtMs", System.currentTimeMillis())
+                    .apply {
+                        if (!coverUrl.isNullOrBlank()) put("coverUrl", coverUrl)
+                    }
+            metaTmpFile.writeText(meta.toString(), Charsets.UTF_8)
+            if (!metaTmpFile.renameTo(metaFile)) {
+                metaTmpFile.copyTo(metaFile, overwrite = true)
+                metaTmpFile.delete()
+            }
+            cachedSafeKeys.add(safe)
+            refreshStats()
+            true
+        } catch (e: Exception) {
+            tmpFile.delete()
+            metaTmpFile.delete()
+            Log.w(TAG, "Failed to save imported track ${song.title}: ${e.message}")
+            false
         }
     }
 
@@ -1947,7 +2026,9 @@ object ResolverDiagnostics {
             qualityByVideo[videoId]?.let { cached ->
                 if (clientName == "yandex" && cached.startsWith("Я.Музыка")) return cached
                 if (clientName == "vk" && cached.startsWith("VK")) return cached
-                if (clientName != "yandex" && clientName != "vk" && cached.startsWith("YTM")) return cached
+                if (clientName == "soundcloud" && cached.startsWith("SC")) return cached
+                if (clientName == "telegram" && cached.startsWith("TG")) return cached
+                if (clientName != "yandex" && clientName != "vk" && clientName != "soundcloud" && clientName != "telegram" && cached.startsWith("YTM")) return cached
             }
         }
         return formatQualityBadge(clientName = clientName, bitrate = bitrate, mimeType = mimeType)
@@ -1967,6 +2048,20 @@ object ResolverDiagnostics {
             "vk" -> {
                 val base = if (isHls || mimeType?.contains("mpegURL", ignoreCase = true) == true) "VK • HLS" else "VK • MP3"
                 if (!variantTag.isNullOrBlank()) "$base $variantTag" else base
+            }
+            "soundcloud" -> {
+                val base = if (isHls || mimeType?.contains("mpegURL", ignoreCase = true) == true) "SC • HLS" else "SC • MP3"
+                if (!variantTag.isNullOrBlank()) "$base $variantTag" else base
+            }
+            "telegram" -> {
+                val codec =
+                    when {
+                        mimeType?.contains("flac", ignoreCase = true) == true -> "FLAC"
+                        mimeType?.contains("opus", ignoreCase = true) == true -> "OPUS"
+                        mimeType?.contains("mp4", ignoreCase = true) == true || mimeType?.contains("m4a", ignoreCase = true) == true -> "AAC"
+                        else -> "MP3"
+                    }
+                "TG • $codec"
             }
             else -> {
                 val codec =
@@ -1993,6 +2088,7 @@ class HybridStreamResolver(
     private val deezerClient: DeezerReferenceClient,
     private val yandexProvider: YandexMusicProvider,
     private val vkProvider: VkMusicProvider,
+    private val soundCloudProvider: SoundCloudProvider? = null,
 ) : StreamResolver {
     private val resolverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -2138,6 +2234,51 @@ class HybridStreamResolver(
                     detail = cacheTag,
                 )
                 return localRes
+            }
+        }
+
+        // Импортированные треки из Telegram играют строго из локального файла
+        if (videoId.startsWith("tg_")) {
+            throw IllegalStateException("Аудиофайл из Telegram не найден на устройстве")
+        }
+
+        // Треки из SoundCloud (sc_...) резолвим напрямую через SoundCloudProvider
+        if (videoId.startsWith("sc_") && soundCloudProvider != null) {
+            val scStream =
+                soundCloudProvider.resolveStream(
+                    scTrackId = videoId,
+                    preferProgressive = true,
+                )
+            if (scStream != null) {
+                val badge =
+                    ResolverDiagnostics.formatQualityBadge(
+                        clientName = scStream.clientName,
+                        bitrate = scStream.bitrate,
+                        mimeType = scStream.mimeType,
+                        isHls = scStream.isHls,
+                    ) ?: "SC"
+                ResolverDiagnostics.record(
+                    videoId = videoId,
+                    artist = artist,
+                    title = title,
+                    qualityBadge = badge,
+                    detail = "SoundCloud",
+                    hdCoverUrl = scStream.coverUrl,
+                )
+                return PlaybackResource(
+                    videoId = videoId,
+                    url = scStream.url,
+                    headers = scStream.headers,
+                    loudnessDb = null,
+                    expiresAt = null,
+                    mimeType = scStream.mimeType,
+                    bitrate = scStream.bitrate,
+                    durationSeconds = scStream.durationSec ?: song?.duration,
+                    clientName = scStream.clientName,
+                    profileId = "custom_soundcloud",
+                    requireBoundedRange = false,
+                    useRangeChunks = false,
+                )
             }
         }
 
@@ -2303,7 +2444,11 @@ class HybridStreamResolver(
     }
 
     private fun isExternalCatalogId(videoId: String): Boolean =
-        videoId.startsWith("ym_") || videoId.startsWith("vk_") || videoId.startsWith("dz_")
+        videoId.startsWith("ym_") ||
+            videoId.startsWith("vk_") ||
+            videoId.startsWith("dz_") ||
+            videoId.startsWith("sc_") ||
+            videoId.startsWith("tg_")
 
     private suspend fun resolveYouTubeFallbackId(
         externalId: String,
@@ -2856,6 +3001,25 @@ class HybridStreamResolver(
     }
 
     private suspend fun resolveDirectForCacheInternal(song: SongItem): PlaybackResource? {
+        if (song.id.startsWith("tg_")) return null
+        if (song.id.startsWith("sc_") && soundCloudProvider != null) {
+            val scStream = soundCloudProvider.resolveStream(song.id, preferProgressive = true) ?: return null
+            if (scStream.isHls) return null
+            return PlaybackResource(
+                videoId = song.id,
+                url = scStream.url,
+                headers = scStream.headers,
+                loudnessDb = null,
+                expiresAt = null,
+                mimeType = scStream.mimeType,
+                bitrate = scStream.bitrate,
+                durationSeconds = scStream.durationSec ?: song.duration,
+                clientName = scStream.clientName,
+                profileId = "custom_soundcloud",
+                requireBoundedRange = false,
+                useRangeChunks = false,
+            )
+        }
         // Сначала делаем peek из preResolvedCache (без удаления!), чтобы не дёргать VK/Яндекс повторно
         val now = System.currentTimeMillis()
         preResolvedCache[song.id]

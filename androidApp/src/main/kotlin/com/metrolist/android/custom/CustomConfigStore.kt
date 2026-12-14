@@ -1,6 +1,8 @@
 package com.metrolist.android.custom
 
 import android.content.Context
+import android.net.Uri
+import java.io.File
 import com.metrolist.shared.ui.components.LocalProfileBridge
 import com.metrolist.shared.ui.screens.CustomHomeShelvesBridge
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +51,10 @@ object CustomMascotAssets {
     var fallbackCoverUri: String? = null
         private set
 
+    @Volatile
+    var trackCoverUri: String? = null
+        private set
+
     val hasDedicatedSprites: Boolean
         get() = sleepResId != 0 || awakeResId != 0
 
@@ -66,7 +72,15 @@ object CustomMascotAssets {
         sleepVideoResId = res.getIdentifier("mascot_sleep", "raw", pkg)
         wakeVideoResId = res.getIdentifier("mascot_wake", "raw", pkg)
         awakeVideoResId = res.getIdentifier("mascot_awake", "raw", pkg)
-        fallbackCoverUri = if (girlId != 0) "android.resource://$pkg/$girlId" else null
+        val fallback = if (girlId != 0) "android.resource://$pkg/$girlId" else null
+        fallbackCoverUri = fallback
+        val customCoverFile = File(appContext.filesDir, "mascot_track_cover.png")
+        trackCoverUri =
+            if (customCoverFile.exists() && customCoverFile.length() > 512L) {
+                Uri.fromFile(customCoverFile).toString()
+            } else {
+                fallback
+            }
     }
 }
 
@@ -231,6 +245,7 @@ data class CustomAppConfig(
     val telegramAutoBackupEnabled: Boolean = true,
     val telegramBackupIntervalDays: Int = 5,
     val telegramBackupIncludeTokens: Boolean = false,
+    val telegramDeleteImportedAudio: Boolean = true,
     val telegramUserId: Long = 0L,
     val telegramDisplayName: String = "",
     val telegramUsername: String = "",
@@ -1086,6 +1101,7 @@ class CustomConfigStore(
             put("telegramAutoBackupEnabled", cfg.telegramAutoBackupEnabled)
             put("telegramBackupIntervalDays", cfg.telegramBackupIntervalDays)
             put("telegramBackupIncludeTokens", cfg.telegramBackupIncludeTokens)
+            put("telegramDeleteImportedAudio", cfg.telegramDeleteImportedAudio)
             put("telegramUserId", cfg.telegramUserId)
             put("telegramDisplayName", cfg.telegramDisplayName)
             put("telegramUsername", cfg.telegramUsername)
@@ -1378,6 +1394,7 @@ class CustomConfigStore(
             telegramBackupIntervalDays =
                 obj.optInt("telegramBackupIntervalDays", defaults.telegramBackupIntervalDays).coerceIn(1, 30),
             telegramBackupIncludeTokens = obj.optBoolean("telegramBackupIncludeTokens", defaults.telegramBackupIncludeTokens),
+            telegramDeleteImportedAudio = obj.optBoolean("telegramDeleteImportedAudio", defaults.telegramDeleteImportedAudio),
             telegramUserId = obj.optLong("telegramUserId", 0L),
             telegramDisplayName = obj.optString("telegramDisplayName", ""),
             telegramUsername = obj.optString("telegramUsername", ""),
@@ -1420,6 +1437,10 @@ class CustomConfigStore(
     companion object {
         @Volatile
         var sharedInstance: CustomConfigStore? = null
+            private set
+
+        @Volatile
+        var appContextRef: Context? = null
             private set
 
         private const val PREFS_NAME = "stocky_custom_engine_prefs"

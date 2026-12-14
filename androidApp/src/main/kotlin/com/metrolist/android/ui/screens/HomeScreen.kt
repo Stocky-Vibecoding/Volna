@@ -39,6 +39,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -73,7 +74,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.metrolist.android.LocalMiniPlayerBottomInset
 import com.metrolist.android.LocalStartupPresentation
 import com.metrolist.android.custom.CustomCatalogProvider
+import com.metrolist.android.custom.CustomConfigStore
+import com.metrolist.android.custom.CustomMascotAssets
 import com.metrolist.android.custom.CustomMediaCacheManager
+import com.metrolist.android.custom.ExternalCatalogTrack
+import com.metrolist.android.custom.SoundCloudProvider
+import com.metrolist.android.custom.WaveQualityValidator
 import com.metrolist.android.playback.LocalPlayerConnection
 import com.metrolist.android.ui.component.AdaptiveModalBottomSheet
 import com.metrolist.android.ui.component.tabContentTopPadding
@@ -137,6 +143,7 @@ private enum class HomeSourceTab(
 ) {
     YANDEX("Яндекс"),
     VK("VK"),
+    SOUNDCLOUD("SoundCloud"),
     DEEZER("Deezer"),
     YOUTUBE("YouTube"),
 }
@@ -174,6 +181,8 @@ fun HomeScreen(
     val currentSong = playerConnection?.currentSong?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(null) }
     val isPlaying = playerConnection?.isPlaying?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
     val database: MusicDatabase = koinInject()
+    val customConfigStore: CustomConfigStore = koinInject()
+    val soundCloudProvider: SoundCloudProvider = koinInject()
     val scope = rememberCoroutineScope()
     val networkState by PlaybackNetworkStateStore.state.collectAsStateWithLifecycle()
     val cachedSongIds by remember(database) {
@@ -205,6 +214,68 @@ fun HomeScreen(
     }
 
     var selectedSource by rememberSaveable { mutableStateOf(HomeSourceTab.YANDEX) }
+    var scQuery by rememberSaveable { mutableStateOf("") }
+    var scSubmittedQuery by rememberSaveable { mutableStateOf("") }
+    var scSearchResults by remember { mutableStateOf<List<SongItem>>(emptyList()) }
+    var scTopSongs by remember { mutableStateOf<List<SongItem>>(emptyList()) }
+    var scTrendingSongs by remember { mutableStateOf<List<SongItem>>(emptyList()) }
+    var scLoading by remember { mutableStateOf(false) }
+    var scError by remember { mutableStateOf<String?>(null) }
+    val likedIds by SongLikeState.likedSongIdsForDisplay.collectAsState(initial = SongLikeState.likedSongIds)
+
+    LaunchedEffect(selectedSource) {
+        if (selectedSource == HomeSourceTab.SOUNDCLOUD && scTopSongs.isEmpty() && scTrendingSongs.isEmpty() && !isOffline) {
+            scLoading = true
+            scError = null
+            val res = soundCloudProvider.fetchCharts(limit = 20)
+            scLoading = false
+            res.onSuccess { (top, trend) ->
+                val minDur = customConfigStore.current.minWaveTrackDurationSec
+                scTopSongs =
+                    top.filter {
+                        WaveQualityValidator.isRealCatalogTrack(it, minDurationSec = minDur) &&
+                            !customConfigStore.isTrackDisliked(it.artist, it.title) &&
+                            !customConfigStore.isArtistSuppressed(it.artist)
+                    }.map(ExternalCatalogTrack::toSongItem).distinctBy(SongItem::id)
+                scTrendingSongs =
+                    trend.filter {
+                        WaveQualityValidator.isRealCatalogTrack(it, minDurationSec = minDur) &&
+                            !customConfigStore.isTrackDisliked(it.artist, it.title) &&
+                            !customConfigStore.isArtistSuppressed(it.artist)
+                    }.map(ExternalCatalogTrack::toSongItem).distinctBy(SongItem::id)
+            }.onFailure { err ->
+                scError = err.message ?: "Не удалось загрузить SoundCloud"
+            }
+        }
+    }
+
+    fun runSoundCloudSearch(rawQuery: String = scQuery) {
+        val clean = rawQuery.trim()
+        scSubmittedQuery = clean
+        if (clean.isBlank()) {
+            scSearchResults = emptyList()
+            scError = null
+            return
+        }
+        scLoading = true
+        scError = null
+        scope.launch {
+            val res = soundCloudProvider.searchTracks(query = clean, limit = 25)
+            scLoading = false
+            res.onSuccess { list ->
+                val minDur = customConfigStore.current.minWaveTrackDurationSec
+                scSearchResults =
+                    list.filter {
+                        !WaveQualityValidator.isSkitOrNonTrack(it.title, it.durationSec, minDurationSec = minDur) &&
+                            !LocalCensorshipAdvisor.isAiSlopTrack(it.artist, it.title) &&
+                            !customConfigStore.isTrackDisliked(it.artist, it.title) &&
+                            !customConfigStore.isArtistSuppressed(it.artist)
+                    }.map(ExternalCatalogTrack::toSongItem).distinctBy(SongItem::id)
+            }.onFailure { err ->
+                scError = err.message ?: "Ошибка поиска в SoundCloud"
+            }
+        }
+    }
     var offlineCachedSongs by remember { mutableStateOf<List<SongItem>>(emptyList()) }
 
     LaunchedEffect(isOffline, customCacheStats.waveCacheCount, customCacheStats.likedDownloadsCount) {
@@ -814,6 +885,20 @@ fun HomeScreen(
                     if (selectedSource == HomeSourceTab.YOUTUBE) {
                         isRefreshing = true
                         viewModel.shared.refresh { isRefreshing = false }
+                    } else if (selectedSource == HomeSourceTab.SOUNDCLOUD) {
+                        if (scSubmittedQuery.isNotBlank()) runSoundCloudSearch(scQuery)
+                        else {
+                            scTopSongs = emptyList()
+                            scTrendingSongs = emptyList()
+                            scLoading = true
+                            scope.launch {
+                                soundCloudProvider.fetchCharts(limit = 20).onSuccess { (top, trend) ->
+                                    scTopSongs = top.map(ExternalCatalogTrack::toSongItem).distinctBy(SongItem::id)
+                                    scTrendingSongs = trend.map(ExternalCatalogTrack::toSongItem).distinctBy(SongItem::id)
+                                }
+                                scLoading = false
+                            }
+                        }
                     } else {
                         CustomHomeShelvesBridge.requestLoad(force = true)
                     }

@@ -12,6 +12,7 @@ import com.metrolist.android.custom.CustomConfigStore
 import com.metrolist.android.custom.DeezerReferenceClient
 import com.metrolist.android.custom.GeminiClient
 import com.metrolist.android.custom.HybridStreamResolver
+import com.metrolist.android.custom.SoundCloudProvider
 import com.metrolist.android.custom.VkMusicProvider
 import com.metrolist.android.custom.YandexMusicProvider
 import com.metrolist.android.playback.AudioCacheManager
@@ -119,6 +120,8 @@ val appModule =
 
         single { VkMusicProvider(get()) }
 
+        single { SoundCloudProvider(androidContext()) }
+
         single { GeminiClient(get()) }
 
         // Инициализируем при старте, чтобы фоновый запуск (Bluetooth / Android Auto / виджет) всегда видел волну
@@ -140,6 +143,7 @@ val appModule =
                 deezerClient = get(),
                 yandexProvider = get(),
                 vkProvider = get(),
+                soundCloudProvider = get(),
             )
         }
 
