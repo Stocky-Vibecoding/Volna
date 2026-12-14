@@ -22,14 +22,6 @@ private data class SoundCloudTranscoding(
 )
 
 data class SoundCloudHomeFeed(
-    val top: List<ExternalCatalogTrack> = emptyList(),
-    val trending: List<ExternalCatalogTrack> = emptyList(),
-    val remixes: List<ExternalCatalogTrack> = emptyList(),
-    val electronic: List<ExternalCatalogTrack> = emptyList(),
-    val hipHop: List<ExternalCatalogTrack> = emptyList(),
-)
-
-data class SoundCloudHomeFeed(
     val trending: List<ExternalCatalogTrack> = emptyList(),
     val topChart: List<ExternalCatalogTrack> = emptyList(),
     val remixes: List<ExternalCatalogTrack> = emptyList(),
