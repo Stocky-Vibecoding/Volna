@@ -109,7 +109,7 @@ object CustomAutoBackupManager {
                 extraLikedIds = extraLikedIds,
                 includeSecrets = cfg.telegramBackupIncludeTokens,
             )
-        val likesCount = maxOf(cfg.likedTracksBackup.size, extraLikedIds.size)
+        val likesCount = extraLikedIds.size
         val scrobblesCount = LocalScrobbleHistory.count()
         return TelegramSyncManager
             .uploadBackupToSavedMessages(

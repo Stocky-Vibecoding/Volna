@@ -42,6 +42,7 @@ data class YandexRotorTrack(
     val coverUrl: String?,
     val isExplicit: Boolean,
     val available: Boolean,
+    val batchId: String? = null,
 ) {
     val rotorTrackKey: String
         get() = if (!albumId.isNullOrBlank()) "$trackId:$albumId" else trackId
@@ -143,74 +144,90 @@ class YandexMusicProvider(
             }
         }
         return try {
-            val queueParam = lastTrackId?.takeIf { it.isNotBlank() }?.let { "&queue=${CustomHttp.urlEncode(it)}" }.orEmpty()
-            val url = "$API_BASE/rotor/station/user:onyourwave/tracks?settings2=true$queueParam"
-            val resp = CustomHttp.get(url = url, headers = headers, timeoutMs = 10_000)
-            if (!resp.isSuccess) {
-                return Result.failure(IllegalStateException("Яндекс Волна: HTTP ${resp.code}"))
-            }
-            val resultObj = JSONObject(resp.body).optJSONObject("result")
-            val batchId = resultObj?.optString("batchId")?.trim()?.takeIf { it.isNotBlank() }
-            val sequence =
-                resultObj?.optJSONArray("sequence")
-                    ?: return Result.failure(IllegalStateException("Яндекс Волна вернула пустой ответ"))
+            val collected = ArrayList<YandexRotorTrack>(limit.coerceAtLeast(10))
+            val seenTrackIds = HashSet<String>()
+            var lastBatchId: String? = null
             var nextLastId: String? = lastTrackId
-            val tracks =
-                buildList {
-                    for (i in 0 until sequence.length()) {
-                        val entry = sequence.optJSONObject(i) ?: continue
-                        val track = entry.optJSONObject("track") ?: continue
-                        val id = track.optString("id").trim()
-                        if (id.isBlank()) continue
-                        nextLastId = id
-                        val title = track.optString("title").trim()
-                        if (title.isBlank()) continue
-                        val artistsArr = track.optJSONArray("artists")
-                        val artist =
-                            buildList {
-                                if (artistsArr != null) {
-                                    for (j in 0 until artistsArr.length()) {
-                                        artistsArr.optJSONObject(j)?.optString("name")?.takeIf { it.isNotBlank() }?.let(::add)
-                                    }
-                                }
-                            }.joinToString(", ")
-                        if (artist.isBlank()) continue
-                        val albumId =
-                            track
-                                .optJSONArray("albums")
-                                ?.optJSONObject(0)
-                                ?.optString("id")
-                                ?.trim()
-                                ?.takeIf { it.isNotBlank() }
-                        val durationSec =
-                            track
-                                .optLong("durationMs", -1L)
-                                .takeIf { it > 0L }
-                                ?.div(1000L)
-                        val coverUrl = formatHdCover(track.optString("coverUri"))
-                        val isExplicit =
-                            track.optString("contentWarning").equals("explicit", ignoreCase = true) ||
-                                hasDisclaimerToken(track.optJSONArray("disclaimers"), "explicit")
-                        val available = track.optBoolean("available", true)
-                        add(
-                            YandexRotorTrack(
-                                trackId = id,
-                                albumId = albumId,
-                                artist = artist,
-                                title = title,
-                                durationSec = durationSec,
-                                coverUrl = coverUrl,
-                                isExplicit = isExplicit,
-                                available = available,
-                            ),
-                        )
-                        if (size >= limit) break
-                    }
+            val maxPages = if (limit >= 10) 2 else 1
+
+            for (pageIndex in 0 until maxPages) {
+                val queueParam = nextLastId?.takeIf { it.isNotBlank() }?.let { "&queue=${CustomHttp.urlEncode(it)}" }.orEmpty()
+                val url = "$API_BASE/rotor/station/user:onyourwave/tracks?settings2=true$queueParam"
+                val resp = CustomHttp.get(url = url, headers = headers, timeoutMs = 10_000)
+                if (!resp.isSuccess) {
+                    if (collected.isNotEmpty()) break
+                    return Result.failure(IllegalStateException("Яндекс Волна: HTTP ${resp.code}"))
                 }
-            if (tracks.isEmpty()) {
+                val resultObj = JSONObject(resp.body).optJSONObject("result")
+                val batchId = resultObj?.optString("batchId")?.trim()?.takeIf { it.isNotBlank() }
+                if (batchId != null) lastBatchId = batchId
+                val sequence = resultObj?.optJSONArray("sequence")
+                if (sequence == null) {
+                    if (collected.isNotEmpty()) break
+                    return Result.failure(IllegalStateException("Яндекс Волна вернула пустой ответ"))
+                }
+                var pageAdded = 0
+                val prevLastId = nextLastId
+                for (i in 0 until sequence.length()) {
+                    val entry = sequence.optJSONObject(i) ?: continue
+                    val track = entry.optJSONObject("track") ?: continue
+                    val id = track.optString("id").trim()
+                    if (id.isBlank()) continue
+                    nextLastId = id
+                    if (!seenTrackIds.add(id)) continue
+                    val title = track.optString("title").trim()
+                    if (title.isBlank()) continue
+                    val artistsArr = track.optJSONArray("artists")
+                    val artist =
+                        buildList {
+                            if (artistsArr != null) {
+                                for (j in 0 until artistsArr.length()) {
+                                    artistsArr.optJSONObject(j)?.optString("name")?.takeIf { it.isNotBlank() }?.let(::add)
+                                }
+                            }
+                        }.joinToString(", ")
+                    if (artist.isBlank()) continue
+                    val albumId =
+                        track
+                            .optJSONArray("albums")
+                            ?.optJSONObject(0)
+                            ?.optString("id")
+                            ?.trim()
+                            ?.takeIf { it.isNotBlank() }
+                    val durationSec =
+                        track
+                            .optLong("durationMs", -1L)
+                            .takeIf { it > 0L }
+                            ?.div(1000L)
+                    val coverUrl = formatHdCover(track.optString("coverUri"))
+                    val isExplicit =
+                        track.optString("contentWarning").equals("explicit", ignoreCase = true) ||
+                            hasDisclaimerToken(track.optJSONArray("disclaimers"), "explicit")
+                    val available = track.optBoolean("available", true)
+                    collected.add(
+                        YandexRotorTrack(
+                            trackId = id,
+                            albumId = albumId,
+                            artist = artist,
+                            title = title,
+                            durationSec = durationSec,
+                            coverUrl = coverUrl,
+                            isExplicit = isExplicit,
+                            available = available,
+                            batchId = batchId,
+                        ),
+                    )
+                    pageAdded++
+                    if (collected.size >= limit) break
+                }
+                if (collected.size >= minOf(limit, 10) || pageAdded == 0 || nextLastId.isNullOrBlank() || nextLastId == prevLastId) {
+                    break
+                }
+            }
+            if (collected.isEmpty()) {
                 Result.failure(IllegalStateException("Яндекс Волна не вернула треков"))
             } else {
-                Result.success(YandexRotorBatch(batchId = batchId, tracks = tracks, lastTrackId = nextLastId))
+                Result.success(YandexRotorBatch(batchId = lastBatchId, tracks = collected, lastTrackId = nextLastId))
             }
         } catch (e: CancellationException) {
             throw e

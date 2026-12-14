@@ -2563,7 +2563,7 @@ class HybridStreamResolver(
                 hasWarmBinding ||
                 isManualCustom ||
                 videoId.startsWith("vk_") ||
-                (videoId.startsWith("ym_") && hasKnownDuration) ||
+                (videoId.startsWith("ym_") && hasKnownDuration && !needCensorshipDeezerCheck) ||
                 (alreadyKnownCensored && hasKnownDuration) ||
                 (!needCensorshipDeezerCheck && hasKnownDuration)
 

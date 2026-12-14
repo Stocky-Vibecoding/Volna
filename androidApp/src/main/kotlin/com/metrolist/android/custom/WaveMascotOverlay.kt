@@ -999,8 +999,13 @@ fun WaveHomeScreen(
         }
 
         // Если трек уже играет — не обрываем его: даём спокойно доиграть, а следующий трек сразу будет с новой волны.
-        // Если плеер на паузе/пустой — подкидываем 1–2 подходящих трека мгновенно.
-        val instantSeed = aiWaveEngine.buildFilterMatchedStarter(excludeIds = excludeCurrent, limit = 2)
+        // Если плеер на паузе/пустой — подкидываем 1–2 подходящих трека мгновенно (только для нашей ИИ-волны).
+        val instantSeed =
+            if (cfg.waveSource == WaveSource.GEMINI) {
+                aiWaveEngine.buildFilterMatchedStarter(excludeIds = excludeCurrent, limit = 2)
+            } else {
+                emptyList()
+            }
         val hasInstantSeed = instantSeed.isNotEmpty()
         if (keepCurrentPlaying) {
             if (hasInstantSeed) {
@@ -1270,7 +1275,7 @@ fun WaveHomeScreen(
             return
         }
         val starter = aiWaveEngine.buildInstantStarterDetailed(excludeIds = excludeCurrent, limit = 40)
-        if (starter.songs.isEmpty()) {
+        if (starter.songs.isEmpty() || (cfg.waveSource != WaveSource.GEMINI && !starter.isFromSavedWave)) {
             regenerateWave()
             return
         }
@@ -2679,10 +2684,12 @@ private fun WaveFilterSheetContent(
                 FilterChip(
                     selected = config.waveSource == source,
                     onClick = {
-                        onUpdate {
-                            it.copy(
+                        onUpdate { prev ->
+                            val sourceChanged = prev.waveSource != source
+                            prev.copy(
                                 waveSource = source,
-                                waveMood = if (source == WaveSource.YANDEX) it.waveMood.toYandexMood() else it.waveMood,
+                                waveMood = if (source == WaveSource.YANDEX) prev.waveMood.toYandexMood() else prev.waveMood,
+                                lastWaveTracks = if (sourceChanged) emptyList() else prev.lastWaveTracks,
                             )
                         }
                     },
@@ -3050,7 +3057,7 @@ fun CustomEngineSettingsContent(
                     }
                 statusMessage =
                     saved.fold(
-                        onSuccess = { "Бэкап сохранён в файл (лайков: ${maxOf(cfg.likedTracksBackup.size, likedSnapshot.size)})" },
+                        onSuccess = { "Бэкап сохранён в файл (лайков: ${likedSnapshot.size})" },
                         onFailure = { err -> "Ошибка сохранения файла: ${err.message}" },
                     )
             }
@@ -4653,7 +4660,6 @@ private data class SearchAiPlaylistState(
     val isLoading: Boolean = true,
     val result: AiPlaylistResult? = null,
     val errorText: String? = null,
-    val savedToLibrary: Boolean = false,
 )
 
 private object SearchAiPlaylistStore {
@@ -4686,7 +4692,6 @@ private object SearchAiPlaylistStore {
                     isLoading = true,
                     result = if (forceReload) null else existing?.result,
                     errorText = null,
-                    savedToLibrary = false,
                 ),
             )
             val job =
@@ -4725,14 +4730,6 @@ private object SearchAiPlaylistStore {
         }
     }
 
-    fun markSaved(query: String) {
-        val key = keyFor(query)
-        synchronized(lock) {
-            val cur = _states.value[key] ?: return
-            updateLocked(key, cur.copy(savedToLibrary = true))
-        }
-    }
-
     private fun updateLocked(
         key: String,
         state: SearchAiPlaylistState,
@@ -4765,7 +4762,6 @@ fun SearchAiPlaylistCard(
     val isLoading = state.isLoading
     val result = state.result
     val errorText = state.errorText
-    val savedToLibrary = state.savedToLibrary
 
     LaunchedEffect(stateKey) {
         SearchAiPlaylistStore.ensureLoaded(query = query, aiWaveEngine = aiWaveEngine, forceReload = false)
@@ -4845,14 +4841,10 @@ fun SearchAiPlaylistCard(
                         }
                         if (onSaveToLibrary != null) {
                             OutlinedButton(
-                                enabled = !savedToLibrary,
-                                onClick = {
-                                    onSaveToLibrary(result!!.query, songs)
-                                    SearchAiPlaylistStore.markSaved(query)
-                                },
+                                onClick = { onSaveToLibrary(result!!.query, songs) },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             ) {
-                                Text(if (savedToLibrary) "Сохранено" else "В плейлисты")
+                                Text("В плейлисты")
                             }
                         }
                         if (!isLoading) {

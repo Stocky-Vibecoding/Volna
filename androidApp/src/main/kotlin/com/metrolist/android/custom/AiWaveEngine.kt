@@ -1588,7 +1588,7 @@ class AiWaveEngine(
                                         isExplicit = t.isExplicit || prev.isExplicit,
                                     )
                                 }
-                                yandexRotorMetaBySongId[song.id] = t.rotorTrackKey to batch.batchId
+                                yandexRotorMetaBySongId[song.id] = t.rotorTrackKey to (t.batchId ?: batch.batchId)
                                 withFallbackCover(song)
                             }.distinctBy { it.id }
                             .take(targetCount)
