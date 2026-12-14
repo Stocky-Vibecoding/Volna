@@ -597,6 +597,22 @@ class AiWaveEngine(
         recordSessionSkip(song, isQuickSkip = false)
     }
 
+    fun recordBanArtist(song: SongItem) {
+        val now = System.currentTimeMillis()
+        if (song.id.isNotBlank()) {
+            recentDislikedSongIds[song.id] = now
+            if (recentDislikedSongIds.size > 32) {
+                recentDislikedSongIds.entries.removeIf { now - it.value > DISLIKE_SKIP_DEDUP_WINDOW_MS }
+            }
+        }
+        val artist = song.artists.joinToString(", ") { it.name }.trim()
+        configStore.dislikeTrack(artist = artist, title = song.title)
+        configStore.blockArtist(artist = artist)
+        configStore.recordArtistReaction(artist = artist, reaction = TrackReactionType.DISLIKE)
+        sendYandexRotorFeedback(song.id, type = "dislike")
+        recordSessionSkip(song, isQuickSkip = false)
+    }
+
     fun recordLike(song: SongItem) {
         val artist = song.artists.joinToString(", ") { it.name }.trim()
         val realThumb = song.thumbnail?.takeUnless { it == CustomMascotAssets.fallbackCoverUri }
@@ -1566,6 +1582,7 @@ class AiWaveEngine(
                             .mapNotNull { t ->
                                 if (LocalCensorshipAdvisor.isAiSlopTrack(t.artist, t.title)) return@mapNotNull null
                                 if (configStore.isTrackDisliked(t.artist, t.title)) return@mapNotNull null
+                                if (configStore.isArtistSuppressed(t.artist)) return@mapNotNull null
                                 val songId = "ym_${t.trackId}"
                                 if (songId in excludeIds) return@mapNotNull null
                                 val key = CustomConfigStore.buildCanonicalTrackKey(t.artist, t.title)
@@ -1604,6 +1621,7 @@ class AiWaveEngine(
                         .mapNotNull { track ->
                             if (LocalCensorshipAdvisor.isAiSlopTrack(track.artist, track.title)) return@mapNotNull null
                             if (configStore.isTrackDisliked(track.artist, track.title)) return@mapNotNull null
+                            if (configStore.isArtistSuppressed(track.artist)) return@mapNotNull null
                             val song = track.toSongItem()
                             if (song.id in excludeIds) return@mapNotNull null
                             val key = CustomConfigStore.buildCanonicalTrackKey(track.artist, track.title)
@@ -1689,7 +1707,8 @@ class AiWaveEngine(
                                     song.id !in excludeIds &&
                                     (key.isBlank() || seenKeys.add(key)) &&
                                     !LocalCensorshipAdvisor.isAiSlopTrack(art, song.title) &&
-                                    !configStore.isTrackDisliked(art, song.title)
+                                    !configStore.isTrackDisliked(art, song.title) &&
+                                    !configStore.isArtistSuppressed(art)
                             }.distinctBy { it.id }
                             .map(::withFallbackCover)
                             .take(targetCount)
@@ -2397,7 +2416,7 @@ class AiWaveEngine(
         val artist = song.artists.joinToString(", ") { it.name }.trim()
         return !LocalCensorshipAdvisor.isAiSlopTrack(artist, song.title) &&
             !configStore.isTrackDisliked(artist, song.title) &&
-            !configStore.isArtistAutoMuted(artist) &&
+            !configStore.isArtistSuppressed(artist) &&
             (!respectSessionSkips || !isSessionSkipped(artist, song.title)) &&
             (!respectPlayedCooldown || !configStore.isTrackInRecentCooldown(artist, song.title))
     }
@@ -2410,7 +2429,7 @@ class AiWaveEngine(
         suggestions.filter { item ->
             !LocalCensorshipAdvisor.isAiSlopTrack(item.artist, item.title) &&
                 !configStore.isTrackDisliked(item.artist, item.title) &&
-                !configStore.isArtistAutoMuted(item.artist) &&
+                !configStore.isArtistSuppressed(item.artist) &&
                 (!respectSessionSkips || !isSessionSkipped(item.artist, item.title)) &&
                 (!respectPlayedCooldown || !configStore.isTrackInRecentCooldown(item.artist, item.title))
         }

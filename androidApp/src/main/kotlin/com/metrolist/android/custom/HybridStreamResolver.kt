@@ -1524,6 +1524,7 @@ object LocalCensorshipAdvisor {
             "xania monet",
             "solomon ray",
             "havoc ai",
+            "vadim t",
             "suno ai",
             "udio ai",
             "ai music",

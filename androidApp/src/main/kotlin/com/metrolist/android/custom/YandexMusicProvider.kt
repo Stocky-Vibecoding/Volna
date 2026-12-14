@@ -175,9 +175,15 @@ class YandexMusicProvider(
                     if (id.isBlank()) continue
                     nextLastId = id
                     if (!seenTrackIds.add(id)) continue
+                    val artistsArr = track.optJSONArray("artists")
+                    if (track.optBoolean("isAi", false) ||
+                        hasAiDisclaimer(track.optJSONArray("disclaimers")) ||
+                        hasArtistAiDisclaimer(artistsArr)
+                    ) {
+                        continue
+                    }
                     val title = track.optString("title").trim()
                     if (title.isBlank()) continue
-                    val artistsArr = track.optJSONArray("artists")
                     val artist =
                         buildList {
                             if (artistsArr != null) {
@@ -881,6 +887,35 @@ class YandexMusicProvider(
             val d = disclaimers.optString(i).trim().lowercase()
             if (d.isBlank() || d == "explicit") continue
             if (d.contains("foreign") || d.contains("modal") || d.contains("censor") || d.contains("restrict") || d.contains("drug")) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun hasAiDisclaimer(disclaimers: JSONArray?): Boolean {
+        if (disclaimers == null || disclaimers.length() == 0) return false
+        for (i in 0 until disclaimers.length()) {
+            val d = disclaimers.optString(i).trim().lowercase()
+            if (d == "ai" ||
+                d == "neural" ||
+                d == "generated" ||
+                d == "ии" ||
+                d.contains("ai-generated") ||
+                d.contains("ai_generated") ||
+                d.contains("artificial")
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun hasArtistAiDisclaimer(artistsArr: JSONArray?): Boolean {
+        if (artistsArr == null || artistsArr.length() == 0) return false
+        for (i in 0 until artistsArr.length()) {
+            val artistObj = artistsArr.optJSONObject(i) ?: continue
+            if (artistObj.optBoolean("isAi", false) || hasAiDisclaimer(artistObj.optJSONArray("disclaimers"))) {
                 return true
             }
         }

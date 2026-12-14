@@ -239,6 +239,7 @@ data class CustomAppConfig(
     val waveMood: WaveMood = WaveMood.ANY,
     val trackSourceOverrides: Map<String, TrackSourcePreference> = emptyMap(),
     val dislikedTracks: Set<String> = emptySet(),
+    val blockedArtists: Set<String> = emptySet(),
     val artistReputation: Map<String, ArtistReputation> = emptyMap(),
     val likedTracksBackup: List<LikedTrackBackup> = emptyList(),
     val lastWaveTracks: List<LikedTrackBackup> = emptyList(),
@@ -409,6 +410,38 @@ class CustomConfigStore(
         val aKey = buildArtistKey(artist)
         if (aKey.isBlank()) return false
         return _config.value.artistReputation[aKey]?.isAutoMuted == true
+    }
+
+    fun isArtistBlocked(artist: String): Boolean {
+        val blocked = _config.value.blockedArtists
+        if (blocked.isEmpty() || artist.isBlank()) return false
+        val primary = buildArtistKey(artist)
+        if (primary.isNotBlank() && primary in blocked) return true
+        return splitArtistNames(artist).any { single ->
+            val k = buildArtistKey(single)
+            k.isNotBlank() && k in blocked
+        }
+    }
+
+    fun isArtistSuppressed(artist: String): Boolean =
+        isArtistBlocked(artist) || isArtistAutoMuted(artist)
+
+    fun blockArtist(artist: String) {
+        val keys =
+            buildSet {
+                buildArtistKey(artist).takeIf { it.isNotBlank() }?.let(::add)
+                splitArtistNames(artist).forEach { single ->
+                    buildArtistKey(single).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        if (keys.isEmpty()) return
+        update { cfg ->
+            cfg.copy(blockedArtists = cfg.blockedArtists + keys)
+        }
+    }
+
+    fun clearBlockedArtists() {
+        update { it.copy(blockedArtists = emptySet()) }
     }
 
     fun dislikeTrack(
@@ -1067,6 +1100,10 @@ class CustomConfigStore(
             cfg.dislikedTracks.forEach { dislikedArr.put(it) }
             put("dislikedTracks", dislikedArr)
 
+            val blockedArtistsArr = JSONArray()
+            cfg.blockedArtists.forEach { blockedArtistsArr.put(it) }
+            put("blockedArtists", blockedArtistsArr)
+
             val repObj = JSONObject()
             cfg.artistReputation.forEach { (artist, stat) ->
                 repObj.put(
@@ -1206,6 +1243,15 @@ class CustomConfigStore(
                 }
             }
 
+        val blockedArtistsSet =
+            buildSet<String> {
+                val arr = obj.optJSONArray("blockedArtists") ?: return@buildSet
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i).trim()
+                    if (s.isNotBlank()) add(s)
+                }
+            }
+
         val repMap =
             buildMap<String, ArtistReputation> {
                 val repObj = obj.optJSONObject("artistReputation") ?: return@buildMap
@@ -1336,6 +1382,7 @@ class CustomConfigStore(
             waveMood = enumByName(obj.optString("waveMood"), defaults.waveMood),
             trackSourceOverrides = overrides,
             dislikedTracks = disliked,
+            blockedArtists = blockedArtistsSet,
             artistReputation = repMap,
             likedTracksBackup = likedBackup,
             lastWaveTracks = lastWave,

@@ -1508,6 +1508,13 @@ fun WaveHomeScreen(
                         Toast.makeText(context, "Трек скрыт из волны навсегда", Toast.LENGTH_SHORT).show()
                         playerConnection?.skipToNext()
                     },
+                    onBanArtistClick = { song ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        aiWaveEngine.recordBanArtist(song)
+                        val artistLabel = song.artists.joinToString(", ") { it.name }.trim().ifBlank { song.title }
+                        Toast.makeText(context, "Артист «$artistLabel» заблокирован во всех волнах", Toast.LENGTH_SHORT).show()
+                        playerConnection?.skipToNext()
+                    },
                     onPreviousClick = {
                         playerConnection?.skipToPrevious()
                     },
@@ -2544,6 +2551,7 @@ private fun WaveBottomStatusAndPlayer(
     isLiked: Boolean,
     onToggleLike: (SongItem) -> Unit,
     onDislikeClick: (SongItem) -> Unit,
+    onBanArtistClick: (SongItem) -> Unit,
     onPreviousClick: () -> Unit,
     onNextClick: () -> Unit,
     onOpenFullPlayer: () -> Unit,
@@ -2601,7 +2609,17 @@ private fun WaveBottomStatusAndPlayer(
                             )
                         }
                     }
-                    IconButton(onClick = { onDislikeClick(song) }, modifier = Modifier.size(38.dp)) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier =
+                            Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    onClick = { onDislikeClick(song) },
+                                    onLongClick = { onBanArtistClick(song) },
+                                ),
+                    ) {
                         DislikeBanIcon(tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick = { onToggleLike(song) }, modifier = Modifier.size(38.dp)) {
@@ -3238,6 +3256,7 @@ fun CustomEngineSettingsContent(
     val topArtistsCount = cfg.localArtistStats.size
     val hasCleanupItems =
         cfg.dislikedTracks.isNotEmpty() ||
+            cfg.blockedArtists.isNotEmpty() ||
             mutedCount > 0 ||
             cfg.trackSourceOverrides.isNotEmpty() ||
             cfg.blacklistedVkAudioIds.isNotEmpty()
@@ -3501,7 +3520,7 @@ fun CustomEngineSettingsContent(
                                 title = { Text("Сброс списков и источников") },
                                 description = {
                                     Text(
-                                        "Дизлайков: ${cfg.dislikedTracks.size} • ЧС VK: ${cfg.blacklistedVkAudioIds.size} • Скрытых: $mutedCount • Источников: $overridesCount",
+                                        "Дизлайков: ${cfg.dislikedTracks.size} • Бан артистов: ${cfg.blockedArtists.size} • ЧС VK: ${cfg.blacklistedVkAudioIds.size} • Скрытых: $mutedCount • Источников: $overridesCount",
                                     )
                                 },
                                 onClick = { showCleanupSheet = true },
@@ -3991,6 +4010,19 @@ fun CustomEngineSettingsContent(
                                         onClick = {
                                             configStore.clearDislikedTracks()
                                             statusMessage = "Список дизлайков очищен"
+                                            showCleanupSheet = false
+                                        },
+                                    ),
+                                )
+                            }
+                            if (cfg.blockedArtists.isNotEmpty()) {
+                                add(
+                                    Material3SettingsItem(
+                                        title = { Text("Очистить чёрный список артистов") },
+                                        description = { Text("Заблокированных артистов: ${cfg.blockedArtists.size}") },
+                                        onClick = {
+                                            configStore.clearBlockedArtists()
+                                            statusMessage = "Чёрный список артистов очищен"
                                             showCleanupSheet = false
                                         },
                                     ),
