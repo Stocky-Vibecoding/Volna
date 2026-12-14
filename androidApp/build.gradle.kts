@@ -191,6 +191,16 @@ java {
 }
 
 val appVersion = providers.gradleProperty("appVersion").get()
+val appVersionCode =
+    appVersion
+        .substringBefore('-')
+        .split('.')
+        .let { parts ->
+            val major = parts.getOrNull(0)?.toIntOrNull() ?: 1
+            val minor = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
+            major * 10_000 + minor * 100 + patch
+        }
 val bundledLanguageTags =
     rootProject
         .file("shared/src/commonMain/composeResources")
@@ -230,7 +240,7 @@ android {
         applicationId = "com.stocky.volna"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
+        versionCode = appVersionCode
         versionName = appVersion
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

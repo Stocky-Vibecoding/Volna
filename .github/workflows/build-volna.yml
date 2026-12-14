@@ -40,6 +40,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          fetch-depth: 0
 
       - name: Set up JDK 25
         uses: actions/setup-java@v4
@@ -126,27 +127,33 @@ jobs:
             TITLE="Volna ${TAG}"
           fi
 
-          cat <<'EOF' > release_notes.md
-          ## Volna v1.0.0 — первый самостоятельный релиз
+          PREV_TAG=$(git tag --sort=-version:refname | grep -v "^${TAG}$" | head -n 1 || true)
+          if [ -n "$PREV_TAG" ]; then
+            CHANGES=$(git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"- %s (\`%h\`)" | head -n 25)
+          else
+            CHANGES=$(git log -n 15 --no-merges --pretty=format:"- %s (\`%h\`)" )
+          fi
+          if [ -z "$CHANGES" ]; then
+            CHANGES=$(git log -n 10 --no-merges --pretty=format:"- %s (\`%h\`)" )
+          fi
 
-          **Яндекс.Музыка · ВКонтакте · Deezer · YouTube Music · «Моя волна» · Динамический цвет интерфейса · Офлайн-кэш 4 ГБ**
-
-          ### Что в релизе `v1.0.0`
-          - **Новый бренд и отдельное приложение (`com.stocky.volna`):** собственный пакет (ставится рядом с прежними сборками без конфликта), новые векторные иконки Volna (адаптивная, монохром Android 13+, белая иконка уведомлений) и чистая нумерация с `v1.0.0`.
-          - **Вход в Telegram (TDLib) и автосинк в «Избранное»:** вместо бота — реальный профиль Telegram (имя, `@username`, аватар) в меню, ручное и автоматическое копирование `.json.gz` в «Избранное» с настройкой цикла (1 / 3 / 5 / 7 / 14 дней), полным отключением и автоподхватом бэкапа при входе на новом устройстве.
-          - **Выбор источника волны:** переключение движка прямо в «Настройке волны» между **ИИ (Gemini)**, **Яндекс.Музыкой** (ротор «Моей волны»), **ВКонтакте** (`audio.getRecommendations`) и **YouTube Music** (радио).
-          - **Чистые настройки:** убран дубль верхней плашки диагностики (статусы отображаются прямо в строках сервисов + короткий Toast), выровнены кнопки импорта лайков (Я.Музыка / VK / YouTube), блок бэкапа сжат до двух компактных пунктов.
-          - **Android-only чистка репозитория:** вырезаны `iosApp`, `desktopApp`, Linux/macOS-упаковка и 56 лишних локалей (оставлены только русский и английский).
-          - **Распознавание внутреннего звука (Android 10+) и фиксы звука:** шазам треков из других приложений через `MediaProjection` и защита от «немого» audio offload на Android 15.
-
-          ### Установка
-          1. Скачай `Volna.apk` (или `Volna-v1.0.0.apk`) ниже и установи на Android 7.0+.
-          2. Для переноса данных со старой сборки экспортируй `.json` бэкап и загрузи его в настройках **Volna**.
-
-          ---
-          <sub>Основано на <a href="https://github.com/MetrolistGroup/Metrolist">Metrolist</a> (GPL-3.0).</sub>
-          EOF
-          printf '\n<sub>Сборка #%s · Коммит `%s`</sub>\n' "${GITHUB_RUN_NUMBER}" "${GITHUB_SHA:0:7}" >> release_notes.md
+          {
+            echo "## Volna ${TAG}"
+            echo ""
+            echo "**Яндекс.Музыка · ВКонтакте · Deezer · YouTube Music · «Моя волна» · Динамический цвет интерфейса · Офлайн-кэш 4 ГБ**"
+            echo ""
+            echo "### Изменения в \`${TAG}\`"
+            echo "${CHANGES}"
+            echo ""
+            echo "### Установка"
+            echo "1. Скачай \`Volna.apk\` (или \`Volna-v${APP_VERSION}.apk\`) ниже и установи на Android 7.0+."
+            echo "2. Обновление ставится прямо поверх предыдущей версии **Volna** с сохранением всех данных."
+            echo ""
+            echo "---"
+            echo "<sub>Основано на <a href=\"https://github.com/MetrolistGroup/Metrolist\">Metrolist</a> (GPL-3.0).</sub>"
+            echo ""
+            printf '<sub>Сборка #%s · Коммит `%s`</sub>\n' "${GITHUB_RUN_NUMBER}" "${GITHUB_SHA:0:7}"
+          } > release_notes.md
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "dist/Volna.apk" "dist/Volna-v${APP_VERSION}.apk" --clobber
