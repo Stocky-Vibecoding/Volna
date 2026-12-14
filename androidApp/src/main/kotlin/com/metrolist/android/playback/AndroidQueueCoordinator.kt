@@ -107,6 +107,7 @@ internal class AndroidQueueCoordinator(
         private set
     private var autoLoadMoreJob: Job? = null
     private var autoPivotJob: Job? = null
+    private var reactiveTailRefreshJob: Job? = null
     private var pendingWaveSkipJob: Job? = null
     private var networkWaveRestoreJob: Job? = null
     private val waveRefillNudge = MutableStateFlow(0L)
@@ -618,6 +619,61 @@ internal class AndroidQueueCoordinator(
             if (preserveCurrent) bootstrapRecommendations(seed.id)
         }
         onSave()
+    }
+
+    /**
+     * Мгновенный (debounced 600 мс) фоновый пересчёт хвоста очереди после дизлайка или быстрых скипов в Яндекс-волне:
+     * текущий трек не прерывается, а предстоящие треки тихо обновляются из активной сессии с учётом свежего фидбека.
+     */
+    fun triggerReactiveWaveTailRefresh(debounceMs: Long = 600L) {
+        val engine = AiWaveEngine.sharedInstance ?: return
+        if (!isMyWaveQueue()) return
+        val sessionId = queueSessionId
+        reactiveTailRefreshJob?.cancel()
+        reactiveTailRefreshJob =
+            scope.launch {
+                try {
+                    if (debounceMs > 0L) delay(debounceMs)
+                    if (sessionId != queueSessionId || !isMyWaveQueue()) return@launch
+                    val queueSnapshot = player.songQueue.value
+                    val currentIdx = player.currentMediaItemIndex.value
+                    val playedPrefix = if (currentIdx in queueSnapshot.indices) queueSnapshot.take(currentIdx + 1) else queueSnapshot
+                    val existingIds = playedPrefix.mapTo(HashSet(), SongItem::id)
+                    val existingKeys = playedPrefix.mapNotNullTo(HashSet()) { it.canonicalWaveKey().takeIf(String::isNotBlank) }
+                    val result =
+                        engine.generateWaveSongs(
+                            seedSong = null,
+                            count = AiWaveEngine.DEFAULT_WAVE_BATCH_SIZE,
+                            backgroundLabel = true,
+                            pivotVibe = false,
+                            excludeIds = existingIds,
+                            excludeTrackKeys = existingKeys,
+                        )
+                    val fresh = result.getOrNull().orEmpty()
+                    if (fresh.isEmpty() || sessionId != queueSessionId || !isMyWaveQueue()) return@launch
+                    val seenKeys = HashSet<String>(existingKeys)
+                    val filtered =
+                        BlockedContent.filterPlayableSongs(fresh).filter { song ->
+                            val k = song.canonicalWaveKey()
+                            song.id !in existingIds && (k.isBlank() || seenKeys.add(k))
+                        }
+                    if (filtered.isEmpty()) return@launch
+                    transitions.cancelNextTrackPreload()
+                    player.replaceUpcomingQueue(filtered)
+                    queuedSongIds.clear()
+                    queuedSongIds.addAll(player.songQueue.value.map(SongItem::id))
+                    CustomMediaCacheManager.preloadUpcomingTracks(
+                        songs = filtered,
+                        vibeTag = engine.currentVibeTag(),
+                    )
+                    onSave()
+                    Timber.tag(TAG).d("Reactive wave tail refreshed with %d fresh tracks", filtered.size)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.tag(TAG).w("Reactive wave tail refresh failed: %s", e.message)
+                }
+            }
     }
 
     /**

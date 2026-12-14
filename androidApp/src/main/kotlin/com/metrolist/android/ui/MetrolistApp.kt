@@ -416,6 +416,8 @@ fun MetrolistApp(
                 runCatching { UploadNotificationState.refreshOnAppOpen(GlobalYouTubeRepository.instance) }
             }
         }
+        kotlinx.coroutines.delay(3_500L)
+        com.metrolist.android.custom.AppUpdateManager.checkForUpdates(force = false)
     }
 
     val systemJvmLocale = AppLocale.systemLocale(context)

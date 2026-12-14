@@ -436,6 +436,9 @@ class MusicService :
                 onAdvance = { advanceQueueAfterCurrent() },
             )
         queueCoordinator.transitions = transitions
+        com.metrolist.android.custom.AiWaveEngine.sharedInstance?.onRequestReactiveTailRefresh = {
+            queueCoordinator.triggerReactiveWaveTailRefresh()
+        }
         automotiveLibrary = AutomotiveMediaLibrary(this, database)
         media3Player =
             MediaSessionPlayer(
@@ -2797,6 +2800,7 @@ class MusicService :
     }
 
     override fun onDestroy() {
+        com.metrolist.android.custom.AiWaveEngine.sharedInstance?.onRequestReactiveTailRefresh = null
         if (!::player.isInitialized) {
             serviceScope.cancel()
             super.onDestroy()

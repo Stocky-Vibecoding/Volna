@@ -835,6 +835,9 @@ fun WaveHomeScreen(
     val isGenerating by aiWaveEngine.isGeneratingWave.collectAsState()
     val waveStatus by aiWaveEngine.statusText.collectAsState()
     val diagnosticsRevision by ResolverDiagnostics.revision.collectAsState()
+    val yandexPlusStatus by configStore.yandexPlusStatus.collectAsState()
+    val availableUpdate by AppUpdateManager.availableUpdate.collectAsState()
+    val updateDownloadProgress by AppUpdateManager.downloadProgress.collectAsState()
 
     DisposableEffect(context) {
         CustomAuthWebViewHelper.registerContext(context)
@@ -863,13 +866,14 @@ fun WaveHomeScreen(
     var transientBubbleJob by remember { mutableStateOf<Job?>(null) }
     var showWaveSettingsSheet by remember { mutableStateOf(false) }
     var showSourcePickerSheet by remember { mutableStateOf(false) }
+    var showUpdateSheet by remember { mutableStateOf(false) }
     var pivotPulseTrigger by remember { mutableIntStateOf(0) }
     val haptic = LocalHapticFeedback.current
 
     val latestMascotEvent by MascotEventPhrases.latestEvent.collectAsState()
     val warmupProgress by WaveRoadWarmupRunner.progress.collectAsState()
 
-    val rawVideoActive = isScreenActive && !showWaveSettingsSheet && !showSourcePickerSheet
+    val rawVideoActive = isScreenActive && !showWaveSettingsSheet && !showSourcePickerSheet && !showUpdateSheet
     var isMascotVideoActive by remember { mutableStateOf(rawVideoActive) }
     LaunchedEffect(rawVideoActive) {
         if (!rawVideoActive) {
@@ -1444,6 +1448,41 @@ fun WaveHomeScreen(
                         onClick = { if (currentSong != null) showSourcePickerSheet = true },
                     )
                 }
+                Spacer(modifier = Modifier.weight(1f))
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = availableUpdate != null,
+                    enter = fadeIn(tween(220)),
+                    exit = fadeOut(tween(160)),
+                ) {
+                    val upd = availableUpdate
+                    if (upd != null) {
+                        Surface(
+                            onClick = { showUpdateSheet = true },
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = MetrolistIcons.Outlined.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = if (updateDownloadProgress != null) "Загрузка…" else "v${upd.versionName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             AnimatedVisibility(
@@ -1604,6 +1643,7 @@ fun WaveHomeScreen(
         ) {
             WaveFilterSheetContent(
                 config = cfg,
+                yandexPlusStatus = yandexPlusStatus,
                 isGenerating = isGenerating,
                 warmupProgress = warmupProgress,
                 onUpdate = { transform -> configStore.update(transform) },
@@ -1688,6 +1728,110 @@ fun WaveHomeScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showUpdateSheet && availableUpdate != null) {
+        val upd = availableUpdate!!
+        val sheetState =
+            rememberModalSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            )
+        AdaptiveModalBottomSheet(
+            onDismissRequest = { showUpdateSheet = false },
+            sheetState = sheetState,
+        ) {
+            AppUpdateSheetContent(
+                update = upd,
+                downloadProgress = updateDownloadProgress,
+                onDownloadAndInstall = {
+                    AppUpdateManager.downloadAndInstallUpdate(context, upd) { err ->
+                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                    }
+                },
+                onOpenGitHub = {
+                    showUpdateSheet = false
+                    AppUpdateManager.openReleasePage(context, upd.releaseUrl)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppUpdateSheetContent(
+    update: AppUpdateInfo,
+    downloadProgress: Float?,
+    onDownloadAndInstall: () -> Unit,
+    onOpenGitHub: () -> Unit,
+) {
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "Доступно обновление Volna v${update.versionName}",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        val sizeMb =
+            update.apkSizeBytes
+                .takeIf { it > 0L }
+                ?.let { String.format(Locale.US, " • %.1f МБ", it / (1024.0 * 1024.0)) }
+                .orEmpty()
+        Text(
+            text = "Установлена v${com.metrolist.android.BuildConfig.VERSION_NAME} → новая v${update.versionName}$sizeMb",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        if (update.releaseNotes.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = update.releaseNotes.take(700),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+        if (downloadProgress != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LinearProgressIndicator(
+                    progress = { downloadProgress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "Скачивание APK: ${(downloadProgress * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (!update.apkDownloadUrl.isNullOrBlank()) {
+                Button(
+                    enabled = downloadProgress == null,
+                    onClick = onDownloadAndInstall,
+                ) {
+                    Text(if (downloadProgress != null) "Скачиваю…" else "Скачать и установить")
+                }
+            }
+            OutlinedButton(onClick = onOpenGitHub) {
+                Text("Релиз на GitHub")
+            }
+        }
+        Spacer(modifier = Modifier.height(14.dp))
     }
 }
 
@@ -2687,6 +2831,7 @@ private fun NativeSourceBadge(
 @Composable
 private fun WaveFilterSheetContent(
     config: CustomAppConfig,
+    yandexPlusStatus: YandexPlusStatus = YandexPlusStatus.UNKNOWN,
     isGenerating: Boolean,
     warmupProgress: WaveWarmupProgress,
     onUpdate: ((CustomAppConfig) -> CustomAppConfig) -> Unit,
@@ -2724,9 +2869,17 @@ private fun WaveFilterSheetContent(
     val sourceHint =
         when (config.waveSource) {
             WaveSource.GEMINI -> null
-            WaveSource.YANDEX -> "Нативная «Моя волна» Яндекса с её родными фильтрами и обратной связью — без цензуры и ИИ-треков"
-            WaveSource.VK -> "Нативные рекомендации ВКонтакте — без ИИ-треков и лишних подмешиваний"
-            WaveSource.YOUTUBE -> "Нативное радио YouTube Music — без ИИ-треков и лишних подмешиваний"
+            WaveSource.YANDEX ->
+                when {
+                    config.yandexToken.isBlank() ->
+                        "Без аккаунта Яндекса — волна строится по каталогу и графу Яндекса от твоих лайков, звук идёт через VK/YouTube"
+                    yandexPlusStatus == YandexPlusStatus.NO_PLUS ->
+                        "Аккаунт Яндекса без Плюса — рекомендации Яндекса + твои лайки, звук идёт через VK/YouTube"
+                    else ->
+                        "Нативная волна Яндекса (сессионный ротор + твои локальные лайки) без цензуры и ИИ-треков"
+                }
+            WaveSource.VK -> "Рекомендации ВКонтакте по твоим свежим лайкам — без ИИ-треков и лишних подмешиваний"
+            WaveSource.YOUTUBE -> "Радио YouTube Music по твоим свежим лайкам — без ИИ-треков и лишних подмешиваний"
         }
 
     val eraHint =
@@ -3033,6 +3186,9 @@ fun CustomEngineSettingsContent(
     val scrobblesCount by LocalScrobbleHistory.countFlow.collectAsState()
     val tgAuthState by TelegramSyncManager.authState.collectAsState()
     val tgProfile by TelegramSyncManager.profile.collectAsState()
+    val availableUpdate by AppUpdateManager.availableUpdate.collectAsState()
+    val isCheckingUpdates by AppUpdateManager.isChecking.collectAsState()
+    val updateDownloadProgress by AppUpdateManager.downloadProgress.collectAsState()
     val catalogProvider = remember(configStore) { CustomCatalogProvider(configStore) }
 
     var autoBackups by remember { mutableStateOf<List<AutoBackupInfo>>(emptyList()) }
@@ -3071,6 +3227,8 @@ fun CustomEngineSettingsContent(
     var showCleanupSheet by remember { mutableStateOf(false) }
     var showTelegramBackupSheet by remember { mutableStateOf(false) }
     var showLocalBackupSheet by remember { mutableStateOf(false) }
+    var showLikeSyncSheet by remember { mutableStateOf(false) }
+    var showSettingsUpdateSheet by remember { mutableStateOf(false) }
     var activeOAuthProvider by remember { mutableStateOf<OAuthProvider?>(null) }
 
     var importSyncLimit by remember { mutableIntStateOf(100) }
@@ -3603,6 +3761,13 @@ fun CustomEngineSettingsContent(
             items =
                 listOf(
                     Material3SettingsItem(
+                        icon = MetrolistIcons.Outlined.FavoriteBorder,
+                        title = { Text("Синхронизация лайков") },
+                        description = { Text(cfg.likeSyncMode.description) },
+                        trailingContent = { ValuePillBadge(cfg.likeSyncMode.label) },
+                        onClick = { showLikeSyncSheet = true },
+                    ),
+                    Material3SettingsItem(
                         icon = MetrolistIcons.Outlined.Download,
                         title = { Text("Импорт лайков в Библиотеку") },
                         description = {
@@ -3633,8 +3798,151 @@ fun CustomEngineSettingsContent(
                         trailingContent = { ValuePillBadge("Открыть") },
                         onClick = { showLocalBackupSheet = true },
                     ),
+                    Material3SettingsItem(
+                        icon = MetrolistIcons.Outlined.Info,
+                        title = { Text("Обновления Volna") },
+                        description = {
+                            Text(
+                                availableUpdate?.let { "Доступна версия v${it.versionName} • нажми, чтобы установить" }
+                                    ?: "Текущая версия: v${com.metrolist.android.BuildConfig.VERSION_NAME}",
+                            )
+                        },
+                        trailingContent = {
+                            ValuePillBadge(
+                                when {
+                                    availableUpdate != null -> "v${availableUpdate!!.versionName}"
+                                    isCheckingUpdates -> "Поиск…"
+                                    else -> "Проверить"
+                                },
+                            )
+                        },
+                        onClick = {
+                            if (availableUpdate != null) {
+                                showSettingsUpdateSheet = true
+                            } else {
+                                AppUpdateManager.checkForUpdates(force = true) { upd, err ->
+                                    statusMessage =
+                                        when {
+                                            upd != null -> "Найдено обновление v${upd.versionName}"
+                                            !err.isNullOrBlank() -> err
+                                            else -> "Установлена актуальная версия v${com.metrolist.android.BuildConfig.VERSION_NAME}"
+                                        }
+                                }
+                            }
+                        },
+                    ),
                 ),
         )
+        }
+    }
+
+    if (showLikeSyncSheet) {
+        val sheetState =
+            rememberModalSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            )
+        AdaptiveModalBottomSheet(
+            onDismissRequest = { showLikeSyncSheet = false },
+            sheetState = sheetState,
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Синхронизация лайков в сервисы",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Локальные лайки Volna всегда сохраняются в приложении и используются для всех волн. При желании можно дублировать новые лайки в выбранный сервис:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LikeSyncMode.entries.forEach { mode ->
+                    val selected = cfg.likeSyncMode == mode
+                    Surface(
+                        onClick = {
+                            configStore.update { it.copy(likeSyncMode = mode) }
+                            showLikeSyncSheet = false
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color =
+                            if (selected) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                        border =
+                            if (selected) {
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                            } else {
+                                null
+                            },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color =
+                                    if (selected) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                            )
+                            Text(
+                                text = mode.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color =
+                                    if (selected) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
+
+    if (showSettingsUpdateSheet && availableUpdate != null) {
+        val upd = availableUpdate!!
+        val sheetState =
+            rememberModalSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            )
+        AdaptiveModalBottomSheet(
+            onDismissRequest = { showSettingsUpdateSheet = false },
+            sheetState = sheetState,
+        ) {
+            AppUpdateSheetContent(
+                update = upd,
+                downloadProgress = updateDownloadProgress,
+                onDownloadAndInstall = {
+                    AppUpdateManager.downloadAndInstallUpdate(context, upd) { err ->
+                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                    }
+                },
+                onOpenGitHub = {
+                    showSettingsUpdateSheet = false
+                    AppUpdateManager.openReleasePage(context, upd.releaseUrl)
+                },
+            )
         }
     }
 

@@ -83,6 +83,35 @@ object CustomHttp {
             }
         }
 
+    suspend fun postForm(
+        url: String,
+        formBody: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Int = 12_000,
+    ): HttpResult =
+        withContext(Dispatchers.IO) {
+            val payload = formBody.toByteArray(Charsets.UTF_8)
+            val conn = (URL(url).openConnection() as HttpURLConnection)
+            try {
+                conn.requestMethod = "POST"
+                conn.connectTimeout = timeoutMs
+                conn.readTimeout = timeoutMs
+                conn.doOutput = true
+                conn.setFixedLengthStreamingMode(payload.size)
+                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+                if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                    conn.setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
+                }
+                headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+                conn.outputStream.use { out ->
+                    out.write(payload)
+                }
+                readResult(conn)
+            } finally {
+                conn.disconnect()
+            }
+        }
+
     fun urlEncode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     fun md5Hex(input: String): String {

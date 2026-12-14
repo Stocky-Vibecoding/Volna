@@ -1863,6 +1863,7 @@ object ResolverDiagnostics {
 
     private val qualityByVideo = ConcurrentHashMap<String, String>()
     private val coverByVideo = ConcurrentHashMap<String, String>()
+    private val clientByVideo = ConcurrentHashMap<String, String>()
 
     fun record(
         videoId: String,
@@ -1873,6 +1874,16 @@ object ResolverDiagnostics {
         hdCoverUrl: String? = null,
     ) {
         qualityByVideo[videoId] = qualityBadge
+        val inferredClient =
+            when {
+                qualityBadge.startsWith("Я.Музыка") -> "yandex"
+                qualityBadge.startsWith("VK") -> "vk"
+                qualityBadge.startsWith("YTM") -> "ytm"
+                else -> null
+            }
+        if (inferredClient != null && videoId.isNotBlank()) {
+            clientByVideo[videoId] = inferredClient
+        }
         if (!hdCoverUrl.isNullOrBlank()) {
             coverByVideo[videoId] = hdCoverUrl
         }
@@ -1886,6 +1897,29 @@ object ResolverDiagnostics {
             )
         _logs.value = (listOf(entry) + _logs.value).take(40)
         _revision.value += 1
+    }
+
+    fun recordLikeSync(
+        artist: String,
+        title: String,
+        badge: String,
+        detail: String,
+    ) {
+        val label = if (artist.isNotBlank()) "$artist — $title" else title
+        val entry =
+            ResolverLogEntry(
+                timestampMs = System.currentTimeMillis(),
+                trackTitle = label,
+                qualityBadge = badge,
+                detail = detail,
+            )
+        _logs.value = (listOf(entry) + _logs.value).take(40)
+        _revision.value += 1
+    }
+
+    fun clientNameFor(videoId: String?): String? {
+        if (videoId.isNullOrBlank()) return null
+        return clientByVideo[videoId]
     }
 
     fun updateCover(
@@ -2665,6 +2699,11 @@ class HybridStreamResolver(
         while (idx < orderQueue.size) {
             val provider = orderQueue[idx++]
             if (!isManualCustom && (provider in failed || "custom_$provider" in excludedProfiles)) continue
+            if (!isManualCustom && provider == "yandex" &&
+                (cfg.yandexToken.isBlank() || configStore.yandexPlusStatus.value == YandexPlusStatus.NO_PLUS)
+            ) {
+                continue
+            }
 
             var variantTag: String? = null
             var resolved: ResolvedCustomStream? = null

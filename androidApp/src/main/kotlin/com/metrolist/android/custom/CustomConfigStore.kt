@@ -193,6 +193,17 @@ enum class WaveSource(
     YOUTUBE("YouTube Music", "YouTube"),
 }
 
+enum class LikeSyncMode(
+    val label: String,
+    val description: String,
+) {
+    OFF("Выкл", "Лайки хранятся только локально в Volna и бэкапе Telegram"),
+    AUTO_CASCADE("Где есть (каскад)", "Сначала в источник трека, иначе по цепочке Яндекс → VK → YouTube"),
+    YANDEX("Яндекс.Музыка", "Дублировать лайки в «Мне нравится» Яндекса (работает и без Плюса)"),
+    VK("ВКонтакте", "Добавлять лайкнутые треки в аудиозаписи VK"),
+    YOUTUBE("YouTube Music", "Ставить лайки в аккаунте YouTube Music"),
+}
+
 enum class NeonColorMode(
     val label: String,
 ) {
@@ -232,6 +243,7 @@ data class CustomAppConfig(
     val waveCrossfadeDurationSec: Int = 3,
     val waveAutoPivotEnabled: Boolean = true,
     val minWaveTrackDurationSec: Int = 60,
+    val likeSyncMode: LikeSyncMode = LikeSyncMode.OFF,
     val neonColorMode: NeonColorMode = NeonColorMode.AUTO,
     val waveSource: WaveSource = WaveSource.GEMINI,
     val waveCharacter: WaveCharacter = WaveCharacter.DEFAULT,
@@ -1086,6 +1098,7 @@ class CustomConfigStore(
             put("waveCrossfadeDurationSec", cfg.waveCrossfadeDurationSec)
             put("waveAutoPivotEnabled", cfg.waveAutoPivotEnabled)
             put("minWaveTrackDurationSec", cfg.minWaveTrackDurationSec)
+            put("likeSyncMode", cfg.likeSyncMode.name)
             put("neonColorMode", cfg.neonColorMode.name)
             put("waveSource", cfg.waveSource.name)
             put("waveCharacter", cfg.waveCharacter.name)
@@ -1377,6 +1390,7 @@ class CustomConfigStore(
             waveCrossfadeDurationSec = obj.optInt("waveCrossfadeDurationSec", defaults.waveCrossfadeDurationSec).coerceIn(2, 4),
             waveAutoPivotEnabled = obj.optBoolean("waveAutoPivotEnabled", defaults.waveAutoPivotEnabled),
             minWaveTrackDurationSec = obj.optInt("minWaveTrackDurationSec", defaults.minWaveTrackDurationSec).coerceIn(0, 300),
+            likeSyncMode = enumByName(obj.optString("likeSyncMode"), defaults.likeSyncMode),
             neonColorMode = enumByName(obj.optString("neonColorMode"), defaults.neonColorMode),
             waveSource = enumByName(obj.optString("waveSource"), defaults.waveSource),
             waveCharacter = enumByName(obj.optString("waveCharacter"), defaults.waveCharacter),

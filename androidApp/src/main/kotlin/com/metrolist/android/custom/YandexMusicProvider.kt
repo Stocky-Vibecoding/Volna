@@ -2,8 +2,13 @@ package com.metrolist.android.custom
 
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -52,6 +57,8 @@ data class YandexRotorBatch(
     val batchId: String?,
     val tracks: List<YandexRotorTrack>,
     val lastTrackId: String?,
+    val radioSessionId: String? = null,
+    val isPublicGraphFallback: Boolean = false,
 )
 
 private data class YandexTrackCandidate(
@@ -75,6 +82,13 @@ class YandexMusicProvider(
     private val releaseInfoCache = ConcurrentHashMap<String, Pair<Int?, Long?>>()
     private val artistIdCache = ConcurrentHashMap<String, String>()
     private val artistGraphCache = ConcurrentHashMap<String, Pair<List<String>, List<AiTrackSuggestion>>>()
+    private val artistPopularTracksCache = ConcurrentHashMap<String, List<YandexRotorTrack>>()
+
+    @Volatile
+    private var cachedAccountUid: String? = null
+
+    @Volatile
+    private var cachedAccountUidToken: String? = null
 
     /** Похожие артисты из графа Яндекс.Музыки (/artists/{id}/brief-info) — идеально для РУ-сцены. */
     suspend fun fetchSimilarArtists(
@@ -89,20 +103,23 @@ class YandexMusicProvider(
     ): List<AiTrackSuggestion> = fetchArtistBriefGraph(artistName).second.take(limit)
 
     /**
-     * Загружает нативную пачку треков из «Моей волны» Яндекс.Музыки (/rotor/station/user:onyourwave/tracks)
-     * с родными настройками (/settings2) и сохранением trackId/albumId/batchId для обратной связи ротора.
+     * Загружает пачку треков из «Моей волны» Яндекс.Музыки:
+     * 1) Новый сессионный ротор (/rotor/session/new и /rotor/session/{id}/tracks) с короткими пачками и опциональным трек-сидом из локальных лайков;
+     * 2) Автоматический фолбэк на классический /rotor/station/user:onyourwave/tracks.
      */
     suspend fun fetchRotorWaveBatch(
         character: WaveCharacter = WaveCharacter.DEFAULT,
         language: WaveLanguage = WaveLanguage.ANY,
         mood: WaveMood = WaveMood.ANY,
         lastTrackId: String? = null,
+        radioSessionId: String? = null,
+        seedTrackId: String? = null,
         applySettings: Boolean = true,
-        limit: Int = 20,
+        limit: Int = 8,
     ): Result<YandexRotorBatch> {
         val token = sanitizeToken(configStore.current.yandexToken)
         if (token.isBlank()) {
-            return Result.failure(IllegalStateException("Войди в Яндекс.Музыку в настройках, чтобы слушать волну Яндекса"))
+            return Result.failure(IllegalStateException("NO_TOKEN"))
         }
         val headers = authHeaders(token)
         if (applySettings) {
@@ -139,21 +156,42 @@ class YandexMusicProvider(
                     url = "$API_BASE/rotor/station/user:onyourwave/settings2",
                     jsonBody = settingsBody,
                     headers = headers,
-                    timeoutMs = 5_000,
+                    timeoutMs = 4_500,
                 )
             }
         }
+
+        // 1. Новый сессионный ротор (/rotor/session/new -> /rotor/session/{id}/tracks)
+        val sessionAttempt =
+            try {
+                fetchRotorSessionBatch(
+                    headers = headers,
+                    radioSessionId = radioSessionId,
+                    seedTrackId = seedTrackId,
+                    lastTrackId = lastTrackId,
+                    limit = limit,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        if (sessionAttempt != null && sessionAttempt.tracks.isNotEmpty()) {
+            return Result.success(sessionAttempt)
+        }
+
+        // 2. Классический фолбэк (/rotor/station/user:onyourwave/tracks)
         return try {
-            val collected = ArrayList<YandexRotorTrack>(limit.coerceAtLeast(10))
+            val collected = ArrayList<YandexRotorTrack>(limit.coerceAtLeast(6))
             val seenTrackIds = HashSet<String>()
             var lastBatchId: String? = null
             var nextLastId: String? = lastTrackId
-            val maxPages = if (limit >= 10) 2 else 1
+            val maxPages = if (limit > 8) 2 else 1
 
             for (pageIndex in 0 until maxPages) {
                 val queueParam = nextLastId?.takeIf { it.isNotBlank() }?.let { "&queue=${CustomHttp.urlEncode(it)}" }.orEmpty()
                 val url = "$API_BASE/rotor/station/user:onyourwave/tracks?settings2=true$queueParam"
-                val resp = CustomHttp.get(url = url, headers = headers, timeoutMs = 10_000)
+                val resp = CustomHttp.get(url = url, headers = headers, timeoutMs = 9_000)
                 if (!resp.isSuccess) {
                     if (collected.isNotEmpty()) break
                     return Result.failure(IllegalStateException("Яндекс Волна: HTTP ${resp.code}"))
@@ -166,74 +204,18 @@ class YandexMusicProvider(
                     if (collected.isNotEmpty()) break
                     return Result.failure(IllegalStateException("Яндекс Волна вернула пустой ответ"))
                 }
-                var pageAdded = 0
                 val prevLastId = nextLastId
-                for (i in 0 until sequence.length()) {
-                    val entry = sequence.optJSONObject(i) ?: continue
-                    val track = entry.optJSONObject("track") ?: continue
-                    val id = track.optString("id").trim()
-                    if (id.isBlank()) continue
-                    nextLastId = id
-                    if (!seenTrackIds.add(id)) continue
-                    val artistsArr = track.optJSONArray("artists")
-                    if (track.optBoolean("isAi", false) ||
-                        hasAiDisclaimer(track.optJSONArray("disclaimers")) ||
-                        hasArtistAiDisclaimer(artistsArr)
-                    ) {
-                        continue
-                    }
-                    val title = track.optString("title").trim()
-                    if (title.isBlank()) continue
-                    val artist =
-                        buildList {
-                            if (artistsArr != null) {
-                                for (j in 0 until artistsArr.length()) {
-                                    artistsArr.optJSONObject(j)?.optString("name")?.takeIf { it.isNotBlank() }?.let(::add)
-                                }
-                            }
-                        }.joinToString(", ")
-                    if (artist.isBlank()) continue
-                    val albumId =
-                        track
-                            .optJSONArray("albums")
-                            ?.optJSONObject(0)
-                            ?.optString("id")
-                            ?.trim()
-                            ?.takeIf { it.isNotBlank() }
-                    val durationSec =
-                        track
-                            .optLong("durationMs", -1L)
-                            .takeIf { it > 0L }
-                            ?.div(1000L)
-                    val coverUrl = formatHdCover(track.optString("coverUri"))
-                    val isExplicit =
-                        track.optString("contentWarning").equals("explicit", ignoreCase = true) ||
-                            hasDisclaimerToken(track.optJSONArray("disclaimers"), "explicit")
-                    val available = track.optBoolean("available", true)
-                    collected.add(
-                        YandexRotorTrack(
-                            trackId = id,
-                            albumId = albumId,
-                            artist = artist,
-                            title = title,
-                            durationSec = durationSec,
-                            coverUrl = coverUrl,
-                            isExplicit = isExplicit,
-                            available = available,
-                            batchId = batchId,
-                        ),
-                    )
-                    pageAdded++
-                    if (collected.size >= limit) break
-                }
-                if (collected.size >= minOf(limit, 10) || pageAdded == 0 || nextLastId.isNullOrBlank() || nextLastId == prevLastId) {
+                val parsed = parseRotorSequence(sequence, batchId = batchId, seenTrackIds = seenTrackIds, limit = limit - collected.size)
+                if (parsed.second != null) nextLastId = parsed.second
+                collected.addAll(parsed.first)
+                if (collected.size >= limit || parsed.first.isEmpty() || nextLastId.isNullOrBlank() || nextLastId == prevLastId) {
                     break
                 }
             }
             if (collected.isEmpty()) {
                 Result.failure(IllegalStateException("Яндекс Волна не вернула треков"))
             } else {
-                Result.success(YandexRotorBatch(batchId = lastBatchId, tracks = collected, lastTrackId = nextLastId))
+                Result.success(YandexRotorBatch(batchId = lastBatchId, tracks = collected, lastTrackId = nextLastId, radioSessionId = null))
             }
         } catch (e: CancellationException) {
             throw e
@@ -242,23 +224,351 @@ class YandexMusicProvider(
         }
     }
 
+    private suspend fun fetchRotorSessionBatch(
+        headers: Map<String, String>,
+        radioSessionId: String?,
+        seedTrackId: String?,
+        lastTrackId: String?,
+        limit: Int,
+    ): YandexRotorBatch? {
+        val seenTrackIds = HashSet<String>()
+        if (!radioSessionId.isNullOrBlank()) {
+            val queueArr = JSONArray()
+            if (!lastTrackId.isNullOrBlank()) queueArr.put(lastTrackId)
+            val body = JSONObject().put("queue", queueArr).toString()
+            val resp =
+                CustomHttp.postJson(
+                    url = "$API_BASE/rotor/session/${CustomHttp.urlEncode(radioSessionId)}/tracks",
+                    jsonBody = body,
+                    headers = headers,
+                    timeoutMs = 7_500,
+                )
+            if (!resp.isSuccess) return null
+            val resultObj = JSONObject(resp.body).optJSONObject("result") ?: return null
+            val batchId = resultObj.optString("batchId").trim().takeIf { it.isNotBlank() }
+            val sequence = resultObj.optJSONArray("sequence") ?: return null
+            val (tracks, lastId) = parseRotorSequence(sequence, batchId = batchId, seenTrackIds = seenTrackIds, limit = limit)
+            if (tracks.isEmpty()) return null
+            return YandexRotorBatch(
+                batchId = batchId,
+                tracks = tracks,
+                lastTrackId = lastId ?: lastTrackId,
+                radioSessionId = radioSessionId,
+            )
+        }
+
+        val cleanSeedTrack = seedTrackId?.trim()?.removePrefix("ym_")?.takeIf { it.isNotBlank() && !it.startsWith("alb_") }
+        val seedAttempts =
+            if (!cleanSeedTrack.isNullOrBlank()) {
+                listOf(listOf("track:$cleanSeedTrack"), listOf("user:onyourwave"))
+            } else {
+                listOf(listOf("user:onyourwave"))
+            }
+
+        for (seeds in seedAttempts) {
+            val seedsJson = JSONArray()
+            seeds.forEach { seedsJson.put(it) }
+            val body =
+                JSONObject()
+                    .put("seeds", seedsJson)
+                    .put("includeTracksInResponse", true)
+                    .toString()
+            val resp =
+                CustomHttp.postJson(
+                    url = "$API_BASE/rotor/session/new",
+                    jsonBody = body,
+                    headers = headers,
+                    timeoutMs = 7_500,
+                )
+            if (!resp.isSuccess) continue
+            val resultObj = JSONObject(resp.body).optJSONObject("result") ?: continue
+            val newSessionId = resultObj.optString("radioSessionId").trim().takeIf { it.isNotBlank() } ?: continue
+            val batchId = resultObj.optString("batchId").trim().takeIf { it.isNotBlank() }
+            val sequence = resultObj.optJSONArray("sequence") ?: continue
+            val (tracks, lastId) = parseRotorSequence(sequence, batchId = batchId, seenTrackIds = seenTrackIds, limit = limit)
+            if (tracks.isEmpty()) continue
+            return YandexRotorBatch(
+                batchId = batchId,
+                tracks = tracks,
+                lastTrackId = lastId,
+                radioSessionId = newSessionId,
+            )
+        }
+        return null
+    }
+
+    private fun parseRotorSequence(
+        sequence: JSONArray,
+        batchId: String?,
+        seenTrackIds: MutableSet<String>,
+        limit: Int,
+    ): Pair<List<YandexRotorTrack>, String?> {
+        val out = ArrayList<YandexRotorTrack>(limit.coerceAtLeast(4))
+        var nextLastId: String? = null
+        for (i in 0 until sequence.length()) {
+            val entry = sequence.optJSONObject(i) ?: continue
+            val track = entry.optJSONObject("track") ?: continue
+            val id = track.optString("id").trim()
+            if (id.isBlank()) continue
+            nextLastId = id
+            if (!seenTrackIds.add(id)) continue
+            val artistsArr = track.optJSONArray("artists")
+            if (track.optBoolean("isAi", false) ||
+                hasAiDisclaimer(track.optJSONArray("disclaimers")) ||
+                hasArtistAiDisclaimer(artistsArr)
+            ) {
+                continue
+            }
+            val title = track.optString("title").trim()
+            if (title.isBlank()) continue
+            val artist =
+                buildList {
+                    if (artistsArr != null) {
+                        for (j in 0 until artistsArr.length()) {
+                            artistsArr.optJSONObject(j)?.optString("name")?.takeIf { it.isNotBlank() }?.let(::add)
+                        }
+                    }
+                }.joinToString(", ")
+            if (artist.isBlank()) continue
+            val albumId =
+                track
+                    .optJSONArray("albums")
+                    ?.optJSONObject(0)
+                    ?.optString("id")
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+            val durationSec =
+                track
+                    .optLong("durationMs", -1L)
+                    .takeIf { it > 0L }
+                    ?.div(1000L)
+            val coverUrl = formatHdCover(track.optString("coverUri"))
+            val isExplicit =
+                track.optString("contentWarning").equals("explicit", ignoreCase = true) ||
+                    hasDisclaimerToken(track.optJSONArray("disclaimers"), "explicit")
+            val available = track.optBoolean("available", true)
+            out.add(
+                YandexRotorTrack(
+                    trackId = id,
+                    albumId = albumId,
+                    artist = artist,
+                    title = title,
+                    durationSec = durationSec,
+                    coverUrl = coverUrl,
+                    isExplicit = isExplicit,
+                    available = available,
+                    batchId = batchId,
+                ),
+            )
+            if (out.size >= limit) break
+        }
+        return out to nextLastId
+    }
+
     /**
-     * Отправляет обратную связь в ротор Яндекс.Музыки (/rotor/station/user:onyourwave/feedback):
-     * `radioStarted`, `trackStarted`, `trackFinished`, `skip`, `like`, `dislike`.
+     * Публичная волна по графу артистов Яндекс.Музыки — работает БЕЗ аккаунта Яндекса и БЕЗ подписки Плюс,
+     * опираясь на локальные лайки и топ артистов пользователя в Volna. Звук отдаётся через VK / YouTube Music.
+     */
+    suspend fun fetchPublicGraphWaveBatch(
+        seedArtists: List<String>,
+        character: WaveCharacter = WaveCharacter.DEFAULT,
+        language: WaveLanguage = WaveLanguage.ANY,
+        limit: Int = 14,
+    ): Result<YandexRotorBatch> {
+        val cleanSeeds = seedArtists.map { it.trim() }.filter { it.length >= 2 }.distinctBy { it.lowercase() }
+        if (cleanSeeds.isEmpty()) {
+            return Result.failure(IllegalStateException("Добавь хотя бы пару лайков или войди в Яндекс для старта волны"))
+        }
+        return try {
+            val selectedSeeds = cleanSeeds.shuffled().take(4)
+            val similarNames = LinkedHashSet<String>()
+            val collected = ArrayList<YandexRotorTrack>(limit * 2)
+            val seenIds = HashSet<String>()
+
+            withTimeoutOrNull(5_000L) {
+                coroutineScope {
+                    selectedSeeds
+                        .map { seed ->
+                            async(Dispatchers.IO) {
+                                val (sim, _) = fetchArtistBriefGraph(seed)
+                                val pop = fetchArtistPopularRotorTracks(seed, limit = 6)
+                                Triple(seed, sim, pop)
+                            }
+                        }.awaitAll()
+                        .forEach { (_, sim, pop) ->
+                            sim.forEach { similarNames.add(it) }
+                            if (character != WaveCharacter.DISCOVERY) {
+                                pop.forEach { t ->
+                                    if (seenIds.add(t.trackId)) collected.add(t)
+                                }
+                            }
+                        }
+                }
+            }
+
+            val seedNorms = cleanSeeds.mapTo(HashSet()) { TrackMatcher.normalize(it) }
+            val neighborTargets =
+                similarNames
+                    .filter { TrackMatcher.normalize(it) !in seedNorms }
+                    .shuffled()
+                    .take(if (character == WaveCharacter.FAVORITE) 3 else 6)
+
+            if (neighborTargets.isNotEmpty()) {
+                withTimeoutOrNull(4_500L) {
+                    coroutineScope {
+                        neighborTargets
+                            .map { neighbor ->
+                                async(Dispatchers.IO) {
+                                    fetchArtistPopularRotorTracks(neighbor, limit = 5)
+                                }
+                            }.awaitAll()
+                            .flatten()
+                            .forEach { t ->
+                                if (seenIds.add(t.trackId)) collected.add(t)
+                            }
+                    }
+                }
+            }
+
+            val langFiltered =
+                collected
+                    .filter { t -> WaveQualityValidator.matchesLanguageFilter(t.artist, t.title, language) }
+                    .ifEmpty { collected }
+                    .shuffled()
+                    .take(limit)
+
+            if (langFiltered.isEmpty()) {
+                Result.failure(IllegalStateException("Каталог Яндекса не вернул треков по локальным лайкам"))
+            } else {
+                Result.success(
+                    YandexRotorBatch(
+                        batchId = null,
+                        tracks = langFiltered,
+                        lastTrackId = langFiltered.lastOrNull()?.trackId,
+                        radioSessionId = null,
+                        isPublicGraphFallback = true,
+                    ),
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun fetchArtistPopularRotorTracks(
+        artistName: String,
+        limit: Int = 6,
+    ): List<YandexRotorTrack> {
+        val clean = TrackMatcher.cleanSearchTerm(artistName).trim()
+        if (clean.length < 2) return emptyList()
+        val cacheKey = clean.lowercase()
+        artistPopularTracksCache[cacheKey]?.let { return it.take(limit) }
+
+        val token = sanitizeToken(configStore.current.yandexToken)
+        val headers =
+            if (token.isNotBlank()) {
+                authHeaders(token)
+            } else {
+                mapOf("User-Agent" to CLIENT_USER_AGENT, "Accept-Language" to "ru")
+            }
+        val artistId = lookupArtistId(clean, headers) ?: return emptyList()
+        val tracks =
+            try {
+                val resp = CustomHttp.get("$API_BASE/artists/$artistId/brief-info", headers = headers, timeoutMs = 4_000)
+                if (!resp.isSuccess) {
+                    emptyList()
+                } else {
+                    val result = JSONObject(resp.body).optJSONObject("result")
+                    val tracksArr = result?.optJSONArray("popularTracks")
+                    buildList {
+                        if (tracksArr != null) {
+                            for (i in 0 until minOf(tracksArr.length(), 12)) {
+                                val item = tracksArr.optJSONObject(i) ?: continue
+                                val id = item.optString("id").trim()
+                                if (id.isBlank()) continue
+                                val artistsArr = item.optJSONArray("artists")
+                                if (item.optBoolean("isAi", false) ||
+                                    hasAiDisclaimer(item.optJSONArray("disclaimers")) ||
+                                    hasArtistAiDisclaimer(artistsArr)
+                                ) {
+                                    continue
+                                }
+                                val title = item.optString("title").trim()
+                                if (title.isBlank()) continue
+                                val art =
+                                    buildList {
+                                        if (artistsArr != null) {
+                                            for (j in 0 until artistsArr.length()) {
+                                                artistsArr.optJSONObject(j)?.optString("name")?.takeIf { it.isNotBlank() }?.let(::add)
+                                            }
+                                        }
+                                    }.joinToString(", ").ifBlank { clean }
+                                val albumId =
+                                    item
+                                        .optJSONArray("albums")
+                                        ?.optJSONObject(0)
+                                        ?.optString("id")
+                                        ?.trim()
+                                        ?.takeIf { it.isNotBlank() }
+                                val durationSec =
+                                    item
+                                        .optLong("durationMs", -1L)
+                                        .takeIf { it > 0L }
+                                        ?.div(1000L)
+                                val coverUrl = formatHdCover(item.optString("coverUri"))
+                                val isExplicit =
+                                    item.optString("contentWarning").equals("explicit", ignoreCase = true) ||
+                                        hasDisclaimerToken(item.optJSONArray("disclaimers"), "explicit")
+                                add(
+                                    YandexRotorTrack(
+                                        trackId = id,
+                                        albumId = albumId,
+                                        artist = art,
+                                        title = title,
+                                        durationSec = durationSec,
+                                        coverUrl = coverUrl,
+                                        isExplicit = isExplicit,
+                                        available = item.optBoolean("available", true),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+        if (tracks.isNotEmpty()) {
+            if (artistPopularTracksCache.size > 250) artistPopularTracksCache.clear()
+            artistPopularTracksCache[cacheKey] = tracks
+        }
+        return tracks.take(limit)
+    }
+
+    /**
+     * Отправляет обратную связь в ротор Яндекс.Музыки:
+     * в новую сессию (/rotor/session/{id}/feedback) или в классическую станцию (/rotor/station/user:onyourwave/feedback).
      */
     suspend fun sendRotorFeedback(
         type: String,
         trackKey: String? = null,
         totalPlayedSeconds: Double? = null,
         batchId: String? = null,
+        radioSessionId: String? = null,
     ) {
         val token = sanitizeToken(configStore.current.yandexToken)
         if (token.isBlank()) return
+        val headers = authHeaders(token)
         val timestamp =
             SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
                 .apply { timeZone = TimeZone.getTimeZone("UTC") }
                 .format(Date())
-        val body =
+
+        val eventObj =
             JSONObject()
                 .put("type", type)
                 .put("timestamp", timestamp)
@@ -268,15 +578,111 @@ class YandexMusicProvider(
                     if (totalPlayedSeconds != null && totalPlayedSeconds >= 0.0) {
                         put("totalPlayedSeconds", totalPlayedSeconds)
                     }
-                }.toString()
+                }
+
+        if (!radioSessionId.isNullOrBlank()) {
+            val sessionBody =
+                JSONObject()
+                    .put("event", eventObj)
+                    .apply {
+                        if (!batchId.isNullOrBlank()) put("batchId", batchId)
+                    }.toString()
+            val sent =
+                runCatching {
+                    CustomHttp.postJson(
+                        url = "$API_BASE/rotor/session/${CustomHttp.urlEncode(radioSessionId)}/feedback",
+                        jsonBody = sessionBody,
+                        headers = headers,
+                        timeoutMs = 5_000,
+                    ).isSuccess
+                }.getOrDefault(false)
+            if (sent) return
+        }
+
         val batchQuery = batchId?.takeIf { it.isNotBlank() }?.let { "?batch-id=${CustomHttp.urlEncode(it)}" }.orEmpty()
         runCatching {
             CustomHttp.postJson(
                 url = "$API_BASE/rotor/station/user:onyourwave/feedback$batchQuery",
-                jsonBody = body,
-                headers = authHeaders(token),
+                jsonBody = eventObj.toString(),
+                headers = headers,
                 timeoutMs = 5_000,
             )
+        }
+    }
+
+    /** Добавляет трек в «Мне нравится» на аккаунте Яндекс.Музыки (работает даже без Плюса). */
+    suspend fun likeTrackInYandex(
+        artist: String,
+        title: String,
+        knownYandexId: String? = null,
+    ): Result<String> {
+        val token = sanitizeToken(configStore.current.yandexToken)
+        if (token.isBlank()) {
+            return Result.failure(IllegalStateException("Токен Яндекса не указан"))
+        }
+        val uid = resolveAccountUid(token) ?: return Result.failure(IllegalStateException("Не удалось определить UID Яндекса"))
+        val cleanKnown =
+            knownYandexId
+                ?.trim()
+                ?.removePrefix("ym_")
+                ?.takeIf { it.isNotBlank() && !it.startsWith("alb_") && it.all(Char::isDigit) }
+        val trackId =
+            cleanKnown
+                ?: searchCatalogTrack(
+                    artist = artist,
+                    title = title,
+                    rejectSuspectedCensored = false,
+                )?.externalId?.removePrefix("ym_")?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+                ?: return Result.failure(IllegalStateException("Трек не найден в Я.Музыке"))
+
+        return try {
+            val resp =
+                CustomHttp.postForm(
+                    url = "$API_BASE/users/$uid/likes/tracks/add-multiple",
+                    formBody = "track-ids=${CustomHttp.urlEncode(trackId)}",
+                    headers = authHeaders(token),
+                    timeoutMs = 5_000,
+                )
+            if (resp.isSuccess) {
+                Result.success(trackId)
+            } else {
+                Result.failure(IllegalStateException("Яндекс лайк: HTTP ${resp.code}"))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun resolveAccountUid(token: String): String? {
+        if (cachedAccountUidToken == token && !cachedAccountUid.isNullOrBlank()) {
+            return cachedAccountUid
+        }
+        return try {
+            val response =
+                CustomHttp.get(
+                    url = "$API_BASE/account/status",
+                    headers = authHeaders(token),
+                    timeoutMs = 5_000,
+                )
+            if (!response.isSuccess) return null
+            val uid =
+                JSONObject(response.body)
+                    .optJSONObject("result")
+                    ?.optJSONObject("account")
+                    ?.optString("uid")
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+            if (uid != null) {
+                cachedAccountUid = uid
+                cachedAccountUidToken = token
+            }
+            uid
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -437,6 +843,10 @@ class YandexMusicProvider(
                     401, 403 -> YandexPlusStatus.INVALID_TOKEN
                     in 200..299 -> {
                         val result = JSONObject(response.body).optJSONObject("result")
+                        result?.optJSONObject("account")?.optString("uid")?.trim()?.takeIf { it.isNotBlank() }?.let { uid ->
+                            cachedAccountUid = uid
+                            cachedAccountUidToken = cleanToken
+                        }
                         val hasPlus = result?.optJSONObject("plus")?.optBoolean("hasPlus", false) == true
                         if (hasPlus) YandexPlusStatus.ACTIVE else YandexPlusStatus.NO_PLUS
                     }

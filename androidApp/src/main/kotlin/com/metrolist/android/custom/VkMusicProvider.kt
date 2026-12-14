@@ -394,7 +394,14 @@ class VkMusicProvider(
     /**
      * Загружает нативные рекомендации ВКонтакте (audio.getRecommendations) как готовые треки каталога VK.
      */
-    suspend fun fetchRecommendationCatalogTracks(limit: Int = 25): Result<List<ExternalCatalogTrack>> {
+    suspend fun fetchRecommendationCatalogTracks(
+        limit: Int = 25,
+        offset: Int = 0,
+        targetAudio: String? = null,
+    ): Result<List<ExternalCatalogTrack>> {
+        if (System.currentTimeMillis() < floodCooldownUntilMs) {
+            return Result.failure(IllegalStateException("VK #9: Флуд-контроль, попробуй через пару минут"))
+        }
         val rawStored = configStore.current.vkToken.trim()
         if (rawStored.isBlank()) {
             return Result.failure(IllegalStateException("Войди во ВКонтакте в настройках, чтобы слушать волну VK"))
@@ -403,11 +410,16 @@ class VkMusicProvider(
             VkWebSession.resolveAccessToken(rawStored)
                 ?: return Result.failure(IllegalStateException("Сессия ВКонтакте устарела — обнови вход в настройках"))
         return try {
+            val cleanTarget = targetAudio?.trim()?.removePrefix("vk_")?.takeIf { it.contains('_') }
             val params =
-                mapOf(
-                    "count" to limit.coerceIn(10, 50).toString(),
-                    "shuffle" to "1",
-                )
+                buildMap {
+                    put("count", limit.coerceIn(10, 50).toString())
+                    put("offset", offset.coerceAtLeast(0).toString())
+                    put("shuffle", "1")
+                    if (!cleanTarget.isNullOrBlank()) {
+                        put("target_audio", cleanTarget)
+                    }
+                }
             var resp =
                 VkWebSession.postApiMethod(
                     host = WEB_API_RU_HOST,
@@ -436,8 +448,12 @@ class VkMusicProvider(
             val root = JSONObject(resp.body)
             val errObj = root.optJSONObject("error")
             if (errObj != null) {
+                val errCode = errObj.optInt("error_code", -1)
+                if (errCode == 9) {
+                    floodCooldownUntilMs = System.currentTimeMillis() + FLOOD_COOLDOWN_MS
+                }
                 return Result.failure(
-                    IllegalStateException("VK ошибка ${errObj.optInt("error_code")}: ${errObj.optString("error_msg")}"),
+                    IllegalStateException("VK ошибка $errCode: ${errObj.optString("error_msg")}"),
                 )
             }
             val items =
@@ -740,6 +756,93 @@ class VkMusicProvider(
             coverUrl = best.coverUrl,
             isExplicit = best.isExplicit,
         )
+    }
+
+    /** Добавляет трек в аудиозаписи пользователя VK (audio.add) для опциональной синхронизации лайков. */
+    suspend fun addAudioToVk(
+        artist: String,
+        title: String,
+        knownVkAudioKey: String? = null,
+    ): Result<String> {
+        if (System.currentTimeMillis() < floodCooldownUntilMs) {
+            return Result.failure(IllegalStateException("VK флуд-контроль"))
+        }
+        val rawStored = configStore.current.vkToken.trim()
+        if (rawStored.isBlank()) {
+            return Result.failure(IllegalStateException("Токен VK не указан"))
+        }
+        val token =
+            VkWebSession.resolveAccessToken(rawStored)
+                ?: return Result.failure(IllegalStateException("Сессия VK истекла"))
+
+        val resolvedKey =
+            knownVkAudioKey
+                ?.trim()
+                ?.removePrefix("vk_")
+                ?.takeIf { it.contains('_') }
+                ?: searchCatalogTrack(artist = artist, title = title)
+                    ?.externalId
+                    ?.removePrefix("vk_")
+                    ?.takeIf { it.contains('_') }
+                ?: return Result.failure(IllegalStateException("Трек не найден в VK"))
+
+        val parts = resolvedKey.split('_', limit = 2)
+        val ownerId = parts.getOrNull(0)?.trim().orEmpty()
+        val audioId = parts.getOrNull(1)?.trim().orEmpty()
+        if (ownerId.isBlank() || audioId.isBlank()) {
+            return Result.failure(IllegalStateException("Некорректный ключ VK"))
+        }
+
+        val params =
+            mapOf(
+                "owner_id" to ownerId,
+                "audio_id" to audioId,
+            )
+        val hosts = listOf(WEB_API_RU_HOST, API_VK_COM_HOST)
+        var lastError = "VK audio.add недоступен"
+        for (host in hosts) {
+            if (System.currentTimeMillis() < floodCooldownUntilMs) {
+                return Result.failure(IllegalStateException("VK флуд-контроль"))
+            }
+            val resp =
+                try {
+                    VkWebSession.postApiMethod(
+                        host = host,
+                        method = "audio.add",
+                        apiVersion = "5.131",
+                        params = params,
+                        accessToken = token,
+                        userAgent = VkWebSession.WEB_CHROME_UA,
+                        clientId = VkWebSession.WEB_APP_ID,
+                        timeoutMs = 3_500,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e.message ?: "ошибка сети"
+                    continue
+                }
+            if (!resp.isSuccess) {
+                lastError = "HTTP ${resp.code}"
+                continue
+            }
+            val root = runCatching { JSONObject(resp.body) }.getOrNull() ?: continue
+            val errObj = root.optJSONObject("error")
+            if (errObj != null) {
+                val code = errObj.optInt("error_code", -1)
+                lastError = "VK #$code ${errObj.optString("error_msg")}"
+                if (code == 9) {
+                    floodCooldownUntilMs = System.currentTimeMillis() + FLOOD_COOLDOWN_MS
+                    return Result.failure(IllegalStateException(lastError))
+                }
+                continue
+            }
+            val addedId = root.optLong("response", 0L)
+            if (addedId > 0L || root.has("response")) {
+                return Result.success(resolvedKey)
+            }
+        }
+        return Result.failure(IllegalStateException(lastError))
     }
 
     private suspend fun tryRefreshExpiredToken(

@@ -94,14 +94,32 @@ class AiWaveEngine(
     private var lastYandexRotorTrackId: String? = null
 
     @Volatile
+    private var activeYandexRadioSessionId: String? = null
+
+    @Volatile
     private var lastYandexRotorSettingsKey: String? = null
+
+    @Volatile
+    private var activeVkSeedAudioKey: String? = null
+
+    @Volatile
+    private var activeVkOffset: Int = 0
 
     @Volatile
     private var lastYouTubeRadioContinuation: String? = null
 
+    private val seedRotationLock = Any()
+    private val recentYandexSeedKeys = ArrayDeque<String>()
+    private val recentVkSeedKeys = ArrayDeque<String>()
+    private val recentYtSeedKeys = ArrayDeque<String>()
+
     private val feedbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val yandexRotorMetaBySongId = ConcurrentHashMap<String, Pair<String, String?>>()
+    private val yandexRotorMetaBySongId = ConcurrentHashMap<String, Triple<String, String?, String?>>()
     private val yandexRotorStartedSent = ConcurrentHashMap.newKeySet<String>()
+    private val recentlySyncedLikeKeys = ConcurrentHashMap<String, Long>()
+
+    @Volatile
+    var onRequestReactiveTailRefresh: (() -> Unit)? = null
 
     @Volatile
     private var consecutiveQuickSkips: Int = 0
@@ -509,6 +527,9 @@ class AiWaveEngine(
                     TrackReactionType.QUICK_SKIP_EARLY
                 }
             configStore.recordArtistReaction(artist = artist, reaction = reaction)
+            if (configStore.current.waveSource == WaveSource.YANDEX && consecutiveQuickSkips >= 2) {
+                onRequestReactiveTailRefresh?.invoke()
+            }
         }
     }
 
@@ -595,6 +616,9 @@ class AiWaveEngine(
         configStore.recordArtistReaction(artist = artist, reaction = TrackReactionType.DISLIKE)
         sendYandexRotorFeedback(song.id, type = "dislike")
         recordSessionSkip(song, isQuickSkip = false)
+        if (configStore.current.waveSource == WaveSource.YANDEX) {
+            onRequestReactiveTailRefresh?.invoke()
+        }
     }
 
     fun recordBanArtist(song: SongItem) {
@@ -611,6 +635,9 @@ class AiWaveEngine(
         configStore.recordArtistReaction(artist = artist, reaction = TrackReactionType.DISLIKE)
         sendYandexRotorFeedback(song.id, type = "dislike")
         recordSessionSkip(song, isQuickSkip = false)
+        if (configStore.current.waveSource == WaveSource.YANDEX) {
+            onRequestReactiveTailRefresh?.invoke()
+        }
     }
 
     fun recordLike(song: SongItem) {
@@ -630,6 +657,155 @@ class AiWaveEngine(
                 sessionPositiveLabels.addFirst(label)
                 while (sessionPositiveLabels.size > 8) {
                     sessionPositiveLabels.removeLast()
+                }
+            }
+        }
+
+        // Опциональная синхронизация лайка во внешний сервис (с дедупликацией 15с)
+        val cfg = configStore.current
+        if (cfg.likeSyncMode != LikeSyncMode.OFF) {
+            val dedupKey = CustomConfigStore.buildCanonicalTrackKey(artist, song.title).ifBlank { song.id }
+            val now = System.currentTimeMillis()
+            val prevSync = recentlySyncedLikeKeys[dedupKey]
+            if (prevSync == null || now - prevSync > DISLIKE_SKIP_DEDUP_WINDOW_MS) {
+                if (recentlySyncedLikeKeys.size > 64) {
+                    recentlySyncedLikeKeys.entries.removeIf { now - it.value > DISLIKE_SKIP_DEDUP_WINDOW_MS * 2 }
+                }
+                recentlySyncedLikeKeys[dedupKey] = now
+                feedbackScope.launch {
+                    syncLikeToExternalService(song = song, artist = artist, cfg = cfg)
+                }
+            }
+        }
+    }
+
+    private suspend fun syncLikeToExternalService(
+        song: SongItem,
+        artist: String,
+        cfg: CustomAppConfig,
+    ) {
+        if (!PlaybackNetworkStateStore.current.connected) return
+        val binding = TrackBindingCache.get(song.id, artist, song.title)
+        val isCensoredOnYandex =
+            cfg.preferVkForExplicit &&
+                (
+                    configStore.getCachedCensorship(artist, song.title) == true ||
+                        configStore.isArtistLearnedCensored(artist) ||
+                        LocalCensorshipAdvisor.isLikelyCensoredOnYandex(artist, song.title)
+                )
+        val ytIdRegex = Regex("^[A-Za-z0-9_-]{11}$")
+
+        val preferredActualClient =
+            ResolverDiagnostics.clientNameFor(song.id)
+                ?: when {
+                    song.id.startsWith("ym_") -> "yandex"
+                    song.id.startsWith("vk_") -> "vk"
+                    ytIdRegex.matches(song.id) -> "ytm"
+                    else -> binding?.source?.takeIf { it == "yandex" || it == "vk" || it == "ytm" }
+                }
+
+        val targetOrder: List<String> =
+            when (cfg.likeSyncMode) {
+                LikeSyncMode.OFF -> emptyList()
+                LikeSyncMode.YANDEX -> listOf("yandex")
+                LikeSyncMode.VK -> listOf("vk")
+                LikeSyncMode.YOUTUBE -> listOf("ytm")
+                LikeSyncMode.AUTO_CASCADE -> {
+                    buildList {
+                        if (preferredActualClient != null) add(preferredActualClient)
+                        listOf("yandex", "vk", "ytm").forEach { p ->
+                            if (p !in this) add(p)
+                        }
+                    }
+                }
+            }
+
+        for (provider in targetOrder) {
+            when (provider) {
+                "yandex" -> {
+                    if (cfg.yandexToken.isBlank()) continue
+                    if (cfg.likeSyncMode == LikeSyncMode.AUTO_CASCADE && isCensoredOnYandex) continue
+                    val knownYmId =
+                        song.id.takeIf { it.startsWith("ym_") && !it.startsWith("ym_alb_") }?.removePrefix("ym_")
+                            ?: binding?.yandexId
+                    val res = yandexProvider.likeTrackInYandex(artist = artist, title = song.title, knownYandexId = knownYmId)
+                    if (res.isSuccess) {
+                        val ymId = res.getOrNull()
+                        if (!ymId.isNullOrBlank()) {
+                            TrackBindingCache.put(song.id, artist, song.title) { prev ->
+                                prev.copy(yandexId = ymId)
+                            }
+                        }
+                        ResolverDiagnostics.recordLikeSync(
+                            artist = artist,
+                            title = song.title,
+                            badge = "♥ Я.Музыка",
+                            detail = "синк лайка (${cfg.likeSyncMode.label})",
+                        )
+                        return
+                    }
+                }
+
+                "vk" -> {
+                    if (cfg.vkToken.isBlank()) continue
+                    val knownVkKey =
+                        song.id.takeIf { it.startsWith("vk_") }?.removePrefix("vk_")
+                            ?: binding?.vkAudioKey
+                    val res = vkProvider.addAudioToVk(artist = artist, title = song.title, knownVkAudioKey = knownVkKey)
+                    if (res.isSuccess) {
+                        val vkKey = res.getOrNull()
+                        if (!vkKey.isNullOrBlank()) {
+                            TrackBindingCache.put(song.id, artist, song.title) { prev ->
+                                prev.copy(vkAudioKey = vkKey)
+                            }
+                        }
+                        ResolverDiagnostics.recordLikeSync(
+                            artist = artist,
+                            title = song.title,
+                            badge = "♥ VK",
+                            detail = "синк лайка (${cfg.likeSyncMode.label})",
+                        )
+                        return
+                    }
+                }
+
+                "ytm" -> {
+                    if (Settings.shared.innerTubeCookie.isBlank()) continue
+                    val repo = GlobalYouTubeRepository.instance
+                    val ytId =
+                        song.id.takeIf { ytIdRegex.matches(it) }
+                            ?: binding?.youtubeId?.takeIf { ytIdRegex.matches(it) }
+                            ?: runCatching {
+                                val q = "$artist ${song.title}".trim()
+                                if (q.isBlank()) {
+                                    null
+                                } else {
+                                    repo
+                                        .searchFiltered(
+                                            query = q,
+                                            filter = SearchFilter.SONG,
+                                            allowOfflineFallback = false,
+                                        ).items
+                                        .filterIsInstance<SongItem>()
+                                        .firstOrNull { ytIdRegex.matches(it.id) }
+                                        ?.id
+                                }
+                            }.getOrNull()
+                    if (!ytId.isNullOrBlank()) {
+                        val ok = runCatching { repo.likeVideo(ytId) }.getOrDefault(false)
+                        if (ok) {
+                            TrackBindingCache.put(song.id, artist, song.title) { prev ->
+                                prev.copy(youtubeId = ytId)
+                            }
+                            ResolverDiagnostics.recordLikeSync(
+                                artist = artist,
+                                title = song.title,
+                                badge = "♥ YTM",
+                                detail = "синк лайка (${cfg.likeSyncMode.label})",
+                            )
+                            return
+                        }
+                    }
                 }
             }
         }
@@ -1538,8 +1714,141 @@ class AiWaveEngine(
                 trackKey = meta.first,
                 totalPlayedSeconds = totalPlayedSeconds,
                 batchId = meta.second,
+                radioSessionId = meta.third,
             )
         }
+    }
+
+    /** Собирает последние 20 локальных лайков (+ свежие скробблы) для единого сидирования всех волн. */
+    private fun collectRecentLocalSeedCandidates(
+        cfg: CustomAppConfig,
+        limit: Int = 20,
+    ): List<LikedTrackBackup> {
+        val seenKeys = HashSet<String>()
+        val result = ArrayList<LikedTrackBackup>(limit)
+
+        fun tryAdd(
+            id: String,
+            artist: String,
+            title: String,
+        ) {
+            if (result.size >= limit) return
+            val cleanArtist = artist.trim()
+            val cleanTitle = title.trim()
+            if (cleanTitle.isBlank()) return
+            if (configStore.isTrackDisliked(cleanArtist, cleanTitle)) return
+            if (cleanArtist.isNotBlank() && configStore.isArtistSuppressed(cleanArtist)) return
+            if (LocalCensorshipAdvisor.isAiSlopTrack(cleanArtist, cleanTitle)) return
+            val key = CustomConfigStore.buildCanonicalTrackKey(cleanArtist, cleanTitle).ifBlank { id }
+            if (key.isNotBlank() && !seenKeys.add(key)) return
+            result.add(LikedTrackBackup(id = id.trim(), artist = cleanArtist, title = cleanTitle))
+        }
+
+        orderedLikedSongsByRecency().take(limit).forEach { song ->
+            val art = song.artists.joinToString(", ") { it.name }.trim()
+            tryAdd(song.id, art, song.title)
+        }
+        cfg.likedTracksBackup.take(limit).forEach { liked ->
+            tryAdd(liked.id, liked.artist, liked.title)
+        }
+        if (result.size < limit) {
+            LocalScrobbleHistory.recent(limit = 12).forEach { scrobble ->
+                tryAdd("", scrobble.artist, scrobble.title)
+            }
+        }
+        return result
+    }
+
+    private fun pickNextRotatingSeed(
+        candidates: List<LikedTrackBackup>,
+        usedHistory: ArrayDeque<String>,
+    ): LikedTrackBackup? {
+        if (candidates.isEmpty()) return null
+        fun seedKey(item: LikedTrackBackup): String =
+            CustomConfigStore.buildCanonicalTrackKey(item.artist, item.title).ifBlank { item.id }
+
+        synchronized(seedRotationLock) {
+            val freshPool = candidates.filter { seedKey(it) !in usedHistory }
+            val chosen =
+                if (freshPool.isNotEmpty()) {
+                    // Предпочитаем самые свежие 8 лайков, чтобы волна чутко ловила текущий вкус
+                    freshPool.take(8).random()
+                } else {
+                    usedHistory.clear()
+                    candidates.take(8).random()
+                }
+            val k = seedKey(chosen)
+            if (k.isNotBlank()) {
+                usedHistory.remove(k)
+                usedHistory.addLast(k)
+                while (usedHistory.size > 12) {
+                    usedHistory.removeFirst()
+                }
+            }
+            return chosen
+        }
+    }
+
+    private fun collectLocalSeedArtists(
+        cfg: CustomAppConfig,
+        limit: Int = 14,
+    ): List<String> {
+        val artists = LinkedHashSet<String>()
+        collectRecentLocalSeedCandidates(cfg, limit = 20).forEach { item ->
+            CustomConfigStore.splitArtistNames(item.artist).forEach { single ->
+                if (single.length >= 2 && !configStore.isArtistSuppressed(single)) {
+                    artists.add(single)
+                }
+            }
+        }
+        configStore.getLocalTopArtists(limit = 14).forEach { art ->
+            if (art.length >= 2 && !configStore.isArtistSuppressed(art)) {
+                artists.add(art)
+            }
+        }
+        return artists.take(limit)
+    }
+
+    private suspend fun resolveYandexSeedTrackId(seed: LikedTrackBackup): String? {
+        val directId = seed.id.takeIf { it.startsWith("ym_") && !it.startsWith("ym_alb_") }?.removePrefix("ym_")
+        if (!directId.isNullOrBlank() && directId.all(Char::isDigit)) return directId
+        TrackBindingCache.get(seed.id, seed.artist, seed.title)?.yandexId?.takeIf { it.all(Char::isDigit) }?.let {
+            return it
+        }
+        if (seed.artist.isBlank() || seed.title.isBlank()) return null
+        val found =
+            withTimeoutOrNull(2_800L) {
+                yandexProvider.searchCatalogTrack(
+                    artist = seed.artist,
+                    title = seed.title,
+                    rejectSuspectedCensored = false,
+                )
+            }?.externalId?.removePrefix("ym_")?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+        if (found != null) {
+            TrackBindingCache.put(seed.id, seed.artist, seed.title) { prev ->
+                prev.copy(yandexId = found)
+            }
+        }
+        return found
+    }
+
+    private suspend fun resolveVkSeedAudioKey(seed: LikedTrackBackup): String? {
+        val direct = seed.id.takeIf { it.startsWith("vk_") }?.removePrefix("vk_")?.takeIf { it.contains('_') }
+        if (!direct.isNullOrBlank()) return direct
+        TrackBindingCache.get(seed.id, seed.artist, seed.title)?.vkAudioKey?.takeIf { it.contains('_') }?.let {
+            return it
+        }
+        if (seed.artist.isBlank() || seed.title.isBlank()) return null
+        val found =
+            withTimeoutOrNull(3_200L) {
+                vkProvider.searchCatalogTrack(artist = seed.artist, title = seed.title)
+            }?.externalId?.removePrefix("vk_")?.takeIf { it.contains('_') }
+        if (found != null) {
+            TrackBindingCache.put(seed.id, seed.artist, seed.title) { prev ->
+                prev.copy(vkAudioKey = found)
+            }
+        }
+        return found
     }
 
     private suspend fun generateExternalSourceWaveSongs(
@@ -1554,30 +1863,102 @@ class AiWaveEngine(
         when (cfg.waveSource) {
             WaveSource.YANDEX -> {
                 val effectiveMood = cfg.waveMood.toYandexMood()
-                val settingsKey = "${cfg.waveCharacter.name}|${cfg.waveLanguage.name}|${effectiveMood.name}"
-                val isNewSession = pivotVibe || lastYandexRotorTrackId == null || lastYandexRotorSettingsKey != settingsKey
-                if (isNewSession) {
-                    lastYandexRotorTrackId = null
-                    lastYandexRotorSettingsKey = settingsKey
-                    yandexRotorStartedSent.clear()
-                    feedbackScope.launch { yandexProvider.sendRotorFeedback(type = "radioStarted") }
-                }
-                val rotor =
-                    yandexProvider.fetchRotorWaveBatch(
-                        character = cfg.waveCharacter,
-                        language = cfg.waveLanguage,
-                        mood = effectiveMood,
-                        lastTrackId = lastYandexRotorTrackId,
-                        applySettings = isNewSession,
-                        limit = (targetCount + 8).coerceAtMost(30),
-                    )
-                rotor.map { batch ->
-                    lastYandexRotorTrackId = batch.lastTrackId
+                val settingsKey = "${cfg.waveCharacter.name}|${cfg.waveLanguage.name}|${effectiveMood.name}|${cfg.likeSyncMode.name}"
+                val isNewSession =
+                    pivotVibe ||
+                        (activeYandexRadioSessionId == null && lastYandexRotorTrackId == null) ||
+                        lastYandexRotorSettingsKey != settingsKey
+
+                val localSeeds = collectRecentLocalSeedCandidates(cfg, limit = 20)
+                val hasYandexToken = cfg.yandexToken.isNotBlank()
+                var usedTrackSeed = false
+
+                val rotorResult: Result<YandexRotorBatch> =
+                    if (!hasYandexToken) {
+                        // Без аккаунта Яндекса: волна по публичному графу Яндекса и нашим локальным лайкам (звук через VK/YTM)
+                        yandexProvider.fetchPublicGraphWaveBatch(
+                            seedArtists = collectLocalSeedArtists(cfg),
+                            character = cfg.waveCharacter,
+                            language = cfg.waveLanguage,
+                            limit = (targetCount + 6).coerceAtMost(24),
+                        )
+                    } else {
+                        if (isNewSession) {
+                            activeYandexRadioSessionId = null
+                            lastYandexRotorTrackId = null
+                            lastYandexRotorSettingsKey = settingsKey
+                            yandexRotorStartedSent.clear()
+                        }
+                        // Если пользователь живёт на локальных лайках (синк в Яндекс выключен) и фильтры стандартные/поворот —
+                        // сидируем /rotor/session/new свежим локальным лайком, чтобы волна Яндекса шла по нашему вкусу!
+                        val preferLocalSeed =
+                            isNewSession &&
+                                localSeeds.isNotEmpty() &&
+                                (cfg.likeSyncMode != LikeSyncMode.YANDEX || pivotVibe) &&
+                                cfg.waveCharacter != WaveCharacter.FAVORITE
+                        val seedTrackId =
+                            if (preferLocalSeed) {
+                                var resolved: String? = null
+                                for (attempt in 0 until minOf(3, localSeeds.size)) {
+                                    val candidate = pickNextRotatingSeed(localSeeds, recentYandexSeedKeys) ?: break
+                                    resolved = resolveYandexSeedTrackId(candidate)
+                                    if (!resolved.isNullOrBlank()) break
+                                }
+                                if (!resolved.isNullOrBlank()) usedTrackSeed = true
+                                resolved
+                            } else {
+                                null
+                            }
+
+                        val sessionLimit = minOf(targetCount, YANDEX_SESSION_BATCH_SIZE)
+                        val primaryRotor =
+                            yandexProvider.fetchRotorWaveBatch(
+                                character = cfg.waveCharacter,
+                                language = cfg.waveLanguage,
+                                mood = effectiveMood,
+                                lastTrackId = lastYandexRotorTrackId,
+                                radioSessionId = activeYandexRadioSessionId,
+                                seedTrackId = seedTrackId,
+                                applySettings = isNewSession,
+                                limit = sessionLimit + 4,
+                            )
+
+                        if (primaryRotor.isSuccess) {
+                            val batch = primaryRotor.getOrThrow()
+                            if (isNewSession) {
+                                feedbackScope.launch {
+                                    yandexProvider.sendRotorFeedback(
+                                        type = "radioStarted",
+                                        batchId = batch.batchId,
+                                        radioSessionId = batch.radioSessionId,
+                                    )
+                                }
+                            }
+                            primaryRotor
+                        } else {
+                            // Если Яндекс зарезал ротор (например, без Плюса / 401 / 402 / 403) — мягкий фолбэк в публичный граф Яндекса
+                            val graphFallback =
+                                yandexProvider.fetchPublicGraphWaveBatch(
+                                    seedArtists = collectLocalSeedArtists(cfg),
+                                    character = cfg.waveCharacter,
+                                    language = cfg.waveLanguage,
+                                    limit = (targetCount + 6).coerceAtMost(24),
+                                )
+                            if (graphFallback.isSuccess) graphFallback else primaryRotor
+                        }
+                    }
+
+                rotorResult.map { batch ->
+                    if (!batch.isPublicGraphFallback) {
+                        activeYandexRadioSessionId = batch.radioSessionId
+                        lastYandexRotorTrackId = batch.lastTrackId
+                    }
                     if (yandexRotorMetaBySongId.size > 400) {
                         yandexRotorMetaBySongId.clear()
                     }
                     val minDurSec = cfg.minWaveTrackDurationSec
                     val seenKeys = HashSet(excludeTrackKeys)
+                    val maxReturn = if (batch.isPublicGraphFallback) targetCount else minOf(targetCount, YANDEX_SESSION_BATCH_SIZE)
                     val songs =
                         batch.tracks
                             .mapNotNull { t ->
@@ -1585,6 +1966,11 @@ class AiWaveEngine(
                                 if (WaveQualityValidator.isSkitOrNonTrack(t.title, t.durationSec, minDurationSec = minDurSec)) return@mapNotNull null
                                 if (configStore.isTrackDisliked(t.artist, t.title)) return@mapNotNull null
                                 if (configStore.isArtistSuppressed(t.artist)) return@mapNotNull null
+                                if (usedTrackSeed && cfg.waveLanguage != WaveLanguage.ANY &&
+                                    !WaveQualityValidator.matchesLanguageFilter(t.artist, t.title, cfg.waveLanguage)
+                                ) {
+                                    return@mapNotNull null
+                                }
                                 val songId = "ym_${t.trackId}"
                                 if (songId in excludeIds) return@mapNotNull null
                                 val key = CustomConfigStore.buildCanonicalTrackKey(t.artist, t.title)
@@ -1607,17 +1993,49 @@ class AiWaveEngine(
                                         isExplicit = t.isExplicit || prev.isExplicit,
                                     )
                                 }
-                                yandexRotorMetaBySongId[song.id] = t.rotorTrackKey to (t.batchId ?: batch.batchId)
+                                if (!batch.isPublicGraphFallback) {
+                                    yandexRotorMetaBySongId[song.id] =
+                                        Triple(t.rotorTrackKey, t.batchId ?: batch.batchId, batch.radioSessionId)
+                                }
                                 withFallbackCover(song)
                             }.distinctBy { it.id }
-                            .take(targetCount)
+                            .take(maxReturn)
                     songs
                 }
             }
 
             WaveSource.VK -> {
-                val vkRecs = vkProvider.fetchRecommendationCatalogTracks(limit = (targetCount + 10).coerceAtMost(35))
+                val localSeeds = collectRecentLocalSeedCandidates(cfg, limit = 20)
+                val needNewSeed = pivotVibe || activeVkSeedAudioKey == null || activeVkOffset >= 60
+                if (needNewSeed && localSeeds.isNotEmpty()) {
+                    var resolvedKey: String? = null
+                    for (attempt in 0 until minOf(3, localSeeds.size)) {
+                        val candidate = pickNextRotatingSeed(localSeeds, recentVkSeedKeys) ?: break
+                        resolvedKey = resolveVkSeedAudioKey(candidate)
+                        if (!resolvedKey.isNullOrBlank()) break
+                    }
+                    activeVkSeedAudioKey = resolvedKey
+                    activeVkOffset = 0
+                } else if (pivotVibe) {
+                    activeVkOffset = 0
+                }
+
+                val batchSize = (targetCount + 10).coerceAtMost(35)
+                var vkRecs =
+                    vkProvider.fetchRecommendationCatalogTracks(
+                        limit = batchSize,
+                        offset = activeVkOffset,
+                        targetAudio = activeVkSeedAudioKey,
+                    )
+                // Если target_audio исчерпался или вернул пусто — меняем сид / откатываемся на общие рекомендации VK
+                if (vkRecs.getOrNull().isNullOrEmpty() && activeVkSeedAudioKey != null) {
+                    activeVkSeedAudioKey = null
+                    activeVkOffset = 0
+                    vkRecs = vkProvider.fetchRecommendationCatalogTracks(limit = batchSize, offset = 0, targetAudio = null)
+                }
+
                 vkRecs.map { rawTracks ->
+                    activeVkOffset += rawTracks.size
                     val minDurSec = cfg.minWaveTrackDurationSec
                     val seenKeys = HashSet(excludeTrackKeys)
                     rawTracks
@@ -1654,49 +2072,48 @@ class AiWaveEngine(
                             null
                         } ?: run {
                             val ytIdRegex = Regex("^[A-Za-z0-9_-]{11}$")
-                            val directSeedId =
-                                SongLikeState.likedSongs
-                                    .shuffled()
-                                    .firstOrNull { ytIdRegex.matches(it.id) && it.id !in excludeIds }
-                                    ?.id
-                                    ?: cfg.likedTracksBackup
-                                        .shuffled()
-                                        .firstOrNull { ytIdRegex.matches(it.id) && it.id !in excludeIds }
-                                        ?.id
+                            val localSeeds = collectRecentLocalSeedCandidates(cfg, limit = 20)
+                            var resolvedSeedId: String? = null
+                            for (attempt in 0 until minOf(4, localSeeds.size)) {
+                                val seed = pickNextRotatingSeed(localSeeds, recentYtSeedKeys) ?: break
+                                val direct = seed.id.takeIf { ytIdRegex.matches(it) && it !in excludeIds }
+                                val bound =
+                                    TrackBindingCache
+                                        .get(seed.id, seed.artist, seed.title)
+                                        ?.youtubeId
+                                        ?.takeIf { ytIdRegex.matches(it) && it !in excludeIds }
+                                resolvedSeedId = direct ?: bound
+                                if (resolvedSeedId == null && seed.title.isNotBlank()) {
+                                    val q = "${seed.artist} ${seed.title}".trim()
+                                    val foundId =
+                                        runCatching {
+                                            withTimeoutOrNull(4_000L) {
+                                                repo
+                                                    .searchFiltered(
+                                                        query = q,
+                                                        filter = SearchFilter.SONG,
+                                                        allowOfflineFallback = false,
+                                                    ).items
+                                                    .filterIsInstance<SongItem>()
+                                                    .firstOrNull { ytIdRegex.matches(it.id) && it.id !in excludeIds }
+                                                    ?.id
+                                            }
+                                        }.getOrNull()
+                                    if (!foundId.isNullOrBlank()) {
+                                        TrackBindingCache.put(seed.id, seed.artist, seed.title) { prev ->
+                                            prev.copy(youtubeId = foundId)
+                                        }
+                                        resolvedSeedId = foundId
+                                    }
+                                }
+                                if (!resolvedSeedId.isNullOrBlank()) break
+                            }
+                            val seedId =
+                                resolvedSeedId
                                     ?: cfg.lastWaveTracks
                                         .shuffled()
                                         .firstOrNull { ytIdRegex.matches(it.id) && it.id !in excludeIds }
                                         ?.id
-                            val seedId =
-                                directSeedId ?: run {
-                                    val fallbackQuery =
-                                        SongLikeState.likedSongs
-                                            .shuffled()
-                                            .firstOrNull { it.title.isNotBlank() }
-                                            ?.let { s ->
-                                                val art = s.artists.joinToString(" ") { it.name }.trim()
-                                                "$art ${s.title}".trim()
-                                            }
-                                            ?: cfg.likedTracksBackup
-                                                .shuffled()
-                                                .firstOrNull { it.title.isNotBlank() }
-                                                ?.let { "${it.artist} ${it.title}".trim() }
-                                    if (!fallbackQuery.isNullOrBlank()) {
-                                        runCatching {
-                                            repo
-                                                .searchFiltered(
-                                                    query = fallbackQuery,
-                                                    filter = SearchFilter.SONG,
-                                                    allowOfflineFallback = false,
-                                                ).items
-                                                .filterIsInstance<SongItem>()
-                                                .firstOrNull { ytIdRegex.matches(it.id) && it.id !in excludeIds }
-                                                ?.id
-                                        }.getOrNull()
-                                    } else {
-                                        null
-                                    }
-                                }
                                     ?: error("Добавь хотя бы один лайк для старта радио YouTube Music")
                             repo.startRadioQueue(seedId)
                         }
@@ -3097,6 +3514,7 @@ class AiWaveEngine(
     companion object {
         private const val TAG = "AiWaveEngine"
         const val DEFAULT_WAVE_BATCH_SIZE = 18
+        const val YANDEX_SESSION_BATCH_SIZE = 7
         private const val MIN_WAVE_BATCH_SIZE = 12
         private const val MAX_WAVE_BATCH_SIZE = 22
         private const val RESOLVE_CONCURRENCY = 8
