@@ -30,6 +30,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -1423,7 +1424,7 @@ fun WaveHomeScreen(
 
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1433,9 +1434,13 @@ fun WaveHomeScreen(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                if (!qualityBadge.isNullOrBlank()) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !qualityBadge.isNullOrBlank(),
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(140)),
+                ) {
                     NativeSourceBadge(
-                        label = qualityBadge,
+                        label = qualityBadge.orEmpty(),
                         onClick = { if (currentSong != null) showSourcePickerSheet = true },
                     )
                 }
@@ -2223,7 +2228,7 @@ private fun AnimatedWaveMascotStage(
     ) {
         Box(
             contentAlignment = Alignment.BottomCenter,
-            modifier = Modifier.height(54.dp),
+            modifier = Modifier.height(64.dp),
         ) {
             androidx.compose.animation.AnimatedVisibility(
                 visible = !speechBubbleText.isNullOrBlank(),
@@ -2476,11 +2481,20 @@ private fun AnimatedWaveMascotStage(
             }
         }
 
-        if (!isPlaying && !isGenerating && hasAnyMascot) {
+        val wakeHintAlpha by animateFloatAsState(
+            targetValue = if (!isPlaying && !isGenerating && hasAnyMascot) 1f else 0f,
+            animationSpec = tween(durationMillis = 200),
+            label = "wakeHintAlpha",
+        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.height(22.dp),
+        ) {
             Text(
                 text = "Нажми, чтобы разбудить",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                modifier = Modifier.graphicsLayer { alpha = wakeHintAlpha },
             )
         }
     }
@@ -2571,10 +2585,10 @@ private fun WaveBottomStatusAndPlayer(
                 shape = RoundedCornerShape(22.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 2.dp,
-                modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp).height(64.dp),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                    modifier = Modifier.fillMaxSize().padding(start = 10.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AsyncImage(
@@ -2719,9 +2733,9 @@ private fun WaveFilterSheetContent(
         when (config.waveEra) {
             WaveEra.ANY ->
                 if (config.waveLanguage == WaveLanguage.ANY) {
-                    "Баланс 50/50 РУ и зарубежка в естественном порядке (из них по 25% — не старше 2 лет)"
+                    "50/50 РУ и зарубежка • ~25% свежих (до 2 лет) • ~25% новых для тебя"
                 } else {
-                    "50% релизов не старше 2 лет + 50% любых годов"
+                    "~25% свежих релизов (до 2 лет) • ~25% новых для тебя"
                 }
             WaveEra.FRESH -> "Релизы не старше 1 года с кросс-проверкой даты выхода"
             WaveEra.MODERN -> "Релизы последних 5 лет с отсевом старых хитов"
@@ -3471,6 +3485,28 @@ fun CustomEngineSettingsContent(
                             ),
                         )
                     }
+                    add(
+                        Material3SettingsItem(
+                            icon = MetrolistIcons.Outlined.Tune,
+                            title = { Text("Минимальная длина трека") },
+                            description = { Text("Отсеивать короткие скиты, интро и аутро во всех волнах") },
+                            trailingContent = {
+                                val durLabel =
+                                    when (cfg.minWaveTrackDurationSec) {
+                                        0 -> "Выкл"
+                                        120 -> "2 мин"
+                                        else -> "${cfg.minWaveTrackDurationSec} с"
+                                    }
+                                ValuePillBadge(durLabel)
+                            },
+                            onClick = {
+                                val options = listOf(0, 60, 90, 120)
+                                val idx = options.indexOf(cfg.minWaveTrackDurationSec)
+                                val next = options[(idx + 1) % options.size]
+                                configStore.update { it.copy(minWaveTrackDurationSec = next) }
+                            },
+                        ),
+                    )
                     add(
                         Material3SettingsItem(
                             icon = MetrolistIcons.Outlined.MusicNote,

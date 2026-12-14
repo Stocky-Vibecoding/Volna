@@ -1265,11 +1265,12 @@ class MusicService :
 
             failedResource
                 ?.takeIf { resource ->
+                    val isCustomSource = resource.clientName == "vk" || resource.clientName == "yandex"
                     val isWatchdogOrCustomTimeout =
                         failure.stage == "buffering_watchdog" ||
-                            ((failureCategory == PlaybackFailureCategory.TIMEOUT || lastFailure is TimeoutException) &&
-                                (resource.clientName == "vk" || resource.clientName == "yandex"))
-                    effectiveAction == PlaybackRecoveryAction.RETRY_CLIENT ||
+                            ((failureCategory == PlaybackFailureCategory.TIMEOUT || lastFailure is TimeoutException) && isCustomSource)
+                    isCustomSource ||
+                        effectiveAction == PlaybackRecoveryAction.RETRY_CLIENT ||
                         isWatchdogOrCustomTimeout ||
                         failureCategory == PlaybackFailureCategory.CDN_FORBIDDEN ||
                         failureCategory == PlaybackFailureCategory.SABR_PROTOCOL ||
@@ -1760,6 +1761,8 @@ class MusicService :
                     if (action == PlaybackRecoveryAction.NONE) break
 
                     if (
+                        resource.clientName == "vk" ||
+                        resource.clientName == "yandex" ||
                         action == PlaybackRecoveryAction.RETRY_CLIENT ||
                         (
                             currentFailure.isMediaTransportFailure() &&
@@ -1851,7 +1854,7 @@ class MusicService :
                     PlaybackFailureClassifier.fromThrowable(playbackFailure),
                     PlaybackNetworkStateStore.current.connected,
                     repeatMode = repeatMode.value,
-                    autoSkipNextOnError = Settings.shared.autoSkipNextOnError,
+                    autoSkipNextOnError = Settings.shared.autoSkipNextOnError || queueCoordinator.isMyWaveQueue(),
                 )
             ) {
                 skipFailedTrackOrStop(playbackFailure)

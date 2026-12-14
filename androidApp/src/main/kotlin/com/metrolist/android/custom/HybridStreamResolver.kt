@@ -2519,6 +2519,22 @@ class HybridStreamResolver(
                 Log.d(TAG, "Instant pre-resolved hit for $artist - $title")
                 return cached.resource
             }
+            val inFlight = inFlightPreResolves[videoId]
+            if (inFlight != null && !isPreResolve && manualPref == TrackSourcePreference.AUTO) {
+                val awaited =
+                    try {
+                        withTimeoutOrNull(2_400L) { inFlight.await() }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                if (awaited != null) {
+                    preResolvedCache.remove(videoId)
+                    Log.d(TAG, "Joined in-flight pre-resolve for $artist - $title")
+                    return awaited
+                }
+            }
         }
 
         val diskBinding = TrackBindingCache.get(videoId, artist, title)

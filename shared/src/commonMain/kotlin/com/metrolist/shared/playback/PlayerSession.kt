@@ -103,6 +103,8 @@ interface PlayerSession {
 
     fun onSongDisliked(songId: String)
 
+    fun onArtistBanned(songId: String) = Unit
+
     fun toggleDislike(song: SongItem): Boolean {
         val disliked = SongLikeState.toggleDislike(song)
         if (disliked) onSongDisliked(song.id)

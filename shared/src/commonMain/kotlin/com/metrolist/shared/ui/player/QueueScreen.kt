@@ -196,6 +196,7 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 
 object CustomQueueBridge {
     var onDislikeSong: ((SongItem) -> Unit)? = null
+    var onBanArtist: ((SongItem) -> Unit)? = null
 }
 
 private val queueHorizontalInset = 12.dp
@@ -246,6 +247,10 @@ sealed class QueueEvent {
     ) : QueueEvent()
 
     data class DislikeTrack(
+        val entryKey: Long,
+    ) : QueueEvent()
+
+    data class BanArtist(
         val entryKey: Long,
     ) : QueueEvent()
 
@@ -1570,13 +1575,22 @@ private fun TrackItem(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (!isTv && canControlPlayback) {
-                        IconButton(
-                            onClick = {
-                                hapticManager.perform(HapticEvent.PRESS)
-                                onEvent(QueueEvent.DislikeTrack(track.entryKey))
-                            },
-                            modifier = Modifier.size(34.dp),
-                            shapes = IconButtonDefaults.shapes(),
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier =
+                                Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .combinedClickable(
+                                        onClick = {
+                                            hapticManager.perform(HapticEvent.PRESS)
+                                            onEvent(QueueEvent.DislikeTrack(track.entryKey))
+                                        },
+                                        onLongClick = {
+                                            hapticManager.perform(HapticEvent.LONG_PRESS)
+                                            onEvent(QueueEvent.BanArtist(track.entryKey))
+                                        },
+                                    ),
                         ) {
                             QueueDislikeBanIcon(tint = actionTint)
                         }
@@ -1861,6 +1875,7 @@ fun QueueScreen(
                     event is QueueEvent.PlayTrack || event is QueueEvent.SelectChip || event is QueueEvent.ReorderTrack ||
                         event is QueueEvent.RemoveTrack ||
                         event is QueueEvent.DislikeTrack ||
+                        event is QueueEvent.BanArtist ||
                         event == QueueEvent.CommitReorder ||
                         event == QueueEvent.DeleteSelected ||
                         event == QueueEvent.ToggleShuffle ||
@@ -1948,6 +1963,18 @@ fun QueueScreen(
                             playerSession?.onSongDisliked(song.id)
                         } else {
                             CustomQueueBridge.onDislikeSong?.invoke(song)
+                            showRemovalUndo(viewModel.removeQueueEntry(event.entryKey))
+                        }
+                    }
+                }
+
+                is QueueEvent.BanArtist -> {
+                    val song = viewModel.getQueueSong(event.entryKey)
+                    if (song != null) {
+                        if (event.entryKey == currentEntryKey) {
+                            playerSession?.onArtistBanned(song.id)
+                        } else {
+                            CustomQueueBridge.onBanArtist?.invoke(song)
                             showRemovalUndo(viewModel.removeQueueEntry(event.entryKey))
                         }
                     }

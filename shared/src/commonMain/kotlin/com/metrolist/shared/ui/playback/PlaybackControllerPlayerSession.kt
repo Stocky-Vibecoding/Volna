@@ -254,6 +254,11 @@ class PlaybackControllerPlayerSession(
         if (song?.id == songId) skipToNext()
     }
 
+    override fun onArtistBanned(songId: String) {
+        val song = controller.state.value.currentSong
+        if (song?.id == songId) skipToNext()
+    }
+
     override fun blockArtist(artistId: String) = Unit
 
     override fun toggleVideoMode() = controller.toggleVideoMode()

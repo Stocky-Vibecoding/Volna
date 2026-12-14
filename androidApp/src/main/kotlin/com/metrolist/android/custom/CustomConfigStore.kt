@@ -231,6 +231,7 @@ data class CustomAppConfig(
     val waveCrossfadeEnabled: Boolean = true,
     val waveCrossfadeDurationSec: Int = 3,
     val waveAutoPivotEnabled: Boolean = true,
+    val minWaveTrackDurationSec: Int = 60,
     val neonColorMode: NeonColorMode = NeonColorMode.AUTO,
     val waveSource: WaveSource = WaveSource.GEMINI,
     val waveCharacter: WaveCharacter = WaveCharacter.DEFAULT,
@@ -1084,6 +1085,7 @@ class CustomConfigStore(
             put("waveCrossfadeEnabled", cfg.waveCrossfadeEnabled)
             put("waveCrossfadeDurationSec", cfg.waveCrossfadeDurationSec)
             put("waveAutoPivotEnabled", cfg.waveAutoPivotEnabled)
+            put("minWaveTrackDurationSec", cfg.minWaveTrackDurationSec)
             put("neonColorMode", cfg.neonColorMode.name)
             put("waveSource", cfg.waveSource.name)
             put("waveCharacter", cfg.waveCharacter.name)
@@ -1374,6 +1376,7 @@ class CustomConfigStore(
             waveCrossfadeEnabled = obj.optBoolean("waveCrossfadeEnabled", defaults.waveCrossfadeEnabled),
             waveCrossfadeDurationSec = obj.optInt("waveCrossfadeDurationSec", defaults.waveCrossfadeDurationSec).coerceIn(2, 4),
             waveAutoPivotEnabled = obj.optBoolean("waveAutoPivotEnabled", defaults.waveAutoPivotEnabled),
+            minWaveTrackDurationSec = obj.optInt("minWaveTrackDurationSec", defaults.minWaveTrackDurationSec).coerceIn(0, 300),
             neonColorMode = enumByName(obj.optString("neonColorMode"), defaults.neonColorMode),
             waveSource = enumByName(obj.optString("waveSource"), defaults.waveSource),
             waveCharacter = enumByName(obj.optString("waveCharacter"), defaults.waveCharacter),

@@ -9,6 +9,7 @@ import android.content.res.Configuration
 import android.nfc.NfcAdapter
 import android.os.Build
 import android.provider.MediaStore
+import android.widget.Toast
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -385,7 +386,15 @@ fun MetrolistApp(
 
     DisposableEffect(aiWaveEngine) {
         CustomQueueBridge.onDislikeSong = { song -> aiWaveEngine.recordDislike(song) }
-        onDispose { CustomQueueBridge.onDislikeSong = null }
+        CustomQueueBridge.onBanArtist = { song ->
+            aiWaveEngine.recordBanArtist(song)
+            val artistLabel = song.artists.joinToString(", ") { it.name }.trim().ifBlank { song.title }
+            Toast.makeText(context, "Артист «$artistLabel» заблокирован во всех волнах", Toast.LENGTH_SHORT).show()
+        }
+        onDispose {
+            CustomQueueBridge.onDislikeSong = null
+            CustomQueueBridge.onBanArtist = null
+        }
     }
 
     val materialYouEnabled = Settings.shared.materialYouEnabled

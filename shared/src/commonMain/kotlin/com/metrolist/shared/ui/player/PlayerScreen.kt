@@ -3,7 +3,7 @@
  * Licensed under GPL-3.0 | See git history for contributors
  */
 
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 
 package com.metrolist.shared.ui.player
 
@@ -33,8 +33,10 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -1929,20 +1931,28 @@ fun PlayerScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
                                                 if (!uiState.isLyricsVisible && !isListenTogetherGuest && currentSong != null) {
-                                                    FilledIconButton(
-                                                        onClick = {
-                                                            if (displaysPlayingSong) {
-                                                                hapticManager.perform(HapticEvent.PRESS)
-                                                                playerConnection?.onSongDisliked(currentSong.id)
-                                                            }
-                                                        },
-                                                        shapes = IconButtonDefaults.shapes(shape = CircleShape),
-                                                        colors =
-                                                            IconButtonDefaults.filledIconButtonColors(
-                                                                containerColor = playerInactiveControlContainerColor(),
-                                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                            ),
-                                                        modifier = Modifier.size(40.dp).playerControlBlend(),
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
+                                                        modifier =
+                                                            Modifier
+                                                                .size(40.dp)
+                                                                .playerControlBlend()
+                                                                .clip(CircleShape)
+                                                                .background(playerInactiveControlContainerColor())
+                                                                .combinedClickable(
+                                                                    onClick = {
+                                                                        if (displaysPlayingSong) {
+                                                                            hapticManager.perform(HapticEvent.PRESS)
+                                                                            playerConnection?.onSongDisliked(currentSong.id)
+                                                                        }
+                                                                    },
+                                                                    onLongClick = {
+                                                                        if (displaysPlayingSong) {
+                                                                            hapticManager.perform(HapticEvent.LONG_PRESS)
+                                                                            playerConnection?.onArtistBanned(currentSong.id)
+                                                                        }
+                                                                    },
+                                                                ),
                                                     ) {
                                                         val tint = MaterialTheme.colorScheme.onSecondaryContainer
                                                         Canvas(modifier = Modifier.size(18.dp)) {

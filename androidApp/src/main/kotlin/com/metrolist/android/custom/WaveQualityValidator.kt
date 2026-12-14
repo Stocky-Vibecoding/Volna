@@ -41,6 +41,9 @@ object WaveQualityValidator {
             Regex("(?<![a-zа-яё0-9])${Regex.escape(word)}(?![a-zа-яё0-9])")
         }
 
+    private val EXPLICIT_NON_TRACK_BRACKET_REGEX =
+        Regex("""[\(\[\{]\s*(skit|скит|intro|интро|outro|аутро|interlude|интерлюдия)\s*[\)\]\}]""")
+
     private val ALWAYS_UNWANTED_SUBSTRINGS =
         listOf(
             "slowed",
@@ -113,22 +116,27 @@ object WaveQualityValidator {
     fun isSkitOrNonTrack(
         title: String,
         durationSec: Long? = null,
+        minDurationSec: Int = 60,
     ): Boolean {
         val clean = title.trim()
         if (clean.isBlank()) return true
-        if (durationSec != null && durationSec in 1L..54L) return true
+        if (minDurationSec > 0 && durationSec != null && durationSec in 1L until minDurationSec.toLong()) return true
         val lower = clean.lowercase()
+        if (EXPLICIT_NON_TRACK_BRACKET_REGEX.containsMatchIn(lower)) return true
         if (SKIT_WORD_REGEXES.any { it.containsMatchIn(lower) }) {
-            // Длинные треки (>120с), случайно содержащие "Intro" в названии, допускаем
-            if (durationSec == null || durationSec < 120L) return true
+            val skitThreshold = maxOf(120L, minDurationSec.toLong())
+            if (durationSec == null || durationSec < skitThreshold) return true
         }
         return false
     }
 
-    fun isRealCatalogTrack(track: ExternalCatalogTrack): Boolean {
+    fun isRealCatalogTrack(
+        track: ExternalCatalogTrack,
+        minDurationSec: Int = 60,
+    ): Boolean {
         if (isAlbumPlaceholderId(track.externalId)) return false
         if (track.artist.isBlank() || track.title.isBlank()) return false
-        if (isSkitOrNonTrack(track.title, track.durationSec)) return false
+        if (isSkitOrNonTrack(track.title, track.durationSec, minDurationSec = minDurationSec)) return false
         if (LocalCensorshipAdvisor.isAiSlopTrack(track.artist, track.title)) return false
         val lower = "${track.artist} ${track.title}".lowercase()
         if (hasUnwantedVersionTag(candLower = lower, targetLower = "", allowInstrumental = false)) return false

@@ -558,7 +558,7 @@ class VkMusicProvider(
         val rawStored = configStore.current.vkToken
         val token = VkWebSession.resolveAccessToken(rawStored) ?: return null
 
-        val profilesToTry = (listOf(activeProfile) + CLIENT_PROFILES).distinctBy { "${it.host}_${it.userAgent}_${it.apiVersion}" }.take(3)
+        val profilesToTry = (listOf(activeProfile) + CLIENT_PROFILES).distinctBy { "${it.host}_${it.userAgent}_${it.apiVersion}" }.take(2)
         for (profile in profilesToTry) {
             if (System.currentTimeMillis() < floodCooldownUntilMs) return null
             val outcome =
@@ -572,7 +572,7 @@ class VkMusicProvider(
                             accessToken = token,
                             userAgent = profile.userAgent,
                             clientId = profile.clientId,
-                            timeoutMs = 3_500,
+                            timeoutMs = 2_400,
                         )
                     if (!response.isSuccess) {
                         DirectLookupResult.RetryNext
@@ -719,7 +719,17 @@ class VkMusicProvider(
                 isExplicit = false,
                 fromDeezer = targetDurationSec != null,
             )
-        val best = rankMatches(candidates, reference, relaxed = false).firstOrNull() ?: return null
+        val minDurSec = configStore.current.minWaveTrackDurationSec
+        val best =
+            rankMatches(candidates, reference, relaxed = false)
+                .firstOrNull { cand ->
+                    val cleanedTitle = stripUncensoredMarkers(cand.title).ifBlank { cleanTitle }
+                    !WaveQualityValidator.isSkitOrNonTrack(
+                        title = cleanedTitle,
+                        durationSec = cand.durationSec.takeIf { it > 0L },
+                        minDurationSec = minDurSec,
+                    )
+                } ?: return null
         val extId = if (best.audioKey.isNotBlank()) "vk_${best.audioKey}" else ""
         return ExternalCatalogTrack(
             source = "vk",
@@ -809,13 +819,13 @@ class VkMusicProvider(
         query: String,
         allowAutoRefresh: Boolean,
     ): Pair<List<VkAudioCandidate>, String> {
-        val profilesToTry = (listOf(activeProfile) + CLIENT_PROFILES).distinct().take(3)
+        val profilesToTry = (listOf(activeProfile) + CLIENT_PROFILES).distinct().take(2)
         var networkFailures = 0
         for (profile in profilesToTry) {
             if (System.currentTimeMillis() < floodCooldownUntilMs) return emptyList<VkAudioCandidate>() to profile.userAgent
             val outcome =
                 try {
-                    val response = executeSearchRequest(token = token, query = query, count = 30, profile = profile, timeoutMs = 3_500)
+                    val response = executeSearchRequest(token = token, query = query, count = 30, profile = profile, timeoutMs = 2_400)
                     if (!response.isSuccess) {
                         SearchOutcome.RetryNext
                     } else {

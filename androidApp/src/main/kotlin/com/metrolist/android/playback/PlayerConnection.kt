@@ -184,11 +184,10 @@ class PlayerConnection(
     private var playlistRequestGeneration = 0L
     private var playlistRequestJob: Job? = null
 
-    @Volatile
-    private var preResolvedVideoId: String? = null
+    private val preResolvedVideoIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
-    private var preResolvingVideoId: String? = null
+    private var preResolvingKey: String? = null
 
     private var preResolveJob: Job? = null
 
@@ -393,8 +392,8 @@ class PlayerConnection(
     private fun disconnect() {
         connectionJob?.cancel()
         preResolveJob?.cancel()
-        preResolvedVideoId = null
-        preResolvingVideoId = null
+        preResolvedVideoIds.clear()
+        preResolvingKey = null
         observationScope?.cancel()
         observationScope = null
         musicService?.player?.removePlayerListener(readinessListener)
@@ -670,7 +669,7 @@ class PlayerConnection(
                 val activeSong = _currentSong.value
                 val activeRes = _currentPlaybackResource.value
                 if (activeSong != null && activeRes != null && activeRes.videoId == activeSong.id) {
-                    triggerNextTrackPreResolve(debounceMs = 1_500L)
+                    triggerNextTrackPreResolve(debounceMs = 350L)
                 }
             }
         }
@@ -714,8 +713,8 @@ class PlayerConnection(
                 updateProgress()
                 val activeSong = player.currentSong.value
                 if (res != null && activeSong != null && res.videoId == activeSong.id) {
-                    // Кэширование текущего трека ведёт MusicService (с задержкой 2.5с); здесь только пре-резолв следующего
-                    triggerNextTrackPreResolve(debounceMs = 1_500L)
+                    // Кэширование текущего трека ведёт MusicService (с задержкой 2.5с); здесь быстрый пре-резолв 2 следующих треков
+                    triggerNextTrackPreResolve(debounceMs = 350L)
                 }
             }
         }
@@ -747,30 +746,40 @@ class PlayerConnection(
         }
     }
 
-    private fun triggerNextTrackPreResolve(debounceMs: Long = 1_500L) {
+    private fun triggerNextTrackPreResolve(debounceMs: Long = 350L) {
         val snap = _queueSnapshot.value
-        val nextSong = snap.displayedItems.getOrNull(snap.currentIndex + 1) ?: return
-        if (nextSong.id.isBlank()) return
-        if (nextSong.id == preResolvedVideoId || nextSong.id == preResolvingVideoId) return
+        val upcoming =
+            listOfNotNull(
+                snap.displayedItems.getOrNull(snap.currentIndex + 1),
+                snap.displayedItems.getOrNull(snap.currentIndex + 2),
+            ).filter { it.id.isNotBlank() && it.id !in preResolvedVideoIds }
+        if (upcoming.isEmpty()) return
+        val batchKey = upcoming.joinToString("|") { it.id }
+        if (batchKey == preResolvingKey) return
         val isWave = _queueTitle.value?.startsWith("Моя волна") == true
         val vibeTag = AiWaveEngine.sharedInstance?.currentVibeTag()
         preResolveJob?.cancel()
-        preResolvingVideoId = nextSong.id
+        preResolvingKey = batchKey
         preResolveJob =
             scope.launch(Dispatchers.IO) {
                 try {
                     if (debounceMs > 0L) delay(debounceMs)
-                    val preResolvedRes = HybridStreamResolver.preResolve(nextSong)
-                    preResolvedVideoId = nextSong.id
-                    if (isWave && HybridStreamResolver.isCachingEnabled() && preResolvedRes != null) {
-                        CustomMediaCacheManager.cacheWaveTrack(nextSong, preResolvedRes, vibeTag = vibeTag)
+                    upcoming.forEachIndexed { idx, nextSong ->
+                        val preResolvedRes = HybridStreamResolver.preResolve(nextSong)
+                        if (preResolvedRes != null) {
+                            if (preResolvedVideoIds.size > 40) preResolvedVideoIds.clear()
+                            preResolvedVideoIds.add(nextSong.id)
+                            if (idx == 0 && isWave && HybridStreamResolver.isCachingEnabled()) {
+                                CustomMediaCacheManager.cacheWaveTrack(nextSong, preResolvedRes, vibeTag = vibeTag)
+                            }
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                 } finally {
-                    if (preResolvingVideoId == nextSong.id) {
-                        preResolvingVideoId = null
+                    if (preResolvingKey == batchKey) {
+                        preResolvingKey = null
                     }
                 }
             }
@@ -790,8 +799,8 @@ class PlayerConnection(
         val songTitle = (song.canonicalTitle ?: song.title).trim()
         HybridStreamResolver.invalidateTrack(song.id, artist, songTitle)
         preResolveJob?.cancel()
-        preResolvedVideoId = null
-        preResolvingVideoId = null
+        preResolvedVideoIds.clear()
+        preResolvingKey = null
         service.playQueue(
             items,
             currentIndex,
@@ -1450,7 +1459,32 @@ class PlayerConnection(
         if (currentSong.value?.id == songId) skipToNext(expectedSongId = songId)
     }
 
+    override fun onArtistBanned(songId: String) {
+        musicService?.markTrackFinalizedForDislike(songId)
+        val targetSong =
+            currentSong.value?.takeIf { it.id == songId }
+                ?: _queueSnapshot.value.displayedItems.firstOrNull { it.id == songId }
+        if (targetSong != null) {
+            AiWaveEngine.sharedInstance?.recordBanArtist(targetSong)
+            val artistLabel = targetSong.artists.joinToString(", ") { it.name }.trim().ifBlank { targetSong.title }
+            Toast.makeText(context, "Артист «$artistLabel» заблокирован во всех волнах", Toast.LENGTH_SHORT).show()
+        }
+        CustomMediaCacheManager.removeLikedDownload(songId)
+        if (currentSong.value?.id == songId) skipToNext(expectedSongId = songId)
+    }
+
     override fun blockArtist(artistId: String) {
+        if (artistId.isBlank()) return
+        val matchedName =
+            (listOfNotNull(currentSong.value) + _queueSnapshot.value.displayedItems)
+                .asSequence()
+                .flatMap { it.artists.asSequence() }
+                .firstOrNull { it.id == artistId && it.name.isNotBlank() }
+                ?.name
+        if (!matchedName.isNullOrBlank()) {
+            CustomConfigStore.sharedInstance?.blockArtist(matchedName)
+            Toast.makeText(context, "Артист «$matchedName» заблокирован во всех волнах", Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun getCurrentPlaybackResource(): PlaybackResource? = _currentPlaybackResource.value

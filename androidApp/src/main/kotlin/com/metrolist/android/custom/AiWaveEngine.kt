@@ -347,7 +347,7 @@ class AiWaveEngine(
                 if (song.id.isBlank() || song.id in seenIds) continue
                 val art = song.artists.joinToString(", ") { it.name }.trim()
                 if (!WaveQualityValidator.matchesLanguageFilter(art, song.title, cfg.waveLanguage)) continue
-                if (WaveQualityValidator.isSkitOrNonTrack(song.title, song.duration)) continue
+                if (WaveQualityValidator.isSkitOrNonTrack(song.title, song.duration, minDurationSec = cfg.minWaveTrackDurationSec)) continue
                 if (seenIds.add(song.id)) {
                     pool.add(withFallbackCover(song))
                 }
@@ -366,7 +366,7 @@ class AiWaveEngine(
                         snap.deezerChart +
                         snap.yandexChart
                 ).filter { track ->
-                    WaveQualityValidator.isRealCatalogTrack(track) &&
+                    WaveQualityValidator.isRealCatalogTrack(track, minDurationSec = cfg.minWaveTrackDurationSec) &&
                         WaveQualityValidator.evaluateEra(
                             earliestDateMs = track.releaseDateMs,
                             earliestYear = track.releaseYear,
@@ -417,7 +417,7 @@ class AiWaveEngine(
                         WaveLanguage.RUSSIAN -> snap.yandexChart + snap.yandexDailyTracks
                         WaveLanguage.FOREIGN -> snap.deezerChart
                         else -> snap.yandexDailyTracks + snap.yandexChart + snap.deezerChart
-                    }.filter { WaveQualityValidator.isRealCatalogTrack(it) }
+                    }.filter { WaveQualityValidator.isRealCatalogTrack(it, minDurationSec = cfg.minWaveTrackDurationSec) }
                         .shuffled()
                         .map { it.toSongItem() }
                 tryAdd(catalogSeed, respectCooldown = true)
@@ -1576,11 +1576,13 @@ class AiWaveEngine(
                     if (yandexRotorMetaBySongId.size > 400) {
                         yandexRotorMetaBySongId.clear()
                     }
+                    val minDurSec = cfg.minWaveTrackDurationSec
                     val seenKeys = HashSet(excludeTrackKeys)
                     val songs =
                         batch.tracks
                             .mapNotNull { t ->
                                 if (LocalCensorshipAdvisor.isAiSlopTrack(t.artist, t.title)) return@mapNotNull null
+                                if (WaveQualityValidator.isSkitOrNonTrack(t.title, t.durationSec, minDurationSec = minDurSec)) return@mapNotNull null
                                 if (configStore.isTrackDisliked(t.artist, t.title)) return@mapNotNull null
                                 if (configStore.isArtistSuppressed(t.artist)) return@mapNotNull null
                                 val songId = "ym_${t.trackId}"
@@ -1616,10 +1618,12 @@ class AiWaveEngine(
             WaveSource.VK -> {
                 val vkRecs = vkProvider.fetchRecommendationCatalogTracks(limit = (targetCount + 10).coerceAtMost(35))
                 vkRecs.map { rawTracks ->
+                    val minDurSec = cfg.minWaveTrackDurationSec
                     val seenKeys = HashSet(excludeTrackKeys)
                     rawTracks
                         .mapNotNull { track ->
                             if (LocalCensorshipAdvisor.isAiSlopTrack(track.artist, track.title)) return@mapNotNull null
+                            if (WaveQualityValidator.isSkitOrNonTrack(track.title, track.durationSec, minDurationSec = minDurSec)) return@mapNotNull null
                             if (configStore.isTrackDisliked(track.artist, track.title)) return@mapNotNull null
                             if (configStore.isArtistSuppressed(track.artist)) return@mapNotNull null
                             val song = track.toSongItem()
@@ -1697,6 +1701,7 @@ class AiWaveEngine(
                             repo.startRadioQueue(seedId)
                         }
                     lastYouTubeRadioContinuation = page.continuation
+                    val minDurSec = cfg.minWaveTrackDurationSec
                     val seenKeys = HashSet(excludeTrackKeys)
                     val filtered =
                         page.songs
@@ -1706,6 +1711,7 @@ class AiWaveEngine(
                                 !song.isUnavailable &&
                                     song.id !in excludeIds &&
                                     (key.isBlank() || seenKeys.add(key)) &&
+                                    !WaveQualityValidator.isSkitOrNonTrack(song.title, song.duration, minDurationSec = minDurSec) &&
                                     !LocalCensorshipAdvisor.isAiSlopTrack(art, song.title) &&
                                     !configStore.isTrackDisliked(art, song.title) &&
                                     !configStore.isArtistSuppressed(art)
@@ -2092,37 +2098,40 @@ class AiWaveEngine(
                 }
             }
 
-            var ruFreshTurn = true
-            var foreignFreshTurn = true
+            var ruTakenCount = 0
+            var foreignTakenCount = 0
             var lastWasRu: Boolean? = null
             var consecutiveSameLang = 0
 
             fun takeRu(): SongItem? {
                 if (ruRemaining <= 0) return null
+                // ~25% свежих релизов (каждый 4-й слот), остальные 75% — любых годов
+                val wantFresh = strictEra == WaveEra.FRESH || (ruTakenCount % 4 == 1)
                 val picked =
-                    if (ruFreshTurn) {
+                    if (wantFresh) {
                         pickFromAny(freshRu, otherRu)
                     } else {
                         pickFromAny(otherRu, freshRu)
                     }
                 if (picked != null) {
                     ruRemaining -= 1
-                    ruFreshTurn = !ruFreshTurn
+                    ruTakenCount += 1
                 }
                 return picked
             }
 
             fun takeForeign(): SongItem? {
                 if (foreignRemaining <= 0) return null
+                val wantFresh = strictEra == WaveEra.FRESH || (foreignTakenCount % 4 == 1)
                 val picked =
-                    if (foreignFreshTurn) {
+                    if (wantFresh) {
                         pickFromAny(freshForeign, otherForeign)
                     } else {
                         pickFromAny(otherForeign, freshForeign)
                     }
                 if (picked != null) {
                     foreignRemaining -= 1
-                    foreignFreshTurn = !foreignFreshTurn
+                    foreignTakenCount += 1
                 }
                 return picked
             }
@@ -2152,18 +2161,17 @@ class AiWaveEngine(
                 }
             }
         } else {
+            var singleLangTaken = 0
             while (freshRu.isNotEmpty() || freshForeign.isNotEmpty() || otherRu.isNotEmpty() || otherForeign.isNotEmpty()) {
-                var addedAny = false
-                // Один язык: чередуем 50% свежего и 50% остального
-                pickFromAny(freshRu, freshForeign, otherRu, otherForeign)?.let {
-                    result.add(it)
-                    addedAny = true
-                }
-                pickFromAny(otherRu, otherForeign, freshRu, freshForeign)?.let {
-                    result.add(it)
-                    addedAny = true
-                }
-                if (!addedAny) break
+                val wantFresh = strictEra == WaveEra.FRESH || (singleLangTaken % 4 == 1)
+                val picked =
+                    if (wantFresh) {
+                        pickFromAny(freshRu, freshForeign, otherRu, otherForeign)
+                    } else {
+                        pickFromAny(otherRu, otherForeign, freshRu, freshForeign)
+                    } ?: break
+                result.add(picked)
+                singleLangTaken += 1
             }
         }
 
@@ -2288,10 +2296,6 @@ class AiWaveEngine(
                 }
             }
 
-            if (seedSong == null && cfg.waveMood == WaveMood.ANY) {
-                appendLine("Контекст времени суток: ${WaveTasteModel.timeOfDayVibeHint()}.")
-            }
-
             val recentSkipsForDrift =
                 sessionSkippedUntilMs
                     .filterValues { it > nowMs }
@@ -2318,10 +2322,7 @@ class AiWaveEngine(
                     appendLine("• Ядро любимых артистов: ${profile.topArtists.joinToString(", ")}.")
                 }
                 if (profile.graphNeighborHints.isNotEmpty()) {
-                    appendLine("• Соседи по графу сцены (Яндекс.Музыка / Deezer similar / фиты — используй как ориентир по сцене, НЕ нарушая квоту языка): ${profile.graphNeighborHints.joinToString(", ")}.")
-                }
-                if (profile.extraContextTracks.isNotEmpty()) {
-                    appendLine("• Дополнительный контекст вкуса: ${profile.extraContextTracks.joinToString("; ")}.")
+                    appendLine("• Близкие соседи по сцене и фитам (для слота «новое для тебя», НЕ нарушая 50/50 по языку): ${profile.graphNeighborHints.joinToString(", ")}.")
                 }
             }
 
@@ -2344,18 +2345,18 @@ class AiWaveEngine(
                     }
                     WaveEra.ANY -> {
                         if (cfg.waveLanguage == WaveLanguage.ANY) {
-                            val freshRuTarget = ruTarget / 2
-                            val freshForeignTarget = foreignTarget / 2
+                            val freshRuTarget = (ruTarget / 4).coerceAtLeast(1)
+                            val freshForeignTarget = (foreignTarget / 4).coerceAtLeast(1)
                             val otherRuTarget = ruTarget - freshRuTarget
                             val otherForeignTarget = foreignTarget - freshForeignTarget
-                            appendLine("КВОТЫ БАЛАНСА И СВЕЖЕСТИ (СТРОГО ОБЯЗАТЕЛЬНО): из $requestCount треков выдай РОВНО $ruTarget русскоязычных и $foreignTarget зарубежных треков (в естественном перемешанном порядке, без искусственного чередования через один) ТОГО ЖЕ поджанра, энергии и звучания:")
+                            appendLine("КВОТЫ БАЛАНСА И СВЕЖЕСТИ (СТРОГО ОБЯЗАТЕЛЬНО): из $requestCount треков выдай РОВНО $ruTarget русскоязычных и $foreignTarget зарубежных (50/50 в естественном перемешанном порядке) ТОГО ЖЕ поджанра, энергии и звучания:")
                             appendLine("• $freshRuTarget — свежие русские релизы не старше 2 лет (с $twoYearsAgoStr по $todayStr, ставь \"fresh\":true);")
                             appendLine("• $freshForeignTarget — свежие зарубежные релизы не старше 2 лет (с $twoYearsAgoStr по $todayStr, ставь \"fresh\":true);")
                             appendLine("• $otherRuTarget — русские треки любых годов под вкус (\"fresh\":false);")
                             appendLine("• $otherForeignTarget — зарубежные треки любых годов под вкус (\"fresh\":false).")
                             appendLine("НЕ заменяй русские слоты зарубежными, даже если в графе соседей больше западных артистов.")
                         } else {
-                            appendLine("КВОТА СВЕЖЕСТИ: 50% треков должны быть релизами не старше 2 лет (с $twoYearsAgoStr по $todayStr, ставь \"fresh\":true), остальные 50% — любых годов (\"fresh\":false).")
+                            appendLine("КВОТА СВЕЖЕСТИ: ~25% треков должны быть свежими релизами не старше 2 лет (с $twoYearsAgoStr по $todayStr, ставь \"fresh\":true), остальные ~75% — треки любых годов под вкус (\"fresh\":false).")
                         }
                     }
                     else -> Unit
@@ -2386,9 +2387,12 @@ class AiWaveEngine(
         cfg: CustomAppConfig,
         includeSessionSkips: Boolean,
     ) {
-        val mutedArtists = cfg.artistReputation.filterValues { it.isAutoMuted }.keys.take(15)
-        if (mutedArtists.isNotEmpty()) {
-            appendLine("Исключи артистов, которых пользователь системно дизлайкал: ${mutedArtists.joinToString(", ")}.")
+        val excludedArtists =
+            (cfg.blockedArtists + cfg.artistReputation.filterValues { it.isAutoMuted }.keys)
+                .distinct()
+                .take(25)
+        if (excludedArtists.isNotEmpty()) {
+            appendLine("СТРОГО ИСКЛЮЧИ этих артистов (в чёрном списке / системные дизлайки): ${excludedArtists.joinToString(", ")}.")
         }
         val lowWeightArtists = cfg.artistReputation.filterValues { it.isLowWeight }.keys.take(12)
         if (lowWeightArtists.isNotEmpty()) {
@@ -2458,8 +2462,9 @@ class AiWaveEngine(
                 CustomConfigStore.splitArtistNames(rawArtist).forEach { single ->
                     val norm = CustomConfigStore.buildArtistKey(single)
                     if (norm.isBlank()) return@forEach
+                    if (configStore.isArtistSuppressed(single)) return@forEach
                     val rep = cfg.artistReputation[norm]
-                    if (rep?.isAutoMuted == true || rep?.isLowWeight == true) return@forEach
+                    if (rep?.isLowWeight == true) return@forEach
                     artistScores[norm] = (artistScores[norm] ?: 0.0) + weight
                     artistDisplayNames.putIfAbsent(norm, single)
                 }
@@ -2474,7 +2479,7 @@ class AiWaveEngine(
                 val cleanArtist = artist.trim()
                 if (cleanTitle.isBlank()) return
                 if (configStore.isTrackDisliked(cleanArtist, cleanTitle)) return
-                if (cleanArtist.isNotBlank() && configStore.isArtistAutoMuted(cleanArtist)) return
+                if (cleanArtist.isNotBlank() && configStore.isArtistSuppressed(cleanArtist)) return
                 val label = if (cleanArtist.isNotBlank()) "$cleanArtist - $cleanTitle" else cleanTitle
                 if (coreRecent.size < 14) coreRecent.add(label)
                 if (cleanArtist.isNotBlank()) bumpArtist(cleanArtist, artistWeight)
@@ -2482,6 +2487,7 @@ class AiWaveEngine(
 
             val now = System.currentTimeMillis()
             cfg.localArtistStats.forEach { (norm, stat) ->
+                if (norm in cfg.blockedArtists) return@forEach
                 val rep = cfg.artistReputation[norm]
                 if (rep?.isAutoMuted == true || rep?.isLowWeight == true) return@forEach
                 artistScores[norm] = (artistScores[norm] ?: 0.0) + WaveTasteModel.computeArtistScore(stat, rep, now)
@@ -2535,20 +2541,11 @@ class AiWaveEngine(
                     .take(14)
                     .mapNotNull { artistDisplayNames[it.key] }
 
-            val extraContextPool =
-                (cfg.likedTracksBackup.drop(15) + cfg.externalTasteProfile)
-                    .shuffled()
-                    .asSequence()
-                    .filter { it.title.isNotBlank() && !configStore.isTrackDisliked(it.artist, it.title) }
-                    .map { if (it.artist.isNotBlank()) "${it.artist} - ${it.title}" else it.title }
-                    .filter { it !in coreRecent }
-                    .distinct()
-                    .take(6)
-                    .toList()
+            val extraContextPool = emptyList<String>()
 
             val sessionPositives = synchronized(sessionLock) { sessionPositiveLabels.take(5) }
 
-            // «Лестница открытий»: собираем соседей по графу из Яндекс.Музыки (РУ) + Deezer (зарубежка) + фитов
+            // Собираем соседей по графу из Яндекс.Музыки (РУ) + Deezer (зарубежка) + фитов
             val graphNeighbors = LinkedHashSet<String>()
             val coreNormSet = topArtists.mapTo(HashSet()) { CustomConfigStore.buildArtistKey(it) }
             sessionPositives.forEach { label ->
@@ -2557,7 +2554,7 @@ class AiWaveEngine(
                 if (split.size > 1) {
                     split.drop(1).forEach { featArtist ->
                         val k = CustomConfigStore.buildArtistKey(featArtist)
-                        if (k.isNotBlank() && k !in coreNormSet && !configStore.isArtistAutoMuted(featArtist)) {
+                        if (k.isNotBlank() && k !in coreNormSet && !configStore.isArtistSuppressed(featArtist)) {
                             graphNeighbors.add(featArtist)
                         }
                     }
@@ -2919,6 +2916,15 @@ class AiWaveEngine(
             }
 
             val finalSong = resolvedSong ?: return@coroutineScope null
+            val resolvedDurSec = targetDur ?: finalSong.duration?.toLong()
+            if (WaveQualityValidator.isSkitOrNonTrack(
+                    title = finalSong.title,
+                    durationSec = resolvedDurSec,
+                    minDurationSec = cfg.minWaveTrackDurationSec,
+                )
+            ) {
+                return@coroutineScope null
+            }
 
             // Кросс-проверка реальной даты релиза (Яндекс + Deezer + каталог)
             val trackKey = CustomConfigStore.buildTrackKey(artist, title)
@@ -3057,7 +3063,12 @@ class AiWaveEngine(
                 val art = song.artists.joinToString(", ") { it.name }
                 val candLower = "$art ${song.title}".lowercase()
                 val durationSec = song.duration?.toLong()
-                if (WaveQualityValidator.isSkitOrNonTrack(song.title, durationSec)) {
+                if (WaveQualityValidator.isSkitOrNonTrack(
+                        title = song.title,
+                        durationSec = durationSec,
+                        minDurationSec = configStore.current.minWaveTrackDurationSec,
+                    )
+                ) {
                     return@mapNotNull null
                 }
                 if (WaveQualityValidator.hasUnwantedVersionTag(candLower, targetLower, allowInstrumental = allowInstrumental)) {
