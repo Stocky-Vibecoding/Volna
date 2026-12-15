@@ -4036,12 +4036,17 @@ fun CustomEngineSettingsContent(
                                 showSettingsUpdateSheet = true
                             } else {
                                 AppUpdateManager.checkForUpdates(force = true) { upd, err ->
-                                    statusMessage =
-                                        when {
-                                            upd != null -> "Найдено обновление v${upd.versionName}"
-                                            !err.isNullOrBlank() -> err
-                                            else -> "Установлена актуальная версия v${com.metrolist.android.BuildConfig.VERSION_NAME}"
-                                        }
+                                    if (upd != null) {
+                                        statusMessage = "Найдено обновление v${upd.versionName}"
+                                        showSettingsUpdateSheet = true
+                                    } else {
+                                        statusMessage =
+                                            if (!err.isNullOrBlank()) {
+                                                err
+                                            } else {
+                                                "Установлена актуальная версия v${com.metrolist.android.BuildConfig.VERSION_NAME}"
+                                            }
+                                    }
                                 }
                             }
                         },

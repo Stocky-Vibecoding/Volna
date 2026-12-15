@@ -37,7 +37,10 @@ data class AppUpdateInfo(
 object AppUpdateManager {
     private const val TAG = "AppUpdateManager"
     private const val REPO_LATEST_URL = "https://api.github.com/repos/Stocky-Vibecoding/Volna/releases/latest"
+    private const val REPO_TAG_API_PREFIX = "https://api.github.com/repos/Stocky-Vibecoding/Volna/releases/tags/"
     private const val REPO_RELEASES_URL = "https://api.github.com/repos/Stocky-Vibecoding/Volna/releases?per_page=3"
+    private const val REPO_WEB_LATEST_URL = "https://github.com/Stocky-Vibecoding/Volna/releases/latest"
+    private const val REPO_DOWNLOAD_PREFIX = "https://github.com/Stocky-Vibecoding/Volna/releases/download/"
     const val REPO_RELEASES_PAGE_URL = "https://github.com/Stocky-Vibecoding/Volna/releases"
     private const val AUTO_CHECK_INTERVAL_MS = 2L * 60L * 60L * 1_000L
 
@@ -79,22 +82,30 @@ object AppUpdateManager {
                 val info = fetchLatestReleaseInfo()
                 lastCheckedMs = System.currentTimeMillis()
                 val currentClean = normalizeVersion(BuildConfig.VERSION_NAME)
-                val latestClean = info?.let { normalizeVersion(it.versionName) }.orEmpty()
+                val latestClean = normalizeVersion(info.versionName)
                 val newer =
-                    if (info != null && latestClean.isNotBlank() && isRemoteNewer(latestClean, currentClean)) {
+                    if (latestClean.isNotBlank() && isRemoteNewer(latestClean, currentClean)) {
                         info
                     } else {
                         null
                     }
                 _availableUpdate.value = newer
-                onCompleted?.invoke(newer, null)
+                if (onCompleted != null) {
+                    withContext(Dispatchers.Main) {
+                        onCompleted.invoke(newer, null)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Update check failed: ${e.message}")
                 val err = "Не удалось проверить обновления (${e.message ?: "ошибка сети"})"
                 _statusError.value = err
-                onCompleted?.invoke(_availableUpdate.value, err)
+                if (onCompleted != null) {
+                    withContext(Dispatchers.Main) {
+                        onCompleted.invoke(_availableUpdate.value, err)
+                    }
+                }
             } finally {
                 _isChecking.value = false
             }
@@ -187,28 +198,131 @@ object AppUpdateManager {
         context.startActivity(installIntent)
     }
 
-    private suspend fun fetchLatestReleaseInfo(): AppUpdateInfo? {
-        val headers =
+    private suspend fun fetchLatestReleaseInfo(): AppUpdateInfo {
+        val apiHeaders =
             mapOf(
                 "Accept" to "application/vnd.github+json",
+                "Cache-Control" to "no-cache",
                 "User-Agent" to "Volna-Android/${BuildConfig.VERSION_NAME}",
             )
-        val latestResp = CustomHttp.get(url = REPO_LATEST_URL, headers = headers, timeoutMs = 8_000)
-        if (latestResp.isSuccess && latestResp.body.isNotBlank()) {
-            val obj = runCatching { JSONObject(latestResp.body) }.getOrNull()
-            if (obj != null && !obj.optBoolean("draft", false) && !obj.optBoolean("prerelease", false)) {
-                return parseReleaseJson(obj)
+        var lastError: String? = null
+
+        // 1. Быстрая проверка через 302-редирект веб-страницы /releases/latest:
+        // без лимита GitHub API (работает на любом VPN) и без 60-секундного кэша API.
+        val webTag =
+            try {
+                fetchLatestTagViaWebRedirect()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e.message ?: e.javaClass.simpleName
+                null
             }
+
+        // 2. Пробуем обогатить changelog и точный размер APK через GitHub REST API (если IP не в rate-limit).
+        val apiTargetUrl =
+            if (!webTag.isNullOrBlank()) {
+                "$REPO_TAG_API_PREFIX${CustomHttp.urlEncode(webTag)}"
+            } else {
+                REPO_LATEST_URL
+            }
+        try {
+            val apiResp = CustomHttp.get(url = apiTargetUrl, headers = apiHeaders, timeoutMs = 7_000)
+            if (apiResp.isSuccess && apiResp.body.isNotBlank()) {
+                val obj = runCatching { JSONObject(apiResp.body) }.getOrNull()
+                if (obj != null && !obj.optBoolean("draft", false) && !obj.optBoolean("prerelease", false)) {
+                    parseReleaseJson(obj)?.let { parsed ->
+                        // Если API вернул старый кэш (младше webTag), предпочитаем свежий webTag
+                        if (webTag.isNullOrBlank() || !isRemoteNewer(normalizeVersion(webTag), normalizeVersion(parsed.versionName))) {
+                            return parsed
+                        }
+                    }
+                }
+            } else {
+                lastError = "GitHub API HTTP ${apiResp.code}"
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            lastError = e.message ?: e.javaClass.simpleName
         }
-        val listResp = CustomHttp.get(url = REPO_RELEASES_URL, headers = headers, timeoutMs = 8_000)
-        if (!listResp.isSuccess || listResp.body.isBlank()) return null
-        val arr = runCatching { JSONArray(listResp.body) }.getOrNull() ?: return null
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            if (item.optBoolean("draft", false) || item.optBoolean("prerelease", false)) continue
-            parseReleaseJson(item)?.let { return it }
+
+        // 3. Если веб-редирект дал тег (а API отдал 403 rate-limit на VPN) — строим прямой релиз по тегу.
+        if (!webTag.isNullOrBlank()) {
+            val apkName = "Volna-$webTag.apk"
+            val apkUrl = "$REPO_DOWNLOAD_PREFIX$webTag/$apkName"
+            val releaseUrl = "https://github.com/Stocky-Vibecoding/Volna/releases/tag/$webTag"
+            return AppUpdateInfo(
+                tagName = webTag,
+                versionName = webTag.removePrefix("v").removePrefix("V").trim(),
+                releaseUrl = releaseUrl,
+                apkDownloadUrl = apkUrl,
+                apkFileName = apkName,
+                apkSizeBytes = 0L,
+                releaseNotes = "Доступна новая сборка Volna $webTag.",
+                publishedAt = "",
+            )
         }
-        return null
+
+        // 4. Резервный запрос списка релизов через REST API
+        val listResp = CustomHttp.get(url = REPO_RELEASES_URL, headers = apiHeaders, timeoutMs = 8_000)
+        if (listResp.isSuccess && listResp.body.isNotBlank()) {
+            val arr = runCatching { JSONArray(listResp.body) }.getOrNull()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    if (item.optBoolean("draft", false) || item.optBoolean("prerelease", false)) continue
+                    parseReleaseJson(item)?.let { return it }
+                }
+            }
+        } else {
+            lastError = "GitHub API HTTP ${listResp.code}"
+        }
+
+        throw IllegalStateException(lastError ?: "сервер GitHub не ответил")
+    }
+
+    private suspend fun fetchLatestTagViaWebRedirect(): String? =
+        withContext(Dispatchers.IO) {
+            for (method in listOf("HEAD", "GET")) {
+                val conn = (URL(REPO_WEB_LATEST_URL).openConnection() as HttpURLConnection)
+                try {
+                    conn.requestMethod = method
+                    conn.instanceFollowRedirects = false
+                    conn.connectTimeout = 8_000
+                    conn.readTimeout = 8_000
+                    conn.setRequestProperty("Cache-Control", "no-cache")
+                    conn.setRequestProperty("User-Agent", "Volna-Android/${BuildConfig.VERSION_NAME}")
+                    val code = conn.responseCode
+                    if (code in 301..308) {
+                        val loc = conn.getHeaderField("Location").orEmpty().trim()
+                        val tag = extractTagFromReleaseLocation(loc)
+                        if (!tag.isNullOrBlank()) return@withContext tag
+                    }
+                    if (code == 405 && method == "HEAD") {
+                        continue
+                    }
+                    if (code !in 200..399) {
+                        throw IllegalStateException("GitHub HTTP $code")
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            null
+        }
+
+    private fun extractTagFromReleaseLocation(location: String): String? {
+        if (location.isBlank()) return null
+        val marker = "/releases/tag/"
+        val idx = location.indexOf(marker)
+        if (idx < 0) return null
+        return location
+            .substring(idx + marker.length)
+            .substringBefore('?')
+            .substringBefore('#')
+            .trim('/')
+            .takeIf { it.isNotBlank() }
     }
 
     private fun parseReleaseJson(obj: JSONObject): AppUpdateInfo? {
