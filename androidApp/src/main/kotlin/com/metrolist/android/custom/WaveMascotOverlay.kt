@@ -1220,12 +1220,12 @@ fun WaveHomeScreen(
             return stillOnStartTrack || alreadyInWave
         }
 
-        // При ручном перевороте волны (двойной тап по маскоту) сразу переключаем на новый жанровый срез,
-        // чтобы при повторном двойном тапе можно было быстро перебирать разные жанры из лайков, пока не попадёт в настрой.
+        // Если трек уже играет — не обрываем его по середине: он спокойно доигрывает до конца,
+        // а следующий трек сразу пойдёт уже из нового жанрового среза волны.
         waveGenJob?.cancel()
         waveGenJob =
             scope.launch {
-                var earlyStarted = false
+                var earlyStarted = keepCurrentPlaying
                 val pivotExcludeKeys =
                     setOfNotNull(
                         currentSong?.let { s ->
@@ -1249,7 +1249,14 @@ fun WaveHomeScreen(
                         excludeTrackKeys = pivotExcludeKeys,
                         recentQueueLabels = pivotLabels,
                         onEarlyBatchReady = { early ->
-                            if (canApplyWaveToPlayer()) {
+                            if (keepCurrentPlaying) {
+                                if (canApplyWaveToPlayer()) {
+                                    conn.replaceUpcomingWaveQueue(early, promoteWaveTitle = true)
+                                    aiWaveEngine.activeVibeLabel.value?.takeIf { it.isNotBlank() }?.let { vibe ->
+                                        showTransientBubble("Далее: $vibe", durationMs = 4_800L)
+                                    }
+                                }
+                            } else if (canApplyWaveToPlayer()) {
                                 earlyStarted = true
                                 conn.playQueue(
                                     songs = early,
@@ -1265,7 +1272,15 @@ fun WaveHomeScreen(
                     ).onSuccess { fresh ->
                         val isOfflineNow = !PlaybackNetworkStateStore.current.connected
                         val vibe = aiWaveEngine.activeVibeLabel.value?.takeIf { it.isNotBlank() }
-                        if (earlyStarted) {
+                        if (keepCurrentPlaying) {
+                            if (canApplyWaveToPlayer()) {
+                                conn.replaceUpcomingWaveQueue(fresh, promoteWaveTitle = true)
+                                if (isOfflineNow) conn.markWaveOfflineFallback(true)
+                                if (vibe != null) {
+                                    showTransientBubble("Далее: $vibe", durationMs = 4_800L)
+                                }
+                            }
+                        } else if (earlyStarted) {
                             if (conn.queueTitle.value?.startsWith("Моя волна") == true) {
                                 conn.replaceUpcomingWaveQueue(fresh)
                                 if (isOfflineNow) conn.markWaveOfflineFallback(true)
