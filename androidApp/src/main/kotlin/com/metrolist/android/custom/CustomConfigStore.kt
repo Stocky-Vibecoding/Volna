@@ -518,6 +518,7 @@ class CustomConfigStore(
         val updated: CustomAppConfig
         val yandexTokenChanged: Boolean
         val vkTokenChanged: Boolean
+        val authOrSourceChanged: Boolean
         val localProfileChanged: Boolean
         val learnedCensorshipChanged: Boolean
         val fallbackCoverChanged: Boolean
@@ -527,12 +528,20 @@ class CustomConfigStore(
             if (updated == previous) return
             yandexTokenChanged = previous.yandexToken != updated.yandexToken
             vkTokenChanged = previous.vkToken != updated.vkToken
+            authOrSourceChanged =
+                yandexTokenChanged ||
+                    vkTokenChanged ||
+                    previous.geminiApiKey != updated.geminiApiKey ||
+                    previous.waveSource != updated.waveSource
             localProfileChanged =
                 previous.localAccountName != updated.localAccountName ||
                     previous.useLocalAccountOnly != updated.useLocalAccountOnly
             learnedCensorshipChanged = previous.learnedCensoredArtists != updated.learnedCensoredArtists
             fallbackCoverChanged = previous.fallbackCoverStyle != updated.fallbackCoverStyle
             _config.value = updated
+        }
+        if (authOrSourceChanged) {
+            AiWaveEngine.sharedInstance?.clearStatusError()
         }
         if (fallbackCoverChanged) {
             CustomMascotAssets.applyFallbackCoverStyle(appContext, updated.fallbackCoverStyle, clearMemoryCache = true)

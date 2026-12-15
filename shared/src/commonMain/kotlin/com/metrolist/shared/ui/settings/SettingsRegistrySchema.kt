@@ -131,6 +131,7 @@ data class SharedSettingsHost(
     val onHomeSectionVisibilityChanged: (String, Boolean) -> Unit = { _, _ -> },
     val fontPrimaryActions: List<SettingsHostAction> = emptyList(),
     val fontDownloadActions: List<SettingsHostAction> = emptyList(),
+    val appearanceExtraActions: List<SettingsHostAction> = emptyList(),
     val privacyDiagnosticActions: List<SettingsHostAction> = emptyList(),
     val onClearSearchHistory: (() -> Unit)? = null,
     val onSwitchYouTubeChannel: (() -> Unit)? = null,

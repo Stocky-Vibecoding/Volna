@@ -178,6 +178,12 @@ class AiWaveEngine(
     private val _statusText = MutableStateFlow<String?>(null)
     val statusText: StateFlow<String?> = _statusText.asStateFlow()
 
+    fun clearStatusError() {
+        if (!_isGeneratingWave.value) {
+            _statusText.value = null
+        }
+    }
+
     init {
         sharedInstance = this
     }

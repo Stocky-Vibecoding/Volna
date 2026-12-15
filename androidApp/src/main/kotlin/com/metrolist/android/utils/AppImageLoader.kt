@@ -15,6 +15,7 @@ import coil3.memory.MemoryCache
 import coil3.network.DeDupeConcurrentRequestStrategy
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
+import coil3.request.ErrorResult
 import coil3.request.ImageResult
 import com.metrolist.android.custom.CustomMascotAssets
 import com.metrolist.shared.network.PublicArtworkDns
@@ -40,8 +41,8 @@ fun createAppImageLoader(context: Context): ImageLoader {
     val okHttpClient =
         sharedOkHttpClient
             .newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .dns(PublicArtworkDns)
             .addNetworkInterceptor(ResponseSizeLimitInterceptor)
@@ -97,7 +98,32 @@ private class VolnaFallbackCoverInterceptor(
                     .build()
             return chain.withRequest(redirected).proceed()
         }
-        return chain.proceed()
+
+        // Авто-апгрейд http:// -> https:// (часть CDN VK/SoundCloud отдаёт http, а ResponseSizeLimitInterceptor требует https)
+        val effectiveChain =
+            if (raw.startsWith("http://", ignoreCase = true)) {
+                val upgraded = "https://" + raw.removePrefix("http://").removePrefix("HTTP://")
+                chain.withRequest(chain.request.newBuilder().data(upgraded).build())
+            } else {
+                chain
+            }
+
+        val result = effectiveChain.proceed()
+
+        // Если сетевая обложка не загрузилась (404/403/таймаут) — подставляем выбранную fallback-обложку вместо пустой ноты
+        if (
+            result is ErrorResult &&
+            !currentFallback.isNullOrBlank() &&
+            (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true))
+        ) {
+            val fallbackReq =
+                chain.request
+                    .newBuilder()
+                    .data(currentFallback)
+                    .build()
+            return chain.withRequest(fallbackReq).proceed()
+        }
+        return result
     }
 }
 

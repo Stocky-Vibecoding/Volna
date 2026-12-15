@@ -83,6 +83,17 @@ internal fun SettingsUiRegistryBuilder.registerAppearanceSettings(host: SharedSe
         subtitle = stringResource(Res.string.settings_appearance_overview),
     ) {
         group("theme", stringResource(Res.string.appearance_theme)) {
+            host.appearanceExtraActions.forEach { hostAction ->
+                action(
+                    id = hostAction.id,
+                    title = hostAction.title,
+                    description = hostAction.description,
+                    valueLabel = hostAction.valueLabel,
+                    confirmationMessage = hostAction.confirmationMessage,
+                    enabled = hostAction.enabled,
+                    onClick = hostAction.onClick,
+                )
+            }
             choice(
                 id = "themeMode",
                 title = stringResource(Res.string.theme_mode),

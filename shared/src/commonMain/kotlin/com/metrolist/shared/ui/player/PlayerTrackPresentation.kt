@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class PlayerTrackArtwork(
     val url: String?,
@@ -128,7 +129,10 @@ internal fun rememberPlayerTrackPresentation(
                                 .scale(Scale.FILL)
                                 .configurePreparedArtwork()
                                 .build()
-                        val image = (SingletonImageLoader.get(context).execute(request) as? SuccessResult)?.image
+                        val image =
+                            withTimeoutOrNull(650L) {
+                                (SingletonImageLoader.get(context).execute(request) as? SuccessResult)?.image
+                            }
                         PlayerTrackArtwork(url, image, image?.toImageBitmap())
                     }
                 }.onEach { handoff?.expect(it.song?.displayThumbnail) }

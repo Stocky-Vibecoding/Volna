@@ -152,8 +152,6 @@ import androidx.media3.exoplayer.ExoPlayer
 import coil3.compose.AsyncImage as CoilAsyncImage
 import com.metrolist.android.playback.PlayerConnection
 import com.metrolist.android.playback.SmartLoudnessController
-import com.metrolist.android.utils.AppIcon
-import com.metrolist.android.utils.IconUtils
 import com.metrolist.shared.model.SearchFilter
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.settings.Settings
@@ -579,11 +577,13 @@ private fun ServiceOAuthWebViewDialog(
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
                                 databaseEnabled = true
+                                allowFileAccess = false
+                                allowContentAccess = false
                                 javaScriptCanOpenWindowsAutomatically = true
                                 setSupportMultipleWindows(true)
                                 loadWithOverviewMode = true
                                 useWideViewPort = true
-                                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 userAgentString =
                                     if (provider == OAuthProvider.VK) {
                                         VkWebSession.WEB_CHROME_UA
@@ -3282,29 +3282,6 @@ private fun volnaThemePresets(): List<VolnaThemePreset> =
     )
 
 @Composable
-private fun AppIconPreviewBox(
-    icon: AppIcon,
-    modifier: Modifier = Modifier,
-) {
-    Box(modifier = modifier) {
-        icon.previewBackgroundRes?.let { bgRes ->
-            Image(
-                painter = painterResource(bgRes),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        Image(
-            painter = painterResource(icon.previewRes),
-            contentDescription = icon.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
-}
-
-@Composable
 private fun FallbackCoverPreviewImage(
     style: FallbackCoverStyle,
     customBitmap: ImageBitmap?,
@@ -3421,52 +3398,8 @@ fun CustomEngineSettingsContent(
     var showTelegramTracksSheet by remember { mutableStateOf(false) }
     var showLocalBackupSheet by remember { mutableStateOf(false) }
     var showLikeSyncSheet by remember { mutableStateOf(false) }
-    var showFallbackCoverSheet by remember { mutableStateOf(false) }
-    var showAppIconSheet by remember { mutableStateOf(false) }
-    var showThemePresetSheet by remember { mutableStateOf(false) }
-    var isImportingFallbackCover by remember { mutableStateOf(false) }
     var showSettingsUpdateSheet by remember { mutableStateOf(false) }
     var activeOAuthProvider by remember { mutableStateOf<OAuthProvider?>(null) }
-    val fallbackCoverRev by CustomMascotAssets.fallbackCoverRevision.collectAsState()
-    var customCoverPreview by remember { mutableStateOf<ImageBitmap?>(null) }
-
-    LaunchedEffect(fallbackCoverRev) {
-        customCoverPreview =
-            withContext(Dispatchers.IO) {
-                val file = CustomMascotAssets.latestCustomTrackCoverFile(context) ?: return@withContext null
-                runCatching {
-                    val opts =
-                        BitmapFactory.Options().apply {
-                            inJustDecodeBounds = true
-                        }
-                    BitmapFactory.decodeFile(file.absolutePath, opts)
-                    var sample = 1
-                    while (maxOf(opts.outWidth, opts.outHeight) / (sample * 2) >= 320) {
-                        sample *= 2
-                    }
-                    BitmapFactory.decodeFile(
-                        file.absolutePath,
-                        BitmapFactory.Options().apply { inSampleSize = sample },
-                    )?.asImageBitmap()
-                }.getOrNull()
-            }
-    }
-
-    val importFallbackCoverLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
-            isImportingFallbackCover = true
-            scope.launch {
-                val res = CustomMascotAssets.importCustomTrackCover(context, uri)
-                isImportingFallbackCover = false
-                res.onSuccess {
-                    configStore.update { it.copy(fallbackCoverStyle = FallbackCoverStyle.CUSTOM) }
-                    statusMessage = "Своя обложка для треков установлена"
-                }.onFailure { err ->
-                    statusMessage = err.message ?: "Не удалось загрузить обложку"
-                }
-            }
-        }
 
     var importSyncLimit by remember { mutableIntStateOf(100) }
     var importProgressText by remember { mutableStateOf<String?>(null) }
@@ -3970,79 +3903,6 @@ fun CustomEngineSettingsContent(
                             onCheckedChange = { v -> configStore.update { it.copy(mascotEnabled = v) } },
                         ),
                     )
-                    add(
-                        Material3SettingsItem(
-                            icon = MetrolistIcons.Outlined.AutoAwesome,
-                            title = { Text("Обложка для треков без обложки") },
-                            description = { Text(cfg.fallbackCoverStyle.description) },
-                            trailingContent = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    FallbackCoverPreviewImage(
-                                        style = cfg.fallbackCoverStyle,
-                                        customBitmap = customCoverPreview,
-                                        modifier =
-                                            Modifier
-                                                .size(34.dp)
-                                                .clip(RoundedCornerShape(8.dp)),
-                                    )
-                                    ValuePillBadge(cfg.fallbackCoverStyle.label)
-                                }
-                            },
-                            onClick = { showFallbackCoverSheet = true },
-                        ),
-                    )
-                    val selectedAppIcon = AppIcon.fromPreference(Settings.shared.appIcon)
-                    add(
-                        Material3SettingsItem(
-                            icon = MetrolistIcons.Outlined.AutoAwesome,
-                            title = { Text("Иконка приложения") },
-                            description = { Text(selectedAppIcon.description) },
-                            trailingContent = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    AppIconPreviewBox(
-                                        icon = selectedAppIcon,
-                                        modifier =
-                                            Modifier
-                                                .size(34.dp)
-                                                .clip(RoundedCornerShape(9.dp)),
-                                    )
-                                    ValuePillBadge(selectedAppIcon.title)
-                                }
-                            },
-                            onClick = { showAppIconSheet = true },
-                        ),
-                    )
-                    val adaptiveColorsOn = Settings.shared.materialYouEnabled && Settings.shared.dynamicTheme
-                    val amoledOn = Settings.shared.themeMode == ThemeMode.PURE_BLACK
-                    val themeSummaryBadge =
-                        when {
-                            adaptiveColorsOn && amoledOn -> "AMOLED • Авто"
-                            adaptiveColorsOn -> "Под обложку"
-                            amoledOn -> "AMOLED"
-                            else -> "Фикс. тема"
-                        }
-                    val themeSummaryDesc =
-                        when {
-                            adaptiveColorsOn && amoledOn -> "Чёрный AMOLED-фон и адаптивные цвета под обложку"
-                            adaptiveColorsOn -> "Интерфейс подстраивается под цвета обложки трека"
-                            amoledOn -> "Чистый чёрный #000000 с фиксированным акцентом"
-                            else -> "Фиксированная цветовая тема без скачков под обложку"
-                        }
-                    add(
-                        Material3SettingsItem(
-                            icon = MetrolistIcons.Outlined.Tune,
-                            title = { Text("Тема и цвета (AMOLED)") },
-                            description = { Text(themeSummaryDesc) },
-                            trailingContent = { ValuePillBadge(themeSummaryBadge) },
-                            onClick = { showThemePresetSheet = true },
-                        ),
-                    )
                 },
         )
         }
@@ -4147,48 +4007,6 @@ fun CustomEngineSettingsContent(
                         onClick = { showTelegramBackupSheet = true },
                     ),
                     Material3SettingsItem(
-                        icon = MetrolistIcons.Outlined.Download,
-                        title = { Text("Треки из «Избранного» TG") },
-                        description = {
-                            Text(
-                                if (isTgLinked) {
-                                    "Импорт аудиофайлов и ремиксов из Telegram прямо в лайки"
-                                } else {
-                                    "Подключи Telegram выше, чтобы импортировать свои треки"
-                                },
-                            )
-                        },
-                        trailingContent = { ValuePillBadge(if (isTgLinked) "Открыть" else "Войти") },
-                        onClick = {
-                            if (isTgLinked) {
-                                showTelegramTracksSheet = true
-                            } else {
-                                showTelegramBackupSheet = true
-                            }
-                        },
-                    ),
-                    Material3SettingsItem(
-                        icon = MetrolistIcons.Outlined.Download,
-                        title = { Text("Треки из «Избранного» TG") },
-                        description = {
-                            Text(
-                                if (isTgLinked) {
-                                    "Импорт аудиофайлов и ремиксов из Telegram прямо в лайки"
-                                } else {
-                                    "Подключи Telegram выше, чтобы импортировать свои треки"
-                                },
-                            )
-                        },
-                        trailingContent = { ValuePillBadge(if (isTgLinked) "Открыть" else "Войти") },
-                        onClick = {
-                            if (isTgLinked) {
-                                showTelegramTracksSheet = true
-                            } else {
-                                showTelegramBackupSheet = true
-                            }
-                        },
-                    ),
-                    Material3SettingsItem(
                         icon = MetrolistIcons.Outlined.Backup,
                         title = { Text("Локальный бэкап (.json)") },
                         description = { Text(localBackupDesc) },
@@ -4230,561 +4048,6 @@ fun CustomEngineSettingsContent(
                     ),
                 ),
         )
-        }
-    }
-
-    if (showFallbackCoverSheet) {
-        val sheetState =
-            rememberModalSheetState(
-                initialValue = SheetValue.Hidden,
-                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-            )
-        val builtInStyles =
-            remember {
-                listOf(
-                    FallbackCoverStyle.VOLNA,
-                    FallbackCoverStyle.MASCOT,
-                    FallbackCoverStyle.VINYL,
-                    FallbackCoverStyle.CASSETTE,
-                    FallbackCoverStyle.SPECTRUM,
-                    FallbackCoverStyle.MINIMAL,
-                )
-            }
-        AdaptiveModalBottomSheet(
-            onDismissRequest = { if (!isImportingFallbackCover) showFallbackCoverSheet = false },
-            sheetState = sheetState,
-        ) {
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = "Обложка для треков без обложки",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "Показывается у треков, для которых сервис не отдал обложку (например, ремиксы из Telegram или VK).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                builtInStyles.chunked(2).forEach { rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        rowItems.forEach { style ->
-                            val selected = cfg.fallbackCoverStyle == style
-                            Surface(
-                                onClick = {
-                                    configStore.update { it.copy(fallbackCoverStyle = style) }
-                                    statusMessage = "Обложка: ${style.label}"
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                color =
-                                    if (selected) {
-                                        MaterialTheme.colorScheme.secondaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    },
-                                border =
-                                    if (selected) {
-                                        BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-                                    } else {
-                                        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                                    },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Box(
-                                        modifier =
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .aspectRatio(1f)
-                                                .clip(RoundedCornerShape(12.dp)),
-                                    ) {
-                                        FallbackCoverPreviewImage(
-                                            style = style,
-                                            customBitmap = null,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                        if (selected) {
-                                            Surface(
-                                                shape = RoundedCornerShape(999.dp),
-                                                color = MaterialTheme.colorScheme.primary,
-                                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
-                                            ) {
-                                                Text(
-                                                    text = "✓",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = style.label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        color =
-                                            if (selected) {
-                                                MaterialTheme.colorScheme.onSecondaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
-                                            },
-                                    )
-                                }
-                            }
-                        }
-                        if (rowItems.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-
-                // Пользовательская обложка из галереи
-                val customSelected = cfg.fallbackCoverStyle == FallbackCoverStyle.CUSTOM
-                val hasCustomImg = customCoverPreview != null
-                Surface(
-                    onClick = {
-                        if (hasCustomImg) {
-                            configStore.update { it.copy(fallbackCoverStyle = FallbackCoverStyle.CUSTOM) }
-                            statusMessage = "Обложка: ${FallbackCoverStyle.CUSTOM.label}"
-                        } else if (!isImportingFallbackCover) {
-                            importFallbackCoverLauncher.launch(arrayOf("image/*"))
-                        }
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    color =
-                        if (customSelected) {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                    border =
-                        if (customSelected) {
-                            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-                        } else {
-                            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                        },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier =
-                                Modifier
-                                    .size(54.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                        ) {
-                            if (customCoverPreview != null) {
-                                Image(
-                                    bitmap = customCoverPreview!!,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = MetrolistIcons.Filled.Add,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            }
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = FallbackCoverStyle.CUSTOM.label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color =
-                                    if (customSelected) {
-                                        MaterialTheme.colorScheme.onSecondaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                            )
-                            Text(
-                                text =
-                                    if (hasCustomImg) {
-                                        if (customSelected) "Активна • можно заменить фото" else "Нажми, чтобы включить"
-                                    } else {
-                                        "Выбрать любую картинку с устройства"
-                                    },
-                                style = MaterialTheme.typography.bodySmall,
-                                color =
-                                    if (customSelected) {
-                                        MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                            )
-                        }
-                        FilledTonalButton(
-                            enabled = !isImportingFallbackCover,
-                            onClick = { importFallbackCoverLauncher.launch(arrayOf("image/*")) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text =
-                                    when {
-                                        isImportingFallbackCover -> "Загрузка…"
-                                        hasCustomImg -> "Заменить"
-                                        else -> "Выбрать"
-                                    },
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-            }
-        }
-    }
-
-    if (showAppIconSheet) {
-        val sheetState =
-            rememberModalSheetState(
-                initialValue = SheetValue.Hidden,
-                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-            )
-        val currentIcon = AppIcon.fromPreference(Settings.shared.appIcon)
-        AdaptiveModalBottomSheet(
-            onDismissRequest = { showAppIconSheet = false },
-            sheetState = sheetState,
-        ) {
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = "Иконка приложения",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "Выбери стиль значка Volna на рабочем столе. Лаунчер обновит иконку за 1–2 секунды.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                AppIcon.entries.chunked(2).forEach { rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        rowItems.forEach { icon ->
-                            val selected = currentIcon == icon
-                            Surface(
-                                onClick = {
-                                    Settings.shared.appIcon = icon.name
-                                    IconUtils.setIcon(context, icon)
-                                    statusMessage = "Иконка приложения: ${icon.title}"
-                                    showAppIconSheet = false
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                color =
-                                    if (selected) {
-                                        MaterialTheme.colorScheme.secondaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    },
-                                border =
-                                    if (selected) {
-                                        BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-                                    } else {
-                                        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                                    },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(10.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Box(
-                                        modifier =
-                                            Modifier
-                                                .size(76.dp)
-                                                .clip(RoundedCornerShape(20.dp)),
-                                    ) {
-                                        AppIconPreviewBox(
-                                            icon = icon,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                        if (selected) {
-                                            Surface(
-                                                shape = RoundedCornerShape(999.dp),
-                                                color = MaterialTheme.colorScheme.primary,
-                                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
-                                            ) {
-                                                Text(
-                                                    text = "✓",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = icon.title,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        color =
-                                            if (selected) {
-                                                MaterialTheme.colorScheme.onSecondaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
-                                            },
-                                    )
-                                }
-                            }
-                        }
-                        if (rowItems.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-            }
-        }
-    }
-
-    if (showThemePresetSheet) {
-        val sheetState =
-            rememberModalSheetState(
-                initialValue = SheetValue.Hidden,
-                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-            )
-        val settings = Settings.shared
-        val adaptiveEnabled = settings.materialYouEnabled && settings.dynamicTheme
-        val pureBlackEnabled = settings.themeMode == ThemeMode.PURE_BLACK
-        val currentSeedColor = parseThemeSeedColor(settings.selectedThemeColor)
-        val presets = remember { volnaThemePresets() }
-
-        AdaptiveModalBottomSheet(
-            onDismissRequest = { showThemePresetSheet = false },
-            sheetState = sheetState,
-        ) {
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = "Тема и цвета интерфейса",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "Можно отключить адаптивные цвета под обложку и зафиксировать одну постоянную тему — в том числе чистый чёрный AMOLED.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "Адаптивные цвета (под обложку)",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "Если выключить — цвета интерфейса остаются постоянными",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        ExpressiveSwitch(
-                            checked = adaptiveEnabled,
-                            onCheckedChange = { enabled ->
-                                settings.materialYouEnabled = enabled
-                                settings.dynamicTheme = enabled
-                                if (enabled && settings.themePaletteStyle == ThemePaletteStyle.MONOCHROME) {
-                                    settings.themePaletteStyle = ThemePaletteStyle.TONAL_SPOT
-                                }
-                                if (!enabled && settings.selectedThemeColor == 0L) {
-                                    settings.selectedThemeColor = Color(0xFF38BDF8).value.toLong()
-                                }
-                            },
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "Чистый чёрный AMOLED (#000000)",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "Абсолютно чёрный фон экономит заряд OLED-экрана",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        ExpressiveSwitch(
-                            checked = pureBlackEnabled,
-                            onCheckedChange = { on ->
-                                settings.themeMode = if (on) ThemeMode.PURE_BLACK else ThemeMode.DARK
-                            },
-                        )
-                    }
-                }
-
-                Text(
-                    text = "Готовые фиксированные темы",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                presets.chunked(2).forEach { rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        rowItems.forEach { preset ->
-                            val isSelected =
-                                !adaptiveEnabled &&
-                                    settings.themeMode == preset.themeMode &&
-                                    settings.themePaletteStyle == preset.paletteStyle &&
-                                    currentSeedColor == preset.seedColor
-                            Surface(
-                                onClick = {
-                                    settings.materialYouEnabled = false
-                                    settings.dynamicTheme = false
-                                    settings.themeMode = preset.themeMode
-                                    settings.themePaletteStyle = preset.paletteStyle
-                                    settings.selectedThemeColor = preset.seedColor.value.toLong()
-                                    statusMessage = "Тема: ${preset.title}"
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                color =
-                                    if (isSelected) {
-                                        MaterialTheme.colorScheme.secondaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    },
-                                border =
-                                    if (isSelected) {
-                                        BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-                                    } else {
-                                        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                                    },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier =
-                                            Modifier
-                                                .size(34.dp)
-                                                .clip(CircleShape)
-                                                .background(preset.previewSurface),
-                                    ) {
-                                        Box(
-                                            modifier =
-                                                Modifier
-                                                    .size(16.dp)
-                                                    .clip(CircleShape)
-                                                    .background(preset.previewAccent),
-                                        )
-                                    }
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(1.dp),
-                                    ) {
-                                        Text(
-                                            text = preset.title,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            color =
-                                                if (isSelected) {
-                                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                },
-                                        )
-                                        Text(
-                                            text = preset.subtitle,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            color =
-                                                if (isSelected) {
-                                                    MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        if (rowItems.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-            }
         }
     }
 
@@ -5160,7 +4423,6 @@ fun CustomEngineSettingsContent(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val yandexConnected = yandexInput.isNotBlank()
                     val vkConnected = vkInput.isNotBlank()
-                    val tgConnected = tgProfile != null || cfg.telegramUserId != 0L || tgAuthState is TelegramAuthUiState.Authorized
                     val importSources =
                         listOf(
                             Triple("Я.Музыка", yandexConnected) {
@@ -5177,10 +4439,6 @@ fun CustomEngineSettingsContent(
                                 launchLibraryImport("Запускаю импорт из YouTube…") { limit, progress ->
                                     catalogProvider.importYouTubeLikes(limit, progress)
                                 }
-                            },
-                            Triple("Избранное TG", tgConnected) {
-                                showImportSheet = false
-                                showTelegramTracksSheet = true
                             },
                         )
                     importSources.forEach { (label, connected, onImportClick) ->
@@ -6116,6 +5374,499 @@ fun CustomEngineSettingsContent(
 }
 
 @Composable
+fun VolnaFallbackCoverModalSheet(
+    configStore: CustomConfigStore,
+    onDismiss: () -> Unit,
+    onStatusMessage: (String) -> Unit = {},
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val cfg by configStore.config.collectAsState()
+    val fallbackCoverRev by CustomMascotAssets.fallbackCoverRevision.collectAsState()
+    var customCoverPreview by remember { mutableStateOf<ImageBitmap?>(null) }
+    var isImportingFallbackCover by remember { mutableStateOf(false) }
+
+    LaunchedEffect(fallbackCoverRev) {
+        customCoverPreview =
+            withContext(Dispatchers.IO) {
+                val file = CustomMascotAssets.latestCustomTrackCoverFile(context) ?: return@withContext null
+                runCatching {
+                    val opts =
+                        BitmapFactory.Options().apply {
+                            inJustDecodeBounds = true
+                        }
+                    BitmapFactory.decodeFile(file.absolutePath, opts)
+                    var sample = 1
+                    while (maxOf(opts.outWidth, opts.outHeight) / (sample * 2) >= 320) {
+                        sample *= 2
+                    }
+                    BitmapFactory.decodeFile(
+                        file.absolutePath,
+                        BitmapFactory.Options().apply { inSampleSize = sample },
+                    )?.asImageBitmap()
+                }.getOrNull()
+            }
+    }
+
+    val importFallbackCoverLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            isImportingFallbackCover = true
+            scope.launch {
+                val res = CustomMascotAssets.importCustomTrackCover(context, uri)
+                isImportingFallbackCover = false
+                res.onSuccess {
+                    configStore.update { it.copy(fallbackCoverStyle = FallbackCoverStyle.CUSTOM) }
+                    onStatusMessage("Своя обложка для треков установлена")
+                }.onFailure { err ->
+                    onStatusMessage(err.message ?: "Не удалось загрузить обложку")
+                }
+            }
+        }
+
+    val sheetState =
+        rememberModalSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        )
+    val builtInStyles =
+        remember {
+            listOf(
+                FallbackCoverStyle.VOLNA,
+                FallbackCoverStyle.MASCOT,
+                FallbackCoverStyle.VINYL,
+                FallbackCoverStyle.CASSETTE,
+                FallbackCoverStyle.SPECTRUM,
+                FallbackCoverStyle.MINIMAL,
+            )
+        }
+    AdaptiveModalBottomSheet(
+        onDismissRequest = { if (!isImportingFallbackCover) onDismiss() },
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Обложка для треков без обложки",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Показывается у треков, для которых сервис не отдал обложку (например, ремиксы из Telegram или VK).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            builtInStyles.chunked(2).forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    rowItems.forEach { style ->
+                        val selected = cfg.fallbackCoverStyle == style
+                        Surface(
+                            onClick = {
+                                configStore.update { it.copy(fallbackCoverStyle = style) }
+                                onStatusMessage("Обложка: ${style.label}")
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            color =
+                                if (selected) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                            border =
+                                if (selected) {
+                                    BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                                } else {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(12.dp)),
+                                ) {
+                                    FallbackCoverPreviewImage(
+                                        style = style,
+                                        customBitmap = null,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    if (selected) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                                        ) {
+                                            Text(
+                                                text = "✓",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = style.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color =
+                                        if (selected) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                )
+                            }
+                        }
+                    }
+                    if (rowItems.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+
+            val customSelected = cfg.fallbackCoverStyle == FallbackCoverStyle.CUSTOM
+            val hasCustomImg = customCoverPreview != null
+            Surface(
+                onClick = {
+                    if (hasCustomImg) {
+                        configStore.update { it.copy(fallbackCoverStyle = FallbackCoverStyle.CUSTOM) }
+                        onStatusMessage("Обложка: ${FallbackCoverStyle.CUSTOM.label}")
+                    } else if (!isImportingFallbackCover) {
+                        importFallbackCoverLauncher.launch(arrayOf("image/*"))
+                    }
+                },
+                shape = RoundedCornerShape(16.dp),
+                color =
+                    if (customSelected) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                border =
+                    if (customSelected) {
+                        BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                    } else {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier =
+                            Modifier
+                                .size(54.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                    ) {
+                        if (customCoverPreview != null) {
+                            Image(
+                                bitmap = customCoverPreview!!,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = MetrolistIcons.Filled.Add,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = FallbackCoverStyle.CUSTOM.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color =
+                                if (customSelected) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                        )
+                        Text(
+                            text =
+                                if (hasCustomImg) {
+                                    if (customSelected) "Активна • можно заменить фото" else "Нажми, чтобы включить"
+                                } else {
+                                    "Выбрать любую картинку с устройства"
+                                },
+                            style = MaterialTheme.typography.bodySmall,
+                            color =
+                                if (customSelected) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                        )
+                    }
+                    FilledTonalButton(
+                        enabled = !isImportingFallbackCover,
+                        onClick = { importFallbackCoverLauncher.launch(arrayOf("image/*")) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text =
+                                when {
+                                    isImportingFallbackCover -> "Загрузка…"
+                                    hasCustomImg -> "Заменить"
+                                    else -> "Выбрать"
+                                },
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+    }
+}
+
+@Composable
+fun VolnaThemePresetModalSheet(
+    onDismiss: () -> Unit,
+    onStatusMessage: (String) -> Unit = {},
+) {
+    val sheetState =
+        rememberModalSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        )
+    val settings = Settings.shared
+    val adaptiveEnabled = settings.materialYouEnabled && settings.dynamicTheme
+    val pureBlackEnabled = settings.themeMode == ThemeMode.PURE_BLACK
+    val currentSeedColor = parseThemeSeedColor(settings.selectedThemeColor)
+    val presets = remember { volnaThemePresets() }
+
+    AdaptiveModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Темы Volna и AMOLED",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Можно отключить адаптивные цвета под обложку и зафиксировать одну постоянную тему — в том числе чистый чёрный AMOLED.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Адаптивные цвета (под обложку)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Если выключить — цвета интерфейса остаются постоянными",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    ExpressiveSwitch(
+                        checked = adaptiveEnabled,
+                        onCheckedChange = { enabled ->
+                            settings.materialYouEnabled = enabled
+                            settings.dynamicTheme = enabled
+                            if (enabled && settings.themePaletteStyle == ThemePaletteStyle.MONOCHROME) {
+                                settings.themePaletteStyle = ThemePaletteStyle.TONAL_SPOT
+                            }
+                            if (!enabled && settings.selectedThemeColor == 0L) {
+                                settings.selectedThemeColor = Color(0xFF38BDF8).value.toLong()
+                            }
+                        },
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Чистый чёрный AMOLED (#000000)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Абсолютно чёрный фон экономит заряд OLED-экрана",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    ExpressiveSwitch(
+                        checked = pureBlackEnabled,
+                        onCheckedChange = { on ->
+                            settings.themeMode = if (on) ThemeMode.PURE_BLACK else ThemeMode.DARK
+                        },
+                    )
+                }
+            }
+
+            Text(
+                text = "Готовые фиксированные темы",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            presets.chunked(2).forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    rowItems.forEach { preset ->
+                        val isSelected =
+                            !adaptiveEnabled &&
+                                settings.themeMode == preset.themeMode &&
+                                settings.themePaletteStyle == preset.paletteStyle &&
+                                currentSeedColor == preset.seedColor
+                        Surface(
+                            onClick = {
+                                settings.materialYouEnabled = false
+                                settings.dynamicTheme = false
+                                settings.themeMode = preset.themeMode
+                                settings.themePaletteStyle = preset.paletteStyle
+                                settings.selectedThemeColor = preset.seedColor.value.toLong()
+                                onStatusMessage("Тема: ${preset.title}")
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            color =
+                                if (isSelected) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                            border =
+                                if (isSelected) {
+                                    BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                                } else {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier =
+                                        Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(preset.previewSurface),
+                                ) {
+                                    Box(
+                                        modifier =
+                                            Modifier
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                                .background(preset.previewAccent),
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                ) {
+                                    Text(
+                                        text = preset.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color =
+                                            if (isSelected) {
+                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                    )
+                                    Text(
+                                        text = preset.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color =
+                                            if (isSelected) {
+                                                MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (rowItems.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+    }
+}
+
+@Composable
 fun TelegramSavedTracksModalSheet(
     configStore: CustomConfigStore,
     onDismiss: () -> Unit,
@@ -6557,6 +6308,9 @@ private fun GeminiApiKeyWebViewDialog(
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
                                 databaseEnabled = true
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 useWideViewPort = true
                                 loadWithOverviewMode = true
                                 javaScriptCanOpenWindowsAutomatically = true

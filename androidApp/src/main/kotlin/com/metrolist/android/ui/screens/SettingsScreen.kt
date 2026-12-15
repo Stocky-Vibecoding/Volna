@@ -42,6 +42,8 @@ import com.metrolist.android.custom.CustomMediaCacheManager
 import com.metrolist.android.custom.CustomSettingsSection
 import com.metrolist.android.custom.GeminiClient
 import com.metrolist.android.custom.VkMusicProvider
+import com.metrolist.android.custom.VolnaFallbackCoverModalSheet
+import com.metrolist.android.custom.VolnaThemePresetModalSheet
 import com.metrolist.android.custom.YandexMusicProvider
 import com.metrolist.android.extensions.findActivity
 import com.metrolist.android.locale.AppLocale
@@ -81,6 +83,7 @@ import com.metrolist.shared.generated.resources.device_language
 import com.metrolist.shared.generated.resources.search_history_removal_failed
 import com.metrolist.shared.generated.resources.settings_storage_summary
 import com.metrolist.shared.settings.FontOption
+import com.metrolist.shared.settings.ThemeMode
 import com.metrolist.shared.state.GlobalYouTube
 import com.metrolist.shared.state.applyContentRegion
 import com.metrolist.shared.state.contentCountryCodes
@@ -119,6 +122,8 @@ fun SettingsScreen(
 ) {
     val pageViewModels = rememberViewModelStoreProvider()
     var currentPage by remember { mutableStateOf<SettingsPageId?>(null) }
+    var showVolnaThemeSheet by remember { mutableStateOf(false) }
+    var showVolnaFallbackCoverSheet by remember { mutableStateOf(false) }
     val formatFileSize = rememberFileSizeFormatter()
     val context = LocalContext.current
     val navigator = LocalNavigator.current
@@ -434,6 +439,7 @@ fun SettingsScreen(
                                 val icon = AppIcon.fromPreference(selected)
                                 SharedPreferences.shared.appIcon = icon.name
                                 IconUtils.setIcon(context, icon)
+                                Toast.makeText(context, "Иконка приложения: ${icon.title}", Toast.LENGTH_SHORT).show()
                             }
 
                             SettingsHostChoice.ARTIST_ICON_SOURCE,
@@ -452,6 +458,41 @@ fun SettingsScreen(
                     },
                     fontPrimaryActions = fontPrimaryActions,
                     fontDownloadActions = fontDownloadActions,
+                    appearanceExtraActions =
+                        run {
+                            val adaptiveOn = SharedPreferences.shared.materialYouEnabled && SharedPreferences.shared.dynamicTheme
+                            val amoledOn = SharedPreferences.shared.themeMode == ThemeMode.PURE_BLACK
+                            val themeBadge =
+                                when {
+                                    adaptiveOn && amoledOn -> "AMOLED • Авто"
+                                    adaptiveOn -> "Под обложку"
+                                    amoledOn -> "AMOLED"
+                                    else -> "Фикс. тема"
+                                }
+                            val themeDesc =
+                                when {
+                                    adaptiveOn && amoledOn -> "Чёрный AMOLED-фон и адаптивные цвета под обложку"
+                                    adaptiveOn -> "Интерфейс подстраивается под цвета обложки трека"
+                                    amoledOn -> "Чистый чёрный #000000 с фиксированным акцентом"
+                                    else -> "Фиксированная цветовая тема без скачков под обложку"
+                                }
+                            listOf(
+                                SettingsHostAction(
+                                    id = "volnaThemePresets",
+                                    title = "Темы Volna и AMOLED",
+                                    description = themeDesc,
+                                    valueLabel = themeBadge,
+                                    onClick = { showVolnaThemeSheet = true },
+                                ),
+                                SettingsHostAction(
+                                    id = "volnaFallbackCover",
+                                    title = "Обложка для треков без обложки",
+                                    description = customCfg.fallbackCoverStyle.description,
+                                    valueLabel = customCfg.fallbackCoverStyle.label,
+                                    onClick = { showVolnaFallbackCoverSheet = true },
+                                ),
+                            )
+                        },
                     onClearSearchHistory = searchViewModel.shared::clearSearchHistory,
                     onOpenPage = {},
                     pageContent = { page, onBack, onNavigate ->
@@ -558,6 +599,20 @@ fun SettingsScreen(
                 ),
             modifier = Modifier.fillMaxSize(),
         )
+
+        if (showVolnaThemeSheet) {
+            VolnaThemePresetModalSheet(
+                onDismiss = { showVolnaThemeSheet = false },
+                onStatusMessage = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+            )
+        }
+        if (showVolnaFallbackCoverSheet) {
+            VolnaFallbackCoverModalSheet(
+                configStore = customConfigStore,
+                onDismiss = { showVolnaFallbackCoverSheet = false },
+                onStatusMessage = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+            )
+        }
     }
 }
 
