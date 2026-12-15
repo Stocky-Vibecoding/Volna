@@ -3892,7 +3892,7 @@ fun CustomEngineSettingsContent(
                         customSwitchItem(
                             icon = MetrolistIcons.Rounded.Shuffle,
                             title = "Авторазворот волны",
-                            description = "На 3 скипах плавно докручивает подачу внутри жанра, на 5 — меняет срез • двойной тап по маскоту — ручной разворот",
+                            description = "Меняет жанр после 5 быстрых скипов подряд • мягкая докрутка на 3 скипах и двойной тап по маскоту работают всегда",
                             checked = cfg.waveAutoPivotEnabled,
                             onCheckedChange = { v -> configStore.update { it.copy(waveAutoPivotEnabled = v) } },
                         ),

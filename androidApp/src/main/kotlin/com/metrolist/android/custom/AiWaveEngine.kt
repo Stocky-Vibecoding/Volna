@@ -574,12 +574,20 @@ class AiWaveEngine(
                 }
             configStore.recordArtistReaction(artist = artist, reaction = reaction)
             val cfgNow = configStore.current
+            val reachedSoftNudgeThreshold =
+                if (cfgNow.waveAutoPivotEnabled) {
+                    consecutiveQuickSkips in SOFT_NUDGE_SKIP_THRESHOLD until AUTO_PIVOT_SKIP_THRESHOLD
+                } else {
+                    consecutiveQuickSkips >= SOFT_NUDGE_SKIP_THRESHOLD
+                }
             val canSoftNudgeNow =
-                cfgNow.waveAutoPivotEnabled &&
-                    consecutiveQuickSkips in SOFT_NUDGE_SKIP_THRESHOLD until AUTO_PIVOT_SKIP_THRESHOLD &&
+                reachedSoftNudgeThreshold &&
                     (now - lastSoftNudgeMs) >= SOFT_NUDGE_COOLDOWN_MS
             if (canSoftNudgeNow) {
                 lastSoftNudgeMs = now
+                if (!cfgNow.waveAutoPivotEnabled) {
+                    consecutiveQuickSkips = 0
+                }
                 onRequestReactiveTailRefresh?.invoke(true)
             } else if (cfgNow.waveSource == WaveSource.YANDEX && consecutiveQuickSkips == 2) {
                 onRequestReactiveTailRefresh?.invoke(true)
