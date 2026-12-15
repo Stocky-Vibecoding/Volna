@@ -48,7 +48,19 @@ object CustomMascotAssets {
         private set
 
     @Volatile
+    var fallAsleepVideoResId: Int = 0
+        private set
+
+    @Volatile
     var fallbackCoverUri: String? = null
+        private set
+
+    @Volatile
+    var legacyGirlCoverUri: String? = null
+        private set
+
+    @Volatile
+    var appPackageName: String = ""
         private set
 
     @Volatile
@@ -59,20 +71,31 @@ object CustomMascotAssets {
         get() = sleepResId != 0 || awakeResId != 0
 
     val hasVideoMascot: Boolean
-        get() = sleepVideoResId != 0 || awakeVideoResId != 0 || wakeVideoResId != 0
+        get() = sleepVideoResId != 0 || awakeVideoResId != 0 || wakeVideoResId != 0 || fallAsleepVideoResId != 0
+
+    fun isFallbackCoverUri(uri: String?): Boolean {
+        val clean = uri?.trim().orEmpty()
+        if (clean.isBlank()) return false
+        if (clean == fallbackCoverUri || clean == legacyGirlCoverUri) return true
+        val pkg = appPackageName
+        return pkg.isNotBlank() && clean.startsWith("android.resource://$pkg/")
+    }
 
     fun init(appContext: Context) {
         val pkg = appContext.packageName
+        appPackageName = pkg
         val res = appContext.resources
         val girlId = res.getIdentifier("mascot_girl", "drawable", pkg)
         drawableResId = girlId
+        legacyGirlCoverUri = if (girlId != 0) "android.resource://$pkg/$girlId" else null
         sleepResId = res.getIdentifier("mascot_sleep", "drawable", pkg)
         awakeResId = res.getIdentifier("mascot_awake", "drawable", pkg)
         vibeResId = res.getIdentifier("mascot_vibe", "drawable", pkg)
         sleepVideoResId = res.getIdentifier("mascot_sleep", "raw", pkg)
         wakeVideoResId = res.getIdentifier("mascot_wake", "raw", pkg)
         awakeVideoResId = res.getIdentifier("mascot_awake", "raw", pkg)
-        val customTrackCoverId = res.getIdentifier("volna_track_cover", "drawable", pkg)
+        fallAsleepVideoResId = res.getIdentifier("mascot_fall_asleep", "raw", pkg)
+        val customTrackCoverId = com.metrolist.android.R.drawable.volna_track_cover
         val fallbackId = if (customTrackCoverId != 0) customTrackCoverId else girlId
         val fallback = if (fallbackId != 0) "android.resource://$pkg/$fallbackId" else null
         fallbackCoverUri = fallback
@@ -500,7 +523,7 @@ class CustomConfigStore(
     ) {
         val tKey = buildTrackKey(artist, title)
         val aKey = buildArtistKey(artist)
-        val cleanThumb = thumbnail?.trim()?.takeIf { it.isNotBlank() && it != CustomMascotAssets.fallbackCoverUri }
+        val cleanThumb = thumbnail?.trim()?.takeIf { it.isNotBlank() && !CustomMascotAssets.isFallbackCoverUri(it) }
         val now = System.currentTimeMillis()
         update { cfg ->
             val nextDisliked =
@@ -869,10 +892,16 @@ class CustomConfigStore(
         title: String,
     ) {
         update { cfg ->
+            val cleanId = songId.trim()
+            val hasExactIdMatch = cleanId.isNotBlank() && cfg.likedTracksBackup.any { it.id == cleanId }
             val nextLiked =
-                cfg.likedTracksBackup.filterNot {
-                    (songId.isNotBlank() && it.id == songId) ||
-                        (it.artist.equals(artist, ignoreCase = true) && it.title.equals(title, ignoreCase = true))
+                if (hasExactIdMatch) {
+                    // Удаляем строго выбранный трек по ID, не затирая возможный дубль с другим ID
+                    cfg.likedTracksBackup.filterNot { it.id == cleanId }
+                } else {
+                    cfg.likedTracksBackup.filterNot {
+                        it.artist.equals(artist, ignoreCase = true) && it.title.equals(title, ignoreCase = true)
+                    }
                 }
             cfg.copy(likedTracksBackup = nextLiked)
         }

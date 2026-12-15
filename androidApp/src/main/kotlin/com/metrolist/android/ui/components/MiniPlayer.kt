@@ -955,7 +955,7 @@ private fun MiniPlayerContent(
             },
             actions = {
                 MiniPlayerActions(
-                    isLiked = SongLikeState.isLiked(currentSong.id),
+                    isLiked = SongLikeState.isSongLiked(currentSong),
                     isArtistSubscribed = isArtistSubscribed,
                     onAddToPlaylist = onAddToPlaylist,
                     onLike = { onLike(currentSong.id) },
@@ -1048,7 +1048,7 @@ private fun ModernMiniPlayerContent(
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
 
-    val isLiked = SongLikeState.isLiked(currentSong.id)
+    val isLiked = SongLikeState.isSongLiked(currentSong)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,

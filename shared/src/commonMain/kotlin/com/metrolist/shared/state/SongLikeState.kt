@@ -341,6 +341,87 @@ object SongLikeState {
 
     fun isLiked(songId: String): Boolean = songId.isNotBlank() && (songId in likedSongIds || remotePreview?.containsKey(songId) == true)
 
+    fun isSongLiked(song: SongItem): Boolean = findMatchingLikedSong(song) != null
+
+    /**
+     * Находит трек в «Мне нравится»: сначала по точному ID, а затем — по нормализованному
+     * названию + совпадению версии (оригинал ≠ remix/slowed/live/acoustic) + пересечению артистов
+     * (например, «PROOVY» и «PROOVY, КлоуКома» для одного и того же трека).
+     */
+    fun findMatchingLikedSong(song: SongItem): SongItem? {
+        if (song.id.isNotBlank()) {
+            likedSongsForDisplay.firstOrNull { it.id == song.id }?.let { return it }
+            if (isLiked(song.id)) return song
+        }
+        val targetTitle = normalizeLikeTitle(song.title)
+        if (targetTitle.length < 2) return null
+        val targetVersionTags = extractLikeVersionTags(song.title)
+        val targetArtists = extractLikeArtistSet(song)
+        if (targetArtists.isEmpty()) return null
+        val targetDur = song.duration?.takeIf { it > 0L }
+
+        return likedSongsForDisplay.firstOrNull { cand ->
+            val candTitle = normalizeLikeTitle(cand.title)
+            if (candTitle != targetTitle) return@firstOrNull false
+            if (extractLikeVersionTags(cand.title) != targetVersionTags) return@firstOrNull false
+            val candArtists = extractLikeArtistSet(cand)
+            if (candArtists.isEmpty() || candArtists.none { it in targetArtists }) return@firstOrNull false
+            val candDur = cand.duration?.takeIf { it > 0L }
+            if (targetDur != null && candDur != null && kotlin.math.abs(targetDur - candDur) > 14L) {
+                return@firstOrNull false
+            }
+            true
+        }
+    }
+
+    private fun normalizeLikeTitle(raw: String): String =
+        raw
+            .lowercase()
+            .replace('ё', 'е')
+            .replace(LIKE_BRACKET_META_REGEX, " ")
+            .replace(LIKE_FEAT_SUFFIX_REGEX, " ")
+            .replace(LIKE_NON_ALNUM_REGEX, " ")
+            .replace(LIKE_SPACES_REGEX, " ")
+            .trim()
+
+    private fun extractLikeVersionTags(raw: String): Set<String> {
+        val lower = raw.lowercase().replace('ё', 'е')
+        val tags = HashSet<String>()
+        if (lower.contains("remix") || lower.contains("ремикс") || lower.contains("rmx")) tags.add("remix")
+        if (lower.contains("slowed") || lower.contains("slow")) tags.add("slowed")
+        if (lower.contains("sped up") || lower.contains("speed up") || lower.contains("nightcore")) tags.add("spedup")
+        if (lower.contains("acoustic") || lower.contains("акустик")) tags.add("acoustic")
+        if (lower.contains("live") || lower.contains("лайв") || lower.contains("концерт")) tags.add("live")
+        if (lower.contains("instrumental") || lower.contains("инструментал") || lower.contains("minus") || lower.contains("karaoke")) {
+            tags.add("instrumental")
+        }
+        if (lower.contains("cover") || lower.contains("кавер")) tags.add("cover")
+        if (lower.contains("vip") || lower.contains("bootleg") || lower.contains("edit")) tags.add("edit")
+        if (lower.contains("8d")) tags.add("8d")
+        return tags
+    }
+
+    private fun extractLikeArtistSet(song: SongItem): Set<String> {
+        val result = HashSet<String>()
+        song.artists.forEach { artist ->
+            artist.name
+                .lowercase()
+                .replace('ё', 'е')
+                .split(LIKE_ARTIST_SPLIT_REGEX)
+                .map { it.replace(LIKE_NON_ALNUM_REGEX, " ").replace(LIKE_SPACES_REGEX, " ").trim() }
+                .filter { it.length >= 2 }
+                .forEach(result::add)
+        }
+        return result
+    }
+
+    private val LIKE_BRACKET_META_REGEX =
+        Regex("""[\(\[\{][^\)\]\}]*(feat\.?|ft\.?|prod\.?|official|video|audio|lyrics|visualizer|hq|hd)[^\)\]\}]*[\)\]\}]""")
+    private val LIKE_FEAT_SUFFIX_REGEX = Regex("""\s+(feat\.?|ft\.?|при уч\.?)\s+.*$""")
+    private val LIKE_ARTIST_SPLIT_REGEX = Regex("""\s*(?:,|&|;|/|\bfeat\.?\b|\bft\.?\b|\band\b|\bи\b|\bx\b|×)\s*""")
+    private val LIKE_NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}\s]""")
+    private val LIKE_SPACES_REGEX = Regex("""\s+""")
+
     fun isDisliked(songId: String): Boolean = songId.isNotBlank() && songId in dislikedSongIds
 
     internal fun replaceLikesFromRemote(
@@ -595,21 +676,38 @@ object SongLikeState {
         remoteSyncGate.withLock {
             activateOrderAccount()
             val currentList = _likedSongsFlow.value.toMutableList()
-            val index = currentList.indexOfFirst { it.id == song.id }
-            val liked = !isLiked(song.id)
+            val exactIndex = currentList.indexOfFirst { it.id == song.id }
 
-            if (liked) {
-                currentList.add(0, song)
-                removeDislike(song.id, sync = false)
-            } else if (index >= 0) {
-                currentList.removeAt(index)
+            // 1. Точное совпадение по ID: удаляем СТРОГО этот один элемент (соседний дубль с другим ID не трогаем)
+            if (exactIndex >= 0) {
+                currentList.removeAt(exactIndex)
+                updateLikedSongs(currentList)
+                saveLikedSongs()
+                syncLike(song.id, liked = false)
+                return false
             }
 
+            // 2. Семантический дубль (например, 1 автор vs 2 автора): снимаем лайк с найденного, не создавая дубль
+            val semanticMatch = findMatchingLikedSong(song)
+            if (semanticMatch != null) {
+                val matchIndex = currentList.indexOfFirst { it.id == semanticMatch.id }
+                if (matchIndex >= 0) {
+                    currentList.removeAt(matchIndex)
+                    updateLikedSongs(currentList)
+                    saveLikedSongs()
+                    syncLike(semanticMatch.id, liked = false)
+                    return false
+                }
+            }
+
+            // 3. Новый лайк
+            currentList.add(0, song)
+            removeDislike(song.id, sync = false)
             updateLikedSongs(currentList)
             saveLikedSongs()
-            syncLike(song.id, liked)
-            if (liked) _newLikes.tryEmit(song)
-            return liked
+            syncLike(song.id, liked = true)
+            _newLikes.tryEmit(song)
+            return true
         }
 
     fun addLike(song: SongItem): Boolean = addLikes(listOf(song)) > 0

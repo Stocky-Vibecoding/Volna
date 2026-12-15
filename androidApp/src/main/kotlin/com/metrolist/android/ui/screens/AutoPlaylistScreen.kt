@@ -59,6 +59,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.metrolist.android.LocalMiniPlayerBottomInset
 import com.metrolist.android.LocalPlaylistAdder
+import com.metrolist.android.custom.CustomConfigStore
 import com.metrolist.android.custom.CustomMediaCacheManager
 import com.metrolist.android.playback.AudioCacheManager
 import com.metrolist.android.playback.LocalPlayerConnection
@@ -181,6 +182,7 @@ fun AutoPlaylistScreen(
 ) {
     val playerConnection = LocalPlayerConnection.current
     val database: MusicDatabase = koinInject()
+    val customConfigStore: CustomConfigStore = koinInject()
     val audioCacheManager: AudioCacheManager = koinInject()
     val songDownloadManager: SongDownloadManager = koinInject()
     val requireDownloadNotifications = rememberDownloadPermissionGate()
@@ -976,7 +978,11 @@ fun AutoPlaylistScreen(
             onLike = {
                 val wasLiked = SongLikeState.isLiked(song.id)
                 SongLikeState.toggleLike(song)
-                if (wasLiked) CustomMediaCacheManager.removeLikedDownload(song.id)
+                if (wasLiked) {
+                    val artist = song.artists.joinToString(", ") { it.name }.trim()
+                    customConfigStore.removeLikedTrackBackup(song.id, artist, song.title)
+                    CustomMediaCacheManager.removeLikedDownload(song.id)
+                }
             },
             onGoToArtist = onArtistClick,
             onGoToAlbum = song.album?.id?.let { albumId -> onAlbumClick?.let { open -> { open(albumId) } } },

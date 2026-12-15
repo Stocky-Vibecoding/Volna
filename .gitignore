@@ -87,6 +87,9 @@ __pycache__/
 /linter/
 HANDOFF.md
 
+# Generated reverse sleep transition video (built in CI from mascot_wake.mp4)
+androidApp/src/main/res/raw/mascot_fall_asleep.mp4
+
 # AI tooling
 .cortexkit
 .cursor

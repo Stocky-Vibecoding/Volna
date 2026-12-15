@@ -2146,9 +2146,9 @@ class MusicService :
 
     private fun toggleFavorite() {
         val song = player.currentSong.value ?: return
-        val willLike = !SongLikeState.isLiked(song.id)
-        SongLikeState.toggleLike(song)
-        handleLikeChanged(song, isNowLiked = willLike)
+        val matchBefore = SongLikeState.findMatchingLikedSong(song)
+        val isNowLiked = SongLikeState.toggleLike(song)
+        handleLikeChanged(matchBefore ?: song, isNowLiked = isNowLiked)
         updateWidgetsNow()
     }
 

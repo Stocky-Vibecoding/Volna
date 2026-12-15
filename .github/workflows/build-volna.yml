@@ -74,6 +74,18 @@ jobs:
             git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
 
+      - name: Generate smooth mascot sleep transition video
+        run: |
+          if [ -f androidApp/src/main/res/raw/mascot_wake.mp4 ]; then
+            if ! command -v ffmpeg >/dev/null 2>&1; then
+              sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+            fi
+            ffmpeg -y -v warning -i androidApp/src/main/res/raw/mascot_wake.mp4 \
+              -vf "reverse" -an -c:v libx264 -preset fast -crf 24 -pix_fmt yuv420p -movflags +faststart \
+              androidApp/src/main/res/raw/mascot_fall_asleep.mp4
+            ls -lh androidApp/src/main/res/raw/mascot_fall_asleep.mp4
+          fi
+
       - name: Build Volna APK (customRelease)
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}

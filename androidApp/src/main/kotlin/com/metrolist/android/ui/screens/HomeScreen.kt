@@ -1228,7 +1228,7 @@ fun HomeScreen(
                         items(scSearchResults.size, key = { idx -> "sc_res_${scSearchResults[idx].id}" }) { idx ->
                             val song = scSearchResults[idx]
                             val artistLabel = song.artists.joinToString(", ") { it.name }.trim()
-                            val isLikedNow = song.id in likedIds
+                            val isLikedNow = remember(song.id, likedIds) { SongLikeState.isSongLiked(song) }
                             val coverUrl = song.thumbnail?.takeIf { it.isNotBlank() } ?: CustomMascotAssets.fallbackCoverUri
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
@@ -1277,23 +1277,25 @@ fun HomeScreen(
                                     }
                                     IconButton(
                                         onClick = {
-                                            val willLike = !isLikedNow
-                                            SongLikeState.toggleLike(song)
-                                            if (willLike) {
+                                            val matchBefore = SongLikeState.findMatchingLikedSong(song)
+                                            val isNowLiked = SongLikeState.toggleLike(song)
+                                            val target = matchBefore ?: song
+                                            val targetArtist = target.artists.joinToString(", ") { it.name }.trim().ifBlank { artistLabel }
+                                            if (isNowLiked) {
                                                 customConfigStore.likeTrack(
-                                                    artist = artistLabel,
-                                                    title = song.title,
-                                                    songId = song.id,
-                                                    thumbnail = song.thumbnail?.takeUnless { it == CustomMascotAssets.fallbackCoverUri },
+                                                    artist = targetArtist,
+                                                    title = target.title,
+                                                    songId = target.id,
+                                                    thumbnail = target.thumbnail?.takeUnless { CustomMascotAssets.isFallbackCoverUri(it) },
                                                 )
-                                                aiWaveEngine.recordLike(song)
+                                                aiWaveEngine.recordLike(target)
                                                 if (customConfigStore.current.cacheWaveAndDownloadLikes) {
-                                                    CustomMediaCacheManager.downloadLikedTrack(song, null)
+                                                    CustomMediaCacheManager.downloadLikedTrack(target, null)
                                                 }
                                                 Toast.makeText(context, "Добавлено в лайки Volna", Toast.LENGTH_SHORT).show()
                                             } else {
-                                                customConfigStore.removeLikedTrackBackup(song.id, artistLabel, song.title)
-                                                CustomMediaCacheManager.removeLikedDownload(song.id)
+                                                customConfigStore.removeLikedTrackBackup(target.id, targetArtist, target.title)
+                                                CustomMediaCacheManager.removeLikedDownload(target.id)
                                             }
                                         },
                                     ) {

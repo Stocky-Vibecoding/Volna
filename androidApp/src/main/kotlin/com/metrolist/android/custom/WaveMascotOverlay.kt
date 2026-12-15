@@ -226,6 +226,13 @@ private const val YANDEX_OAUTH_URL =
     "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d"
 private const val GEMINI_AI_STUDIO_URL = "https://aistudio.google.com/apikey"
 
+private val GEMINI_API_KEY_REGEX = Regex("""AIza[0-9A-Za-z_-]{35}""")
+
+private fun extractGeminiApiKey(raw: String?): String? {
+    if (raw.isNullOrBlank()) return null
+    return GEMINI_API_KEY_REGEX.find(raw)?.value
+}
+
 private const val FALLBACK_MOBILE_CHROME_UA =
     "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
@@ -856,7 +863,10 @@ fun WaveHomeScreen(
     val isOutsideWave = currentSong != null && !isPlayingWave
 
     val likedIds by SongLikeState.likedSongIdsForDisplay.collectAsState(initial = SongLikeState.likedSongIds)
-    val isCurrentLiked = currentSong?.id?.let { it in likedIds } == true
+    val isCurrentLiked =
+        remember(currentSong?.id, likedIds) {
+            currentSong?.let { SongLikeState.isSongLiked(it) } == true
+        }
 
     var mascotPhrase by remember { mutableStateOf<String?>(null) }
     var eventBubbleText by remember { mutableStateOf<String?>(null) }
@@ -1528,23 +1538,24 @@ fun WaveHomeScreen(
                     currentSong = currentSong,
                     isLiked = isCurrentLiked,
                     onToggleLike = { song ->
-                        val willLike = !isCurrentLiked
-                        val artist = song.artists.joinToString(", ") { it.name }.trim()
-                        SongLikeState.toggleLike(song)
-                        if (willLike) {
+                        val matchBefore = SongLikeState.findMatchingLikedSong(song)
+                        val isNowLiked = SongLikeState.toggleLike(song)
+                        val target = matchBefore ?: song
+                        val artist = target.artists.joinToString(", ") { it.name }.trim()
+                        if (isNowLiked) {
                             configStore.likeTrack(
                                 artist = artist,
-                                title = song.title,
-                                songId = song.id,
-                                thumbnail = song.thumbnail?.takeUnless { it == CustomMascotAssets.fallbackCoverUri },
+                                title = target.title,
+                                songId = target.id,
+                                thumbnail = target.thumbnail?.takeUnless { CustomMascotAssets.isFallbackCoverUri(it) },
                             )
-                            aiWaveEngine.recordLike(song)
+                            aiWaveEngine.recordLike(target)
                             if (cfg.cacheWaveAndDownloadLikes) {
-                                CustomMediaCacheManager.downloadLikedTrack(song, playbackResource)
+                                CustomMediaCacheManager.downloadLikedTrack(target, playbackResource)
                             }
                         } else {
-                            configStore.removeLikedTrackBackup(songId = song.id, artist = artist, title = song.title)
-                            CustomMediaCacheManager.removeLikedDownload(song.id)
+                            configStore.removeLikedTrackBackup(songId = target.id, artist = artist, title = target.title)
+                            CustomMediaCacheManager.removeLikedDownload(target.id)
                         }
                     },
                     onDislikeClick = { song ->
@@ -2017,6 +2028,7 @@ private fun LiveMascotVideoLayer(
     val sleepRes = CustomMascotAssets.sleepVideoResId
     val wakeRes = CustomMascotAssets.wakeVideoResId
     val awakeRes = CustomMascotAssets.awakeVideoResId
+    val fallAsleepRes = CustomMascotAssets.fallAsleepVideoResId
 
     fun rawUri(resId: Int): Uri = Uri.parse("android.resource://${context.packageName}/$resId")
 
@@ -2035,7 +2047,7 @@ private fun LiveMascotVideoLayer(
 
     var isLifecycleStarted by remember { mutableStateOf(true) }
     var wasPlaying by remember { mutableStateOf<Boolean?>(null) }
-    var isInWakeTransition by remember { mutableStateOf(false) }
+    var isInTransition by remember { mutableStateOf(false) }
     var videoWidth by remember { mutableIntStateOf(16) }
     var videoHeight by remember { mutableIntStateOf(9) }
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
@@ -2101,8 +2113,8 @@ private fun LiveMascotVideoLayer(
                     mediaItem: MediaItem?,
                     reason: Int,
                 ) {
-                    if (isInWakeTransition && exoPlayer.currentMediaItemIndex > 0) {
-                        isInWakeTransition = false
+                    if (isInTransition && exoPlayer.currentMediaItemIndex > 0) {
+                        isInTransition = false
                         exoPlayer.repeatMode = Player.REPEAT_MODE_ONE
                     }
                 }
@@ -2135,14 +2147,15 @@ private fun LiveMascotVideoLayer(
         exoPlayer.playWhenReady = shouldRenderVideo
     }
 
-    LaunchedEffect(isPlaying, sleepRes, wakeRes, awakeRes) {
+    LaunchedEffect(isPlaying, sleepRes, wakeRes, awakeRes, fallAsleepRes) {
         val previous = wasPlaying
         wasPlaying = isPlaying
 
         if (isPlaying) {
             val loopTarget = awakeRes.takeIf { it != 0 } ?: wakeRes.takeIf { it != 0 } ?: sleepRes
             if (previous == false && wakeRes != 0 && awakeRes != 0) {
-                isInWakeTransition = true
+                isInTransition = true
+                exoPlayer.setPlaybackSpeed(1f)
                 exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
                 exoPlayer.setMediaItems(
                     listOf(
@@ -2152,7 +2165,7 @@ private fun LiveMascotVideoLayer(
                     true,
                 )
             } else if (loopTarget != 0) {
-                isInWakeTransition = false
+                isInTransition = false
                 exoPlayer.repeatMode = Player.REPEAT_MODE_ONE
                 exoPlayer.setMediaItem(MediaItem.fromUri(rawUri(loopTarget)))
             }
@@ -2160,9 +2173,21 @@ private fun LiveMascotVideoLayer(
             exoPlayer.playWhenReady = shouldRenderVideo
         } else {
             val sleepTarget = sleepRes.takeIf { it != 0 } ?: awakeRes
-            isInWakeTransition = false
             exoPlayer.setPlaybackSpeed(1f)
-            if (sleepTarget != 0) {
+            if (previous == true && fallAsleepRes != 0 && sleepRes != 0) {
+                isInTransition = true
+                exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
+                exoPlayer.setMediaItems(
+                    listOf(
+                        MediaItem.fromUri(rawUri(fallAsleepRes)),
+                        MediaItem.fromUri(rawUri(sleepRes)),
+                    ),
+                    true,
+                )
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = shouldRenderVideo
+            } else if (sleepTarget != 0) {
+                isInTransition = false
                 exoPlayer.repeatMode = Player.REPEAT_MODE_ONE
                 exoPlayer.setMediaItem(MediaItem.fromUri(rawUri(sleepTarget)))
                 exoPlayer.prepare()
@@ -2171,8 +2196,8 @@ private fun LiveMascotVideoLayer(
         }
     }
 
-    LaunchedEffect(shouldRenderVideo, isPlaying, isInWakeTransition) {
-        if (!shouldRenderVideo || !isPlaying || isInWakeTransition) {
+    LaunchedEffect(shouldRenderVideo, isPlaying, isInTransition) {
+        if (!shouldRenderVideo || !isPlaying || isInTransition) {
             exoPlayer.setPlaybackSpeed(1f)
             return@LaunchedEffect
         }
@@ -3176,6 +3201,7 @@ fun CustomEngineSettingsContent(
     section: CustomSettingsSection = CustomSettingsSection.ALL,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val cfg by configStore.config.collectAsState()
     val activeModel by geminiClient.activeModel.collectAsState()
@@ -3221,6 +3247,8 @@ fun CustomEngineSettingsContent(
     }
 
     var showGeminiSheet by remember { mutableStateOf(false) }
+    var showGeminiWebWizard by remember { mutableStateOf(false) }
+    var waitingGeminiClipboard by remember { mutableStateOf(false) }
     var showManualTokensDialog by remember { mutableStateOf(false) }
     var showImportSheet by remember { mutableStateOf(false) }
     var showLogsSheet by remember { mutableStateOf(false) }
@@ -3240,15 +3268,60 @@ fun CustomEngineSettingsContent(
     fun persistInputs() {
         val cleanYandex = CustomAuthWebViewHelper.extractOrCleanToken(yandexInput) ?: yandexInput.trim()
         val cleanVk = CustomAuthWebViewHelper.extractOrCleanToken(vkInput) ?: vkInput.trim()
+        val cleanGemini = extractGeminiApiKey(geminiKeyInput) ?: geminiKeyInput.trim()
         yandexInput = cleanYandex
         vkInput = cleanVk
+        geminiKeyInput = cleanGemini
         configStore.update {
             it.copy(
                 yandexToken = cleanYandex,
                 vkToken = cleanVk,
-                geminiApiKey = geminiKeyInput.trim(),
+                geminiApiKey = cleanGemini,
             )
         }
+    }
+
+    fun applyCapturedGeminiKey(
+        rawValue: String,
+        sourceLabel: String,
+    ) {
+        val clean = extractGeminiApiKey(rawValue) ?: rawValue.trim()
+        if (clean.isBlank()) return
+        waitingGeminiClipboard = false
+        geminiKeyInput = clean
+        configStore.update { it.copy(geminiApiKey = clean) }
+        geminiCheckNote = "Проверяю ключ…"
+        statusMessage = "Ключ Gemini подхвачен ($sourceLabel), проверяю…"
+        scope.launch {
+            geminiClient.testConnection(clean).fold(
+                onSuccess = { info ->
+                    geminiCheckNote = "OK • $info"
+                    statusMessage = "Gemini подключён ($info)"
+                },
+                onFailure = { err ->
+                    val errMsg = err.message ?: "ключ не ответил"
+                    geminiCheckNote = "Ошибка: $errMsg"
+                    statusMessage = "Ключ сохранён, но тест: $errMsg"
+                },
+            )
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, showGeminiSheet, waitingGeminiClipboard) {
+        if (!showGeminiSheet && !waitingGeminiClipboard) return@DisposableEffect onDispose { }
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                    val found = extractGeminiApiKey(clipText)
+                    if (found != null && found != geminiKeyInput.trim()) {
+                        applyCapturedGeminiKey(found, "буфер обмена")
+                    }
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     fun launchLibraryImport(
@@ -3793,6 +3866,48 @@ fun CustomEngineSettingsContent(
                         onClick = { showTelegramBackupSheet = true },
                     ),
                     Material3SettingsItem(
+                        icon = MetrolistIcons.Outlined.Download,
+                        title = { Text("Треки из «Избранного» TG") },
+                        description = {
+                            Text(
+                                if (isTgLinked) {
+                                    "Импорт аудиофайлов и ремиксов из Telegram прямо в лайки"
+                                } else {
+                                    "Подключи Telegram выше, чтобы импортировать свои треки"
+                                },
+                            )
+                        },
+                        trailingContent = { ValuePillBadge(if (isTgLinked) "Открыть" else "Войти") },
+                        onClick = {
+                            if (isTgLinked) {
+                                showTelegramTracksSheet = true
+                            } else {
+                                showTelegramBackupSheet = true
+                            }
+                        },
+                    ),
+                    Material3SettingsItem(
+                        icon = MetrolistIcons.Outlined.Download,
+                        title = { Text("Треки из «Избранного» TG") },
+                        description = {
+                            Text(
+                                if (isTgLinked) {
+                                    "Импорт аудиофайлов и ремиксов из Telegram прямо в лайки"
+                                } else {
+                                    "Подключи Telegram выше, чтобы импортировать свои треки"
+                                },
+                            )
+                        },
+                        trailingContent = { ValuePillBadge(if (isTgLinked) "Открыть" else "Войти") },
+                        onClick = {
+                            if (isTgLinked) {
+                                showTelegramTracksSheet = true
+                            } else {
+                                showTelegramBackupSheet = true
+                            }
+                        },
+                    ),
+                    Material3SettingsItem(
                         icon = MetrolistIcons.Outlined.Backup,
                         title = { Text("Локальный бэкап (.json)") },
                         description = { Text(localBackupDesc) },
@@ -3975,6 +4090,11 @@ fun CustomEngineSettingsContent(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
+                Text(
+                    text = "Нажми «Получить ключ» → войди в Google → «Create API key» → «Copy». При возврате в Volna ключ AIza… подхватится и проверится автоматически.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 OutlinedTextField(
                     value = geminiKeyInput,
                     onValueChange = { geminiKeyInput = it },
@@ -3985,21 +4105,39 @@ fun CustomEngineSettingsContent(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Button(
                         onClick = {
-                            persistInputs()
-                            statusMessage = "Gemini API ключ сохранён"
-                            showGeminiSheet = false
+                            waitingGeminiClipboard = true
+                            showGeminiWebWizard = true
                         },
                     ) {
-                        Text("Сохранить")
+                        Text("Получить ключ")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            waitingGeminiClipboard = true
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(GEMINI_AI_STUDIO_URL))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                                Toast.makeText(
+                                    context,
+                                    "Скопируй ключ в AI Studio и вернись в Volna — он подхватится сам",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }.onFailure {
+                                Toast.makeText(context, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    ) {
+                        Text("В браузере")
                     }
                     OutlinedButton(
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                            if (clip.isNotBlank()) {
-                                geminiKeyInput = clip
-                                configStore.update { it.copy(geminiApiKey = clip) }
-                                Toast.makeText(context, "Ключ вставлен и сохранён", Toast.LENGTH_SHORT).show()
+                            val extracted = extractGeminiApiKey(clip) ?: clip
+                            if (extracted.isNotBlank()) {
+                                applyCapturedGeminiKey(extracted, "буфер обмена")
                             } else {
                                 Toast.makeText(context, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
                             }
@@ -4007,19 +4145,14 @@ fun CustomEngineSettingsContent(
                     ) {
                         Text("Вставить")
                     }
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse(GEMINI_AI_STUDIO_URL))
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                )
-                            }.onFailure {
-                                Toast.makeText(context, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show()
-                            }
+                            persistInputs()
+                            statusMessage = "Gemini API ключ сохранён"
+                            showGeminiSheet = false
                         },
                     ) {
-                        Text("AI Studio")
+                        Text("Сохранить")
                     }
                 }
 
@@ -4426,314 +4559,11 @@ fun CustomEngineSettingsContent(
 
     // Шторка импорта аудио-треков и ремиксов из «Избранного» Telegram
     if (showTelegramTracksSheet) {
-        val sheetState =
-            rememberModalSheetState(
-                initialValue = SheetValue.Hidden,
-                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-            )
-        var scanning by remember { mutableStateOf(true) }
-        var scanError by remember { mutableStateOf<String?>(null) }
-        var candidates by remember { mutableStateOf<List<TelegramSavedAudioCandidate>>(emptyList()) }
-        var editedMeta by remember { mutableStateOf<Map<Long, Pair<String, String>>>(emptyMap()) }
-        var editingCandidate by remember { mutableStateOf<TelegramSavedAudioCandidate?>(null) }
-        var importingMsgId by remember { mutableStateOf<Long?>(null) }
-        var importingAll by remember { mutableStateOf(false) }
-
-        fun reloadSavedAudio() {
-            scanning = true
-            scanError = null
-            scope.launch {
-                val res = TelegramSyncManager.scanSavedMessagesAudioTracks(context, configStore)
-                scanning = false
-                res.onSuccess { list ->
-                    candidates = list
-                }.onFailure { err ->
-                    scanError = err.message ?: "Не удалось просканировать «Избранное»"
-                }
-            }
-        }
-
-        LaunchedEffect(Unit) {
-            reloadSavedAudio()
-        }
-
-        fun formatDuration(sec: Long?): String {
-            if (sec == null || sec <= 0L) return ""
-            val m = sec / 60L
-            val s = sec % 60L
-            return "%d:%02d".format(Locale.US, m, s)
-        }
-
-        AdaptiveModalBottomSheet(
-            onDismissRequest = { if (!importingAll && importingMsgId == null) showTelegramTracksSheet = false },
-            sheetState = sheetState,
-        ) {
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "Треки из «Избранного» TG",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    IconButton(
-                        enabled = !scanning && !importingAll && importingMsgId == null,
-                        onClick = ::reloadSavedAudio,
-                    ) {
-                        Icon(
-                            imageVector = MetrolistIcons.Outlined.Refresh,
-                            contentDescription = "Обновить",
-                        )
-                    }
-                }
-                Text(
-                    text = "Показаны только аудио-треки (без голосовых), ещё не добавленные из Telegram. Можно поправить название (✎) и добавить в лайки (+).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                when {
-                    scanning -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.padding(vertical = 12.dp),
-                        ) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                            Text("Сканирую «Избранное»…", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-
-                    !scanError.isNullOrBlank() -> {
-                        Text(
-                            text = scanError.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-
-                    candidates.isEmpty() -> {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = "Новых треков в «Избранном» не найдено. Перешли туда любой аудиофайл/ремикс и нажми обновить.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(14.dp),
-                            )
-                        }
-                    }
-
-                    else -> {
-                        if (candidates.size > 1) {
-                            Button(
-                                enabled = !importingAll && importingMsgId == null,
-                                onClick = {
-                                    importingAll = true
-                                    scope.launch {
-                                        var addedCount = 0
-                                        val snapshotList = candidates.toList()
-                                        for (cand in snapshotList) {
-                                            importingMsgId = cand.messageId
-                                            val (art, ttl) = editedMeta[cand.messageId] ?: (cand.artist to cand.title)
-                                            val res =
-                                                TelegramSyncManager.importSavedAudioTrack(
-                                                    context = context,
-                                                    configStore = configStore,
-                                                    candidate = cand,
-                                                    customArtist = art,
-                                                    customTitle = ttl,
-                                                    deleteFromSavedMessages = cfg.telegramDeleteImportedAudio,
-                                                )
-                                            if (res.isSuccess) {
-                                                addedCount += 1
-                                                candidates = candidates.filterNot { it.messageId == cand.messageId }
-                                            }
-                                        }
-                                        importingMsgId = null
-                                        importingAll = false
-                                        statusMessage = "Добавлено в лайки из Telegram: $addedCount"
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(if (importingAll) "Добавляю…" else "Добавить все (${candidates.size})")
-                            }
-                        }
-
-                        candidates.forEach { cand ->
-                            val (dispArtist, dispTitle) = editedMeta[cand.messageId] ?: (cand.artist to cand.title)
-                            val isBusyRow = importingMsgId == cand.messageId
-                            val sizeMb =
-                                if (cand.fileSizeBytes > 0L) {
-                                    String.format(Locale.US, "%.1f МБ", cand.fileSizeBytes / (1024.0 * 1024.0))
-                                } else {
-                                    ""
-                                }
-                            val durStr = formatDuration(cand.durationSec)
-                            val metaLine =
-                                listOfNotNull(
-                                    dispArtist.takeIf { it.isNotBlank() },
-                                    durStr.takeIf { it.isNotBlank() },
-                                    sizeMb.takeIf { it.isNotBlank() },
-                                ).joinToString(" • ")
-
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = dispTitle,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (metaLine.isNotBlank()) {
-                                            Text(
-                                                text = metaLine,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                    IconButton(
-                                        enabled = !importingAll && importingMsgId == null,
-                                        onClick = { editingCandidate = cand },
-                                        modifier = Modifier.size(36.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = MetrolistIcons.Outlined.Edit,
-                                            contentDescription = "Изменить название",
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                    if (isBusyRow) {
-                                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
-                                    } else {
-                                        IconButton(
-                                            enabled = !importingAll && importingMsgId == null,
-                                            onClick = {
-                                                importingMsgId = cand.messageId
-                                                scope.launch {
-                                                    val res =
-                                                        TelegramSyncManager.importSavedAudioTrack(
-                                                            context = context,
-                                                            configStore = configStore,
-                                                            candidate = cand,
-                                                            customArtist = dispArtist,
-                                                            customTitle = dispTitle,
-                                                            deleteFromSavedMessages = cfg.telegramDeleteImportedAudio,
-                                                        )
-                                                    importingMsgId = null
-                                                    res.onSuccess {
-                                                        candidates = candidates.filterNot { it.messageId == cand.messageId }
-                                                        statusMessage = "Добавлено в лайки: $dispArtist — $dispTitle"
-                                                    }.onFailure { err ->
-                                                        statusMessage = "Ошибка: ${err.message}"
-                                                    }
-                                                }
-                                            },
-                                            modifier = Modifier.size(36.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = MetrolistIcons.Filled.Add,
-                                                contentDescription = "Добавить в лайки",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-        }
-
-        editingCandidate?.let { editTarget ->
-            val currentPair = editedMeta[editTarget.messageId] ?: (editTarget.artist to editTarget.title)
-            var artistDraft by remember(editTarget.messageId) { mutableStateOf(currentPair.first) }
-            var titleDraft by remember(editTarget.messageId) { mutableStateOf(currentPair.second) }
-            Dialog(onDismissRequest = { editingCandidate = null }) {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth().widthIn(max = 380.dp),
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            text = "Изменить название трека",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        OutlinedTextField(
-                            value = artistDraft,
-                            onValueChange = { artistDraft = it },
-                            label = { Text("Исполнитель") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = titleDraft,
-                            onValueChange = { titleDraft = it },
-                            label = { Text("Название трека") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                        ) {
-                            TextButton(onClick = { editingCandidate = null }) {
-                                Text("Отмена")
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Button(
-                                onClick = {
-                                    editedMeta =
-                                        editedMeta + (
-                                            editTarget.messageId to (
-                                                artistDraft.trim().ifBlank { editTarget.artist } to
-                                                    titleDraft.trim().ifBlank { editTarget.title }
-                                                )
-                                            )
-                                    editingCandidate = null
-                                },
-                            ) {
-                                Text("Сохранить")
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        TelegramSavedTracksModalSheet(
+            configStore = configStore,
+            onDismiss = { showTelegramTracksSheet = false },
+            onStatusMessage = { statusMessage = it },
+        )
     }
 
     if (showTelegramBackupSheet) {
@@ -5419,6 +5249,526 @@ fun CustomEngineSettingsContent(
             },
             onDismiss = { activeOAuthProvider = null },
         )
+    }
+
+    if (showGeminiWebWizard) {
+        GeminiApiKeyWebViewDialog(
+            onKeyCaptured = { capturedKey ->
+                showGeminiWebWizard = false
+                applyCapturedGeminiKey(capturedKey, "AI Studio")
+            },
+            onOpenExternalBrowser = {
+                showGeminiWebWizard = false
+                waitingGeminiClipboard = true
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(GEMINI_AI_STUDIO_URL))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                    Toast.makeText(
+                        context,
+                        "Скопируй ключ в браузере и вернись в Volna — он подхватится сам",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }.onFailure {
+                    statusMessage = "Не удалось открыть браузер"
+                }
+            },
+            onDismiss = { showGeminiWebWizard = false },
+        )
+    }
+}
+
+@Composable
+fun TelegramSavedTracksModalSheet(
+    configStore: CustomConfigStore,
+    onDismiss: () -> Unit,
+    onStatusMessage: (String) -> Unit = {},
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val cfg by configStore.config.collectAsState()
+    val sheetState =
+        rememberModalSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        )
+    var scanning by remember { mutableStateOf(true) }
+    var scanError by remember { mutableStateOf<String?>(null) }
+    var candidates by remember { mutableStateOf<List<TelegramSavedAudioCandidate>>(emptyList()) }
+    var editedMeta by remember { mutableStateOf<Map<Long, Pair<String, String>>>(emptyMap()) }
+    var editingCandidate by remember { mutableStateOf<TelegramSavedAudioCandidate?>(null) }
+    var importingMsgId by remember { mutableStateOf<Long?>(null) }
+    var importingAll by remember { mutableStateOf(false) }
+
+    fun reloadSavedAudio() {
+        scanning = true
+        scanError = null
+        scope.launch {
+            val res = TelegramSyncManager.scanSavedMessagesAudioTracks(context, configStore)
+            scanning = false
+            res.onSuccess { list ->
+                candidates = list
+            }.onFailure { err ->
+                scanError = err.message ?: "Не удалось просканировать «Избранное»"
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        reloadSavedAudio()
+    }
+
+    fun formatDuration(sec: Long?): String {
+        if (sec == null || sec <= 0L) return ""
+        val m = sec / 60L
+        val s = sec % 60L
+        return "%d:%02d".format(Locale.US, m, s)
+    }
+
+    AdaptiveModalBottomSheet(
+        onDismissRequest = { if (!importingAll && importingMsgId == null) onDismiss() },
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Треки из «Избранного» TG",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                IconButton(
+                    enabled = !scanning && !importingAll && importingMsgId == null,
+                    onClick = ::reloadSavedAudio,
+                ) {
+                    Icon(
+                        imageVector = MetrolistIcons.Outlined.Refresh,
+                        contentDescription = "Обновить",
+                    )
+                }
+            }
+            Text(
+                text = "Показаны только аудио-треки (без голосовых), ещё не добавленные из Telegram. Можно поправить название (✎) и добавить в лайки (+).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            when {
+                scanning -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                        Text("Сканирую «Избранное»…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                !scanError.isNullOrBlank() -> {
+                    Text(
+                        text = scanError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
+                candidates.isEmpty() -> {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Новых треков в «Избранном» не найдено. Перешли туда любой аудиофайл/ремикс и нажми обновить.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                }
+
+                else -> {
+                    if (candidates.size > 1) {
+                        Button(
+                            enabled = !importingAll && importingMsgId == null,
+                            onClick = {
+                                importingAll = true
+                                scope.launch {
+                                    var addedCount = 0
+                                    val snapshotList = candidates.toList()
+                                    for (cand in snapshotList) {
+                                        importingMsgId = cand.messageId
+                                        val (art, ttl) = editedMeta[cand.messageId] ?: (cand.artist to cand.title)
+                                        val res =
+                                            TelegramSyncManager.importSavedAudioTrack(
+                                                context = context,
+                                                configStore = configStore,
+                                                candidate = cand,
+                                                customArtist = art,
+                                                customTitle = ttl,
+                                                deleteFromSavedMessages = cfg.telegramDeleteImportedAudio,
+                                            )
+                                        if (res.isSuccess) {
+                                            addedCount += 1
+                                            candidates = candidates.filterNot { it.messageId == cand.messageId }
+                                        }
+                                    }
+                                    importingMsgId = null
+                                    importingAll = false
+                                    onStatusMessage("Добавлено в лайки из Telegram: $addedCount")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (importingAll) "Добавляю…" else "Добавить все (${candidates.size})")
+                        }
+                    }
+
+                    candidates.forEach { cand ->
+                        val (dispArtist, dispTitle) = editedMeta[cand.messageId] ?: (cand.artist to cand.title)
+                        val isBusyRow = importingMsgId == cand.messageId
+                        val sizeMb =
+                            if (cand.fileSizeBytes > 0L) {
+                                String.format(Locale.US, "%.1f МБ", cand.fileSizeBytes / (1024.0 * 1024.0))
+                            } else {
+                                ""
+                            }
+                        val durStr = formatDuration(cand.durationSec)
+                        val metaLine =
+                            listOfNotNull(
+                                dispArtist.takeIf { it.isNotBlank() },
+                                durStr.takeIf { it.isNotBlank() },
+                                sizeMb.takeIf { it.isNotBlank() },
+                            ).joinToString(" • ")
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = dispTitle,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (metaLine.isNotBlank()) {
+                                        Text(
+                                            text = metaLine,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    enabled = !importingAll && importingMsgId == null,
+                                    onClick = { editingCandidate = cand },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = MetrolistIcons.Outlined.Edit,
+                                        contentDescription = "Изменить название",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                if (isBusyRow) {
+                                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                                } else {
+                                    IconButton(
+                                        enabled = !importingAll && importingMsgId == null,
+                                        onClick = {
+                                            importingMsgId = cand.messageId
+                                            scope.launch {
+                                                val res =
+                                                    TelegramSyncManager.importSavedAudioTrack(
+                                                        context = context,
+                                                        configStore = configStore,
+                                                        candidate = cand,
+                                                        customArtist = dispArtist,
+                                                        customTitle = dispTitle,
+                                                        deleteFromSavedMessages = cfg.telegramDeleteImportedAudio,
+                                                    )
+                                                importingMsgId = null
+                                                res.onSuccess {
+                                                    candidates = candidates.filterNot { it.messageId == cand.messageId }
+                                                    onStatusMessage("Добавлено в лайки: $dispArtist — $dispTitle")
+                                                }.onFailure { err ->
+                                                    onStatusMessage("Ошибка: ${err.message}")
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = MetrolistIcons.Filled.Add,
+                                            contentDescription = "Добавить в лайки",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+
+    editingCandidate?.let { editTarget ->
+        val currentPair = editedMeta[editTarget.messageId] ?: (editTarget.artist to editTarget.title)
+        var artistDraft by remember(editTarget.messageId) { mutableStateOf(currentPair.first) }
+        var titleDraft by remember(editTarget.messageId) { mutableStateOf(currentPair.second) }
+        Dialog(onDismissRequest = { editingCandidate = null }) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth().widthIn(max = 380.dp),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Изменить название трека",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    OutlinedTextField(
+                        value = artistDraft,
+                        onValueChange = { artistDraft = it },
+                        label = { Text("Исполнитель") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = titleDraft,
+                        onValueChange = { titleDraft = it },
+                        label = { Text("Название трека") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = { editingCandidate = null }) {
+                            Text("Отмена")
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                editedMeta =
+                                    editedMeta + (
+                                        editTarget.messageId to (
+                                            artistDraft.trim().ifBlank { editTarget.artist } to
+                                                titleDraft.trim().ifBlank { editTarget.title }
+                                            )
+                                        )
+                                editingCandidate = null
+                            },
+                        ) {
+                            Text("Сохранить")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun GeminiApiKeyWebViewDialog(
+    onKeyCaptured: (String) -> Unit,
+    onOpenExternalBrowser: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var loadProgress by remember { mutableIntStateOf(10) }
+    var statusNote by remember { mutableStateOf("Войди в Google и нажми «Create API key» → «Copy» — ключ подхватится сам") }
+    var delivered by remember { mutableStateOf(false) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    fun deliverIfKey(raw: String?): Boolean {
+        if (delivered) return true
+        val key = extractGeminiApiKey(raw) ?: return false
+        delivered = true
+        webViewRef?.stopLoading()
+        onKeyCaptured(key)
+        return true
+    }
+
+    fun scanPageAndClipboard(manual: Boolean) {
+        if (delivered) return
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+        if (deliverIfKey(clip)) return
+
+        val wv = webViewRef
+        if (wv != null) {
+            wv.evaluateJavascript(
+                "(function(){try{var t=(document.body&&document.body.innerText)||'';var m=t.match(/AIza[0-9A-Za-z_-]{35}/);if(m)return m[0];var ins=document.querySelectorAll('input,textarea,code,pre');for(var i=0;i<ins.length;i++){var v=ins[i].value||ins[i].textContent||'';var m2=v.match(/AIza[0-9A-Za-z_-]{35}/);if(m2)return m2[0];}}catch(e){}return '';})()",
+            ) { result ->
+                if (!deliverIfKey(result) && manual) {
+                    statusNote = "Ключ пока не найден. Нажми «Create API key» → «Copy» или открой «В браузере»."
+                }
+            }
+        } else if (manual) {
+            statusNote = "Ключ в буфере пока не найден"
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        while (!delivered) {
+            delay(1_800L)
+            if (!delivered) scanPageAndClipboard(manual = false)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize().padding(top = 24.dp),
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Ключ Gemini (AI Studio)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = statusNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = MetrolistIcons.Outlined.Close,
+                            contentDescription = "Закрыть",
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = { scanPageAndClipboard(manual = true) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text("Забрать ключ", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenExternalBrowser,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text("В браузере", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+
+                if (loadProgress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { loadProgress / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            layoutParams =
+                                ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                javaScriptCanOpenWindowsAutomatically = true
+                                userAgentString = FALLBACK_MOBILE_CHROME_UA
+                            }
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            webChromeClient =
+                                object : WebChromeClient() {
+                                    override fun onProgressChanged(
+                                        view: WebView?,
+                                        newProgress: Int,
+                                    ) {
+                                        loadProgress = newProgress
+                                    }
+                                }
+                            webViewClient =
+                                object : WebViewClient() {
+                                    override fun onPageFinished(
+                                        view: WebView?,
+                                        url: String?,
+                                    ) {
+                                        loadProgress = 100
+                                        val lower = url.orEmpty().lowercase(Locale.US)
+                                        if (lower.contains("disallowed_useragent") || lower.contains("accounts.google.com/v3/signin/rejected")) {
+                                            statusNote = "Google ограничил вход во встроенном окне — нажми «В браузере», скопируй ключ и вернись"
+                                        } else {
+                                            scanPageAndClipboard(manual = false)
+                                        }
+                                    }
+                                }
+                            webViewRef = this
+                            loadUrl(GEMINI_AI_STUDIO_URL)
+                        }
+                    },
+                    onRelease = { webView ->
+                        if (webViewRef === webView) webViewRef = null
+                        runCatching {
+                            webView.stopLoading()
+                            webView.loadUrl("about:blank")
+                            webView.removeAllViews()
+                            webView.destroy()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
+            }
+        }
     }
 }
 

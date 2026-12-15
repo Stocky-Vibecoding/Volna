@@ -72,6 +72,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.metrolist.android.LocalMiniPlayerBottomInset
+import com.metrolist.android.custom.CustomConfigStore
+import com.metrolist.android.custom.TelegramAuthUiState
+import com.metrolist.android.custom.TelegramSavedTracksModalSheet
+import com.metrolist.android.custom.TelegramSyncManager
 import com.metrolist.android.extensions.isInternetConnected
 import com.metrolist.android.playback.LocalPlayerConnection
 import com.metrolist.android.ui.component.AdaptiveModalBottomSheet
@@ -192,6 +196,7 @@ fun LibraryScreen(
     val navigationScope = key(rootActive) { rememberCoroutineScope() }
     val context = LocalContext.current
     val database: MusicDatabase = koinInject()
+    val customConfigStore: CustomConfigStore = koinInject()
     val scope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
     val libraryGridState = rememberLazyGridState()
@@ -267,8 +272,29 @@ fun LibraryScreen(
     val miniPlayerInset = LocalMiniPlayerBottomInset.current
     val topPadding = tabContentTopPadding()
     val hasNewUploads by UploadNotificationState.hasNewUploads.collectAsStateWithLifecycle()
+    val customCfg by customConfigStore.config.collectAsStateWithLifecycle()
+    val tgAuthState by TelegramSyncManager.authState.collectAsStateWithLifecycle()
+    val tgProfile by TelegramSyncManager.profile.collectAsStateWithLifecycle()
+    val isTgLinked = tgProfile != null || customCfg.telegramUserId != 0L || tgAuthState is TelegramAuthUiState.Authorized
+    var showTelegramTracksSheet by remember { mutableStateOf(false) }
     val moreOptionsLabel = stringResource(Res.string.more_options)
-    val autoPlaylists = libraryAutoPlaylists(hasNewUploads)
+    val baseAutoPlaylists = libraryAutoPlaylists(hasNewUploads)
+    val autoPlaylists =
+        remember(baseAutoPlaylists, isTgLinked) {
+            if (!isTgLinked) {
+                baseAutoPlaylists
+            } else {
+                val tgItem =
+                    LibraryAutoPlaylist(
+                        type = "tg_saved",
+                        title = "Избранное TG",
+                        subtitle = "Импорт треков из Telegram",
+                        icon = MetrolistIcons.Outlined.CloudUpload,
+                    )
+                val insertAt = (baseAutoPlaylists.indexOfFirst { it.type == "liked" } + 1).coerceIn(0, baseAutoPlaylists.size)
+                baseAutoPlaylists.toMutableList().apply { add(insertAt, tgItem) }
+            }
+        }
 
     fun share(
         url: String,
@@ -485,8 +511,12 @@ fun LibraryScreen(
                 currentSongId = currentSong?.id,
                 isPlaying = isPlaying,
                 onAutoPlaylistClick = {
-                    if (it == "uploaded") UploadNotificationState.markSeen()
-                    onNavigateToAutoPlaylist?.invoke(it)
+                    if (it == "tg_saved") {
+                        showTelegramTracksSheet = true
+                    } else {
+                        if (it == "uploaded") UploadNotificationState.markSeen()
+                        onNavigateToAutoPlaylist?.invoke(it)
+                    }
                 },
                 onPlayAlbum = { album ->
                     withSongs(album) { songs ->
@@ -541,7 +571,7 @@ fun LibraryScreen(
             HiddenLibraryItems.hide(hiddenItem)
             Unit
         }
-        val autoPlaylist = autoPlaylists.firstOrNull { item == null && it.type == hiddenItem.id }
+        val autoPlaylist = autoPlaylists.firstOrNull { item == null && it.type == hiddenItem.id && it.type != "tg_saved" }
         when {
             autoPlaylist != null -> {
                 val playlistItem =
@@ -700,6 +730,16 @@ fun LibraryScreen(
             title = playlist.title,
             onDismiss = { autoPlaylistToExport = null },
             loadSongs = { loadAutoPlaylistSongs(playlist.type) },
+        )
+    }
+
+    if (rootActive && showTelegramTracksSheet) {
+        TelegramSavedTracksModalSheet(
+            configStore = customConfigStore,
+            onDismiss = { showTelegramTracksSheet = false },
+            onStatusMessage = { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            },
         )
     }
 

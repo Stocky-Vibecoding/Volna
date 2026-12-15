@@ -177,7 +177,7 @@ class PlayerViewModel(
                 lyricsRequestKey = null
             }
 
-            val isSongLiked = song?.let { SongLikeState.isLiked(it.id) } ?: false
+            val isSongLiked = song?.let { SongLikeState.isSongLiked(it) } ?: false
             val previousAlbumId = _uiState.value.currentSong?.albumId
             val previousAlbum = _uiState.value.currentSong?.album
             _uiState.value =
@@ -235,7 +235,12 @@ class PlayerViewModel(
         likedIds
             .onEach { ids ->
                 val currentSong = _uiState.value.currentSong
-                val liked = currentSong?.id in ids
+                val playingRaw = playerConnection.currentSong.value
+                val liked =
+                    when {
+                        playingRaw != null && playingRaw.id == currentSong?.id -> SongLikeState.isSongLiked(playingRaw)
+                        else -> currentSong?.id in ids
+                    }
                 _uiState.value =
                     _uiState.value.copy(
                         isLiked = liked,
@@ -696,7 +701,7 @@ class PlayerViewModel(
     fun toggleDislikeCurrentSong() {
         val song = playerConnection.currentSong.value ?: return
         playerConnection.toggleDislike(song)
-        val isLiked = SongLikeState.isLiked(song.id)
+        val isLiked = SongLikeState.isSongLiked(song)
         _uiState.value =
             _uiState.value.copy(
                 isLiked = if (_uiState.value.currentSong?.id == song.id) isLiked else _uiState.value.isLiked,

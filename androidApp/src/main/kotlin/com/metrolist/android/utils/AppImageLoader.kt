@@ -10,10 +10,13 @@ package com.metrolist.android.utils
 import android.content.Context
 import coil3.ImageLoader
 import coil3.annotation.ExperimentalCoilApi
+import coil3.intercept.Interceptor
 import coil3.memory.MemoryCache
 import coil3.network.DeDupeConcurrentRequestStrategy
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
+import coil3.request.ImageResult
+import com.metrolist.android.custom.CustomMascotAssets
 import com.metrolist.shared.network.PublicArtworkDns
 import com.metrolist.shared.network.sharedOkHttpClient
 import com.metrolist.shared.settings.Settings
@@ -49,6 +52,7 @@ fun createAppImageLoader(context: Context): ImageLoader {
         ImageLoader
             .Builder(appContext)
             .components {
+                add(VolnaFallbackCoverInterceptor(appContext.packageName))
                 add(ArtworkSizingInterceptor { imageLoader })
                 add(
                     OkHttpNetworkFetcherFactory(
@@ -73,6 +77,28 @@ fun createAppImageLoader(context: Context): ImageLoader {
             .memoryCachePolicy(CachePolicy.ENABLED)
             .build()
     return imageLoader
+}
+
+private class VolnaFallbackCoverInterceptor(
+    private val packageName: String,
+) : Interceptor {
+    override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+        val raw = chain.request.data?.toString()?.trim().orEmpty()
+        val currentFallback = CustomMascotAssets.fallbackCoverUri
+        if (
+            !currentFallback.isNullOrBlank() &&
+            raw.startsWith("android.resource://$packageName/") &&
+            raw != currentFallback
+        ) {
+            val redirected =
+                chain.request
+                    .newBuilder()
+                    .data(currentFallback)
+                    .build()
+            return chain.withRequest(redirected).proceed()
+        }
+        return chain.proceed()
+    }
 }
 
 private object ResponseSizeLimitInterceptor : OkHttpInterceptor {
