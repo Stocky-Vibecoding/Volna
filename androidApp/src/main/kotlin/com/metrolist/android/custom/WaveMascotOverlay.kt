@@ -855,6 +855,8 @@ fun WaveHomeScreen(
     val yandexPlusStatus by configStore.yandexPlusStatus.collectAsState()
     val availableUpdate by AppUpdateManager.availableUpdate.collectAsState()
     val updateDownloadProgress by AppUpdateManager.downloadProgress.collectAsState()
+    val updateDownloadState by AppUpdateManager.downloadState.collectAsState()
+    val updateStatusError by AppUpdateManager.statusError.collectAsState()
 
     DisposableEffect(context) {
         CustomAuthWebViewHelper.registerContext(context)
@@ -1778,10 +1780,18 @@ fun WaveHomeScreen(
             AppUpdateSheetContent(
                 update = upd,
                 downloadProgress = updateDownloadProgress,
+                downloadState = updateDownloadState,
+                statusError = updateStatusError,
+                isApkReady = AppUpdateManager.isApkReady(context, upd),
                 onDownloadAndInstall = {
                     AppUpdateManager.downloadAndInstallUpdate(context, upd) { err ->
                         Toast.makeText(context, err, Toast.LENGTH_LONG).show()
                     }
+                },
+                onCancelDownload = { AppUpdateManager.cancelDownload() },
+                onDownloadInBrowser = {
+                    showUpdateSheet = false
+                    AppUpdateManager.openReleasePage(context, upd.apkDownloadUrl ?: upd.releaseUrl)
                 },
                 onOpenGitHub = {
                     showUpdateSheet = false
@@ -1796,7 +1806,12 @@ fun WaveHomeScreen(
 private fun AppUpdateSheetContent(
     update: AppUpdateInfo,
     downloadProgress: Float?,
+    downloadState: AppUpdateDownloadState? = null,
+    statusError: String? = null,
+    isApkReady: Boolean = false,
     onDownloadAndInstall: () -> Unit,
+    onCancelDownload: () -> Unit = {},
+    onDownloadInBrowser: () -> Unit = {},
     onOpenGitHub: () -> Unit,
 ) {
     Column(
@@ -1836,16 +1851,42 @@ private fun AppUpdateSheetContent(
                 )
             }
         }
-        if (downloadProgress != null) {
+        if (downloadProgress != null || downloadState != null) {
+            val activeFrac = downloadState?.progress ?: downloadProgress?.takeIf { it > 0f }
+            val labelText =
+                downloadState?.statusText?.takeIf { it.isNotBlank() }
+                    ?: if (activeFrac != null) {
+                        "Скачивание APK: ${(activeFrac * 100).toInt()}%"
+                    } else {
+                        "Подключение к GitHub…"
+                    }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                LinearProgressIndicator(
-                    progress = { downloadProgress.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (activeFrac != null) {
+                    LinearProgressIndicator(
+                        progress = { activeFrac.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
                 Text(
-                    text = "Скачивание APK: ${(downloadProgress * 100).toInt()}%",
+                    text = labelText,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (!statusError.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = statusError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(12.dp),
                 )
             }
         }
@@ -1855,10 +1896,25 @@ private fun AppUpdateSheetContent(
         ) {
             if (!update.apkDownloadUrl.isNullOrBlank()) {
                 Button(
-                    enabled = downloadProgress == null,
+                    enabled = downloadProgress == null && downloadState == null,
                     onClick = onDownloadAndInstall,
                 ) {
-                    Text(if (downloadProgress != null) "Скачиваю…" else "Скачать и установить")
+                    Text(
+                        when {
+                            downloadProgress != null || downloadState != null -> "Скачиваю…"
+                            isApkReady -> "Установить APK"
+                            else -> "Скачать и установить"
+                        },
+                    )
+                }
+                if (downloadProgress != null || downloadState != null) {
+                    OutlinedButton(onClick = onCancelDownload) {
+                        Text("Отмена")
+                    }
+                } else {
+                    FilledTonalButton(onClick = onDownloadInBrowser) {
+                        Text("В браузере")
+                    }
                 }
             }
             OutlinedButton(onClick = onOpenGitHub) {
@@ -3356,6 +3412,8 @@ fun CustomEngineSettingsContent(
     val availableUpdate by AppUpdateManager.availableUpdate.collectAsState()
     val isCheckingUpdates by AppUpdateManager.isChecking.collectAsState()
     val updateDownloadProgress by AppUpdateManager.downloadProgress.collectAsState()
+    val updateDownloadState by AppUpdateManager.downloadState.collectAsState()
+    val updateStatusError by AppUpdateManager.statusError.collectAsState()
     val catalogProvider = remember(configStore) { CustomCatalogProvider(configStore) }
 
     var autoBackups by remember { mutableStateOf<List<AutoBackupInfo>>(emptyList()) }
@@ -4153,10 +4211,18 @@ fun CustomEngineSettingsContent(
             AppUpdateSheetContent(
                 update = upd,
                 downloadProgress = updateDownloadProgress,
+                downloadState = updateDownloadState,
+                statusError = updateStatusError,
+                isApkReady = AppUpdateManager.isApkReady(context, upd),
                 onDownloadAndInstall = {
                     AppUpdateManager.downloadAndInstallUpdate(context, upd) { err ->
                         Toast.makeText(context, err, Toast.LENGTH_LONG).show()
                     }
+                },
+                onCancelDownload = { AppUpdateManager.cancelDownload() },
+                onDownloadInBrowser = {
+                    showSettingsUpdateSheet = false
+                    AppUpdateManager.openReleasePage(context, upd.apkDownloadUrl ?: upd.releaseUrl)
                 },
                 onOpenGitHub = {
                     showSettingsUpdateSheet = false
