@@ -11,6 +11,7 @@ enum class MascotEventType(
     val cooldownMs: Long,
 ) {
     VK_CENSORSHIP_BYPASS(50_000L),
+    SOFT_NUDGE_SKIPS(35_000L),
     AUTO_PIVOT_SKIPS(15_000L),
     MANUAL_PIVOT(4_000L),
     OFFLINE_WAVE_FALLBACK(60_000L),
@@ -79,6 +80,14 @@ object MascotEventPhrases {
                         "Яндекс порезал, но VK спас полную версию.",
                         "Чистый оригинал из VK, без запикиваний.",
                         "Забрала полную версию из VK, так намного лучше.",
+                    )
+
+                MascotEventType.SOFT_NUDGE_SKIPS ->
+                    listOf(
+                        "Оставляю жанр, но мягко докручиваю подачу дальше.",
+                        "Поняла — плавно сдвигаю темп и оттенок в этом же стиле.",
+                        "Три скипа подряд: чуть подкрутила следующий ряд треков.",
+                        "Жанр держу, но увожу звук подальше от пролистанных.",
                     )
 
                 MascotEventType.AUTO_PIVOT_SKIPS ->

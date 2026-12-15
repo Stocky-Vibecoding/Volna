@@ -623,32 +623,40 @@ internal class AndroidQueueCoordinator(
     }
 
     /**
-     * Мгновенный (debounced 600 мс) фоновый пересчёт хвоста очереди после дизлайка или быстрых скипов в Яндекс-волне:
-     * текущий трек не прерывается, а предстоящие треки тихо обновляются из активной сессии с учётом свежего фидбека.
+     * Мгновенный (debounced 600 мс) фоновый пересчёт хвоста очереди после дизлайка или 2–3 быстрых скипов:
+     * текущий трек не прерывается, жанровый срез сохраняется, а предстоящие треки тихо докручиваются
+     * с учётом свежего фидбека (`softNudge = true` плавно сдвигает темп/подачу внутри текущего жанра).
      */
-    fun triggerReactiveWaveTailRefresh(debounceMs: Long = 600L) {
+    fun triggerReactiveWaveTailRefresh(
+        debounceMs: Long = 600L,
+        softNudge: Boolean = false,
+    ) {
         val engine = AiWaveEngine.sharedInstance ?: return
         if (!isMyWaveQueue()) return
+        if (autoPivotJob?.isActive == true) return
         val sessionId = queueSessionId
         reactiveTailRefreshJob?.cancel()
         reactiveTailRefreshJob =
             scope.launch {
                 try {
                     if (debounceMs > 0L) delay(debounceMs)
-                    if (sessionId != queueSessionId || !isMyWaveQueue()) return@launch
+                    if (sessionId != queueSessionId || !isMyWaveQueue() || autoPivotJob?.isActive == true) return@launch
                     val queueSnapshot = player.songQueue.value
                     val currentIdx = player.currentMediaItemIndex.value
                     val playedPrefix = if (currentIdx in queueSnapshot.indices) queueSnapshot.take(currentIdx + 1) else queueSnapshot
                     val existingIds = playedPrefix.mapTo(HashSet(), SongItem::id)
                     val existingKeys = playedPrefix.mapNotNullTo(HashSet()) { it.canonicalWaveKey().takeIf(String::isNotBlank) }
+                    val recentLabels = queueSnapshot.takeLast(14).map { it.wavePromptLabel() }
                     val result =
                         engine.generateWaveSongs(
                             seedSong = null,
                             count = AiWaveEngine.DEFAULT_WAVE_BATCH_SIZE,
                             backgroundLabel = true,
                             pivotVibe = false,
+                            softNudge = softNudge,
                             excludeIds = existingIds,
                             excludeTrackKeys = existingKeys,
+                            recentQueueLabels = recentLabels,
                         )
                     val fresh = result.getOrNull().orEmpty()
                     if (fresh.isEmpty() || sessionId != queueSessionId || !isMyWaveQueue()) return@launch
@@ -668,7 +676,7 @@ internal class AndroidQueueCoordinator(
                         vibeTag = engine.currentVibeTag(),
                     )
                     onSave()
-                    Timber.tag(TAG).d("Reactive wave tail refreshed with %d fresh tracks", filtered.size)
+                    Timber.tag(TAG).d("Reactive wave tail refreshed (softNudge=%s) with %d fresh tracks", softNudge, filtered.size)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -678,7 +686,7 @@ internal class AndroidQueueCoordinator(
     }
 
     /**
-     * Фоновый авторазворот хвоста очереди «Моей волны» после 3 быстрых скипов подряд:
+     * Фоновый авторазворот хвоста очереди «Моей волны» после 5 быстрых скипов подряд:
      * текущий трек не прерывается, а предстоящие треки тихо заменяются под другой срез вкуса.
      */
     fun triggerAutoPivotInBackground() {
@@ -687,6 +695,7 @@ internal class AndroidQueueCoordinator(
         if (!engine.shouldTriggerAutoPivot()) return
         if (autoPivotJob?.isActive == true) return
 
+        reactiveTailRefreshJob?.cancel()
         val sessionId = queueSessionId
         autoPivotJob =
             scope.launch {

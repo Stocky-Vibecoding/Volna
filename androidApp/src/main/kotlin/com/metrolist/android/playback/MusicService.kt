@@ -436,8 +436,8 @@ class MusicService :
                 onAdvance = { advanceQueueAfterCurrent() },
             )
         queueCoordinator.transitions = transitions
-        com.metrolist.android.custom.AiWaveEngine.sharedInstance?.onRequestReactiveTailRefresh = {
-            queueCoordinator.triggerReactiveWaveTailRefresh()
+        com.metrolist.android.custom.AiWaveEngine.sharedInstance?.onRequestReactiveTailRefresh = { softNudge ->
+            queueCoordinator.triggerReactiveWaveTailRefresh(softNudge = softNudge)
         }
         automotiveLibrary = AutomotiveMediaLibrary(this, database)
         media3Player =

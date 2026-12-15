@@ -104,6 +104,7 @@ class AiWaveEngine(
     private val waveMutex = Mutex()
     private val sessionSkippedUntilMs = ConcurrentHashMap<String, Long>()
     private val sessionSkippedLabels = ConcurrentHashMap<String, String>()
+    private val recentQuickSkipLabels = ArrayDeque<String>()
     private val recentDislikedSongIds = ConcurrentHashMap<String, Long>()
     private val sessionPositiveLabels = ArrayDeque<String>()
     private val sessionLock = Any()
@@ -151,13 +152,16 @@ class AiWaveEngine(
     private val recentlySyncedLikeKeys = ConcurrentHashMap<String, Long>()
 
     @Volatile
-    var onRequestReactiveTailRefresh: (() -> Unit)? = null
+    var onRequestReactiveTailRefresh: ((Boolean) -> Unit)? = null
 
     @Volatile
     private var consecutiveQuickSkips: Int = 0
 
     @Volatile
     private var lastAutoPivotMs: Long = 0L
+
+    @Volatile
+    private var lastSoftNudgeMs: Long = 0L
 
     @Volatile
     var isEarlyBatchPending: Boolean = false
@@ -552,6 +556,16 @@ class AiWaveEngine(
             val playedSec = (playedMs.coerceAtLeast(1_000L)) / 1000.0
             sendYandexRotorFeedback(song.id, type = "skip", totalPlayedSeconds = playedSec)
             consecutiveQuickSkips += 1
+            val skipLabel = if (artist.isNotBlank()) "$artist — ${song.title}" else song.title
+            if (skipLabel.isNotBlank()) {
+                synchronized(sessionLock) {
+                    recentQuickSkipLabels.remove(skipLabel)
+                    recentQuickSkipLabels.addFirst(skipLabel)
+                    while (recentQuickSkipLabels.size > 6) {
+                        recentQuickSkipLabels.removeLast()
+                    }
+                }
+            }
             val reaction =
                 if (playedMs in 0L..9_999L) {
                     TrackReactionType.QUICK_SKIP_INSTANT
@@ -559,8 +573,16 @@ class AiWaveEngine(
                     TrackReactionType.QUICK_SKIP_EARLY
                 }
             configStore.recordArtistReaction(artist = artist, reaction = reaction)
-            if (configStore.current.waveSource == WaveSource.YANDEX && consecutiveQuickSkips >= 2) {
-                onRequestReactiveTailRefresh?.invoke()
+            val cfgNow = configStore.current
+            val canSoftNudgeNow =
+                cfgNow.waveAutoPivotEnabled &&
+                    consecutiveQuickSkips in SOFT_NUDGE_SKIP_THRESHOLD until AUTO_PIVOT_SKIP_THRESHOLD &&
+                    (now - lastSoftNudgeMs) >= SOFT_NUDGE_COOLDOWN_MS
+            if (canSoftNudgeNow) {
+                lastSoftNudgeMs = now
+                onRequestReactiveTailRefresh?.invoke(true)
+            } else if (cfgNow.waveSource == WaveSource.YANDEX && consecutiveQuickSkips == 2) {
+                onRequestReactiveTailRefresh?.invoke(true)
             }
         }
     }
@@ -630,6 +652,9 @@ class AiWaveEngine(
     fun markAutoPivotTriggered(emitAutoEvent: Boolean = true) {
         consecutiveQuickSkips = 0
         lastAutoPivotMs = System.currentTimeMillis()
+        synchronized(sessionLock) {
+            recentQuickSkipLabels.clear()
+        }
         if (emitAutoEvent) {
             MascotEventPhrases.emit(MascotEventType.AUTO_PIVOT_SKIPS)
         }
@@ -649,7 +674,7 @@ class AiWaveEngine(
         sendYandexRotorFeedback(song.id, type = "dislike")
         recordSessionSkip(song, isQuickSkip = false)
         if (configStore.current.waveSource == WaveSource.YANDEX) {
-            onRequestReactiveTailRefresh?.invoke()
+            onRequestReactiveTailRefresh?.invoke(false)
         }
     }
 
@@ -668,7 +693,7 @@ class AiWaveEngine(
         sendYandexRotorFeedback(song.id, type = "dislike")
         recordSessionSkip(song, isQuickSkip = false)
         if (configStore.current.waveSource == WaveSource.YANDEX) {
-            onRequestReactiveTailRefresh?.invoke()
+            onRequestReactiveTailRefresh?.invoke(false)
         }
     }
 
@@ -870,6 +895,7 @@ class AiWaveEngine(
         backgroundLabel: Boolean = false,
         pivotVibe: Boolean = false,
         isManualPivot: Boolean = false,
+        softNudge: Boolean = false,
         excludeIds: Set<String> = emptySet(),
         excludeTrackKeys: Set<String> = emptySet(),
         recentQueueLabels: List<String> = emptyList(),
@@ -941,6 +967,7 @@ class AiWaveEngine(
                             cfg = cfg,
                             targetCount = targetCount,
                             pivotVibe = pivotVibe,
+                            softNudge = softNudge,
                             vibeCluster = vibeCluster,
                             excludeIds = excludeIds,
                             excludeTrackKeys = excludeTrackKeys,
@@ -951,6 +978,9 @@ class AiWaveEngine(
                     if (externalSongs.isNotEmpty()) {
                         if (pivotVibe) {
                             markAutoPivotTriggered(emitAutoEvent = !isManualPivot)
+                        } else if (softNudge) {
+                            lastSoftNudgeMs = System.currentTimeMillis()
+                            MascotEventPhrases.emit(MascotEventType.SOFT_NUDGE_SKIPS)
                         }
                         val savedWave =
                             externalSongs.map { song ->
@@ -1047,6 +1077,7 @@ class AiWaveEngine(
                         avoidClusterFamilies = avoidClusterFamilies,
                         pivotVibe = pivotVibe,
                         isManualPivot = isManualPivot,
+                        softNudge = softNudge,
                         requestCount = requestCount,
                         liveFreshHints = preloadedFreshPool?.suggestions.orEmpty().take(18),
                         recentQueueLabels = recentQueueLabels,
@@ -1332,6 +1363,9 @@ class AiWaveEngine(
 
                 if (pivotVibe) {
                     markAutoPivotTriggered(emitAutoEvent = !isManualPivot)
+                } else if (softNudge) {
+                    lastSoftNudgeMs = System.currentTimeMillis()
+                    MascotEventPhrases.emit(MascotEventType.SOFT_NUDGE_SKIPS)
                 }
 
                 if (seedSong == null && !usedOfflineFallback) {
@@ -1932,6 +1966,7 @@ class AiWaveEngine(
         cfg: CustomAppConfig,
         targetCount: Int,
         pivotVibe: Boolean,
+        softNudge: Boolean = false,
         vibeCluster: SessionVibeCluster? = null,
         excludeIds: Set<String>,
         excludeTrackKeys: Set<String>,
@@ -2108,6 +2143,8 @@ class AiWaveEngine(
                     activeVkOffset = 0
                 } else if (pivotVibe) {
                     activeVkOffset = 0
+                } else if (softNudge) {
+                    activeVkOffset += 8
                 }
 
                 val batchSize = (targetCount + 10).coerceAtMost(35)
@@ -2773,6 +2810,7 @@ class AiWaveEngine(
         avoidClusterFamilies: List<String> = emptyList(),
         pivotVibe: Boolean,
         isManualPivot: Boolean = false,
+        softNudge: Boolean = false,
         requestCount: Int = DEFAULT_WAVE_BATCH_SIZE,
         liveFreshHints: List<AiTrackSuggestion> = emptyList(),
         recentQueueLabels: List<String> = emptyList(),
@@ -2847,11 +2885,27 @@ class AiWaveEngine(
             }
 
             val recentSkipsForDrift =
-                sessionSkippedUntilMs
-                    .filterValues { it > nowMs }
-                    .keys
-                    .mapNotNull { sessionSkippedLabels[it] }
+                synchronized(sessionLock) { recentQuickSkipLabels.toList() }
+                    .ifEmpty {
+                        sessionSkippedUntilMs
+                            .filterValues { it > nowMs }
+                            .keys
+                            .mapNotNull { sessionSkippedLabels[it] }
+                            .take(4)
+                    }
                     .take(4)
+
+            if (softNudge && !pivotVibe) {
+                appendLine()
+                val skippedLine =
+                    if (recentSkipsForDrift.isNotEmpty()) {
+                        " (только что пролистаны: ${recentSkipsForDrift.joinToString("; ")})"
+                    } else {
+                        ""
+                    }
+                appendLine("ПЛАВНАЯ ДОКРУТКА ВНУТРИ ЖАНРА (НЕ КАРДИНАЛЬНЫЙ РАЗВОРОТ): пользователь пролистал подряд 2–3 трека$skippedLine, но НЕ разворачивал волну. ОСТАВЬ зафиксированный жанровый срез выше, НЕ прыгай в другой жанр — просто плавно докрути оттенок внутри этого же жанра: чуть смени темп/энергетику, подачу вокала или перейди к другим артистам этого же среза, уводя звук подальше от пролистанных треков.")
+            }
+
             WaveTasteModel
                 .buildSessionDriftHint(
                     recentPositives = profile.sessionPositiveTracks,
@@ -4023,6 +4077,8 @@ class AiWaveEngine(
         private const val DAY_MS = 24L * 3600L * 1_000L
         private const val SESSION_SKIP_COOLDOWN_MS = 210 * 60 * 1_000L // 3.5 часа
         private const val DISLIKE_SKIP_DEDUP_WINDOW_MS = 15_000L
+        private const val SOFT_NUDGE_SKIP_THRESHOLD = 3
+        private const val SOFT_NUDGE_COOLDOWN_MS = 35_000L
         private const val AUTO_PIVOT_SKIP_THRESHOLD = 5
         private const val AUTO_PIVOT_COOLDOWN_MS = 75_000L
 
