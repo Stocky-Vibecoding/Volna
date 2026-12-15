@@ -63,6 +63,24 @@ private data class StructuredTasteProfile(
                 sessionPositiveTracks.isNotEmpty()
 }
 
+private data class SessionVibeCluster(
+    val id: String,
+    val familyId: String,
+    val genreFamily: String,
+    val rawGenres: List<String>,
+    val anchorTrackLabels: List<String>,
+    val anchorTrackItems: List<LikedTrackBackup>,
+    val anchorArtists: List<String>,
+    val similarArtists: List<String>,
+    val hasRussianCore: Boolean,
+) {
+    val shortBannerLabel: String
+        get() {
+            val sample = anchorArtists.take(2).joinToString(", ")
+            return if (sample.isNotBlank()) "$genreFamily • $sample" else genreFamily
+        }
+}
+
 private data class ResolvedWaveCandidate(
     val song: SongItem,
     val isRu: Boolean,
@@ -112,6 +130,20 @@ class AiWaveEngine(
     private val recentYandexSeedKeys = ArrayDeque<String>()
     private val recentVkSeedKeys = ArrayDeque<String>()
     private val recentYtSeedKeys = ArrayDeque<String>()
+
+    private val vibeLock = Any()
+
+    @Volatile
+    private var activeVibeCluster: SessionVibeCluster? = null
+
+    @Volatile
+    private var lastClusterSettingsKey: String? = null
+
+    private val triedClusterIds = ArrayDeque<String>()
+    private val triedClusterFamilies = ArrayDeque<String>()
+
+    private val _activeVibeLabel = MutableStateFlow<String?>(null)
+    val activeVibeLabel: StateFlow<String?> = _activeVibeLabel.asStateFlow()
 
     private val feedbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val yandexRotorMetaBySongId = ConcurrentHashMap<String, Triple<String, String?, String?>>()
@@ -879,6 +911,29 @@ class AiWaveEngine(
                     return@withLock Result.failure(err)
                 }
 
+                val knownRuArtists = collectKnownRussianArtists(cfg)
+                val vibeCluster =
+                    if (seedSong == null) {
+                        selectOrReuseSessionVibeCluster(
+                            cfg = cfg,
+                            pivotVibe = pivotVibe,
+                            knownRuArtists = knownRuArtists,
+                        )
+                    } else {
+                        null
+                    }
+                val avoidClusterFamilies =
+                    if (pivotVibe) {
+                        synchronized(vibeLock) {
+                            triedClusterFamilies
+                                .filter { it != vibeCluster?.genreFamily }
+                                .distinct()
+                                .takeLast(4)
+                        }
+                    } else {
+                        emptyList()
+                    }
+
                 // Если выбран внешний источник волны (Яндекс / VK / YouTube), берём рекомендации напрямую оттуда
                 if (seedSong == null && cfg.waveSource != WaveSource.GEMINI) {
                     val externalResult =
@@ -886,6 +941,7 @@ class AiWaveEngine(
                             cfg = cfg,
                             targetCount = targetCount,
                             pivotVibe = pivotVibe,
+                            vibeCluster = vibeCluster,
                             excludeIds = excludeIds,
                             excludeTrackKeys = excludeTrackKeys,
                             showUiProgress = showUiProgress,
@@ -941,7 +997,7 @@ class AiWaveEngine(
                     }
                 }
 
-                val profile = collectStructuredTasteProfile(cfg)
+                val profile = collectStructuredTasteProfile(cfg, knownRuArtists = knownRuArtists)
                 val effectiveEra = if (seedSong == null) cfg.waveEra else WaveEra.ANY
                 val wantsStrictFresh = effectiveEra == WaveEra.FRESH
                 val wantsStrictModern = effectiveEra == WaveEra.MODERN
@@ -987,6 +1043,8 @@ class AiWaveEngine(
                         cfg = cfg,
                         seedSong = seedSong,
                         profile = profile,
+                        vibeCluster = vibeCluster,
+                        avoidClusterFamilies = avoidClusterFamilies,
                         pivotVibe = pivotVibe,
                         isManualPivot = isManualPivot,
                         requestCount = requestCount,
@@ -1030,9 +1088,28 @@ class AiWaveEngine(
                     }
 
                 val knownReleaseDates = liveFreshResult.releaseDatesByKey
+                // Когда сессия зафиксирована на жанровом кластере, не подмешиваем вслепую случайные новинки других жанров:
+                // в режиме FRESH или для артистов этого же кластера/соседей — можно, иначе Gemini сам отбирает подходящее из liveFreshHints.
+                val clusterArtistKeys =
+                    vibeCluster?.let { c ->
+                        (c.anchorArtists + c.similarArtists)
+                            .mapTo(HashSet()) { CustomConfigStore.buildArtistKey(it) }
+                            .filterTo(HashSet()) { it.isNotBlank() }
+                    }.orEmpty()
                 val directMixFreshPool =
                     if (cfg.waveMood == WaveMood.ANY && cfg.waveCharacter != WaveCharacter.DISCOVERY) {
-                        liveFreshResult.suggestions.take(if (wantsStrictFresh) 10 else 4)
+                        val rawPool = liveFreshResult.suggestions
+                        val aligned =
+                            if (clusterArtistKeys.isNotEmpty() && !wantsStrictFresh) {
+                                rawPool.filter { sug ->
+                                    CustomConfigStore.splitArtistNames(sug.artist).any { single ->
+                                        CustomConfigStore.buildArtistKey(single) in clusterArtistKeys
+                                    }
+                                }
+                            } else {
+                                rawPool
+                            }
+                        aligned.take(if (wantsStrictFresh) 10 else 4)
                     } else {
                         emptyList()
                     }
@@ -1855,6 +1932,7 @@ class AiWaveEngine(
         cfg: CustomAppConfig,
         targetCount: Int,
         pivotVibe: Boolean,
+        vibeCluster: SessionVibeCluster? = null,
         excludeIds: Set<String>,
         excludeTrackKeys: Set<String>,
         @Suppress("UNUSED_PARAMETER") showUiProgress: Boolean,
@@ -1869,7 +1947,13 @@ class AiWaveEngine(
                         (activeYandexRadioSessionId == null && lastYandexRotorTrackId == null) ||
                         lastYandexRotorSettingsKey != settingsKey
 
-                val localSeeds = collectRecentLocalSeedCandidates(cfg, limit = 20)
+                val clusterSeeds = vibeCluster?.anchorTrackItems.orEmpty()
+                val localSeeds =
+                    if (clusterSeeds.isNotEmpty()) {
+                        clusterSeeds + collectRecentLocalSeedCandidates(cfg, limit = 20)
+                    } else {
+                        collectRecentLocalSeedCandidates(cfg, limit = 20)
+                    }.distinctBy { CustomConfigStore.buildCanonicalTrackKey(it.artist, it.title).ifBlank { it.id } }
                 val hasYandexToken = cfg.yandexToken.isNotBlank()
                 var usedTrackSeed = false
 
@@ -1877,7 +1961,7 @@ class AiWaveEngine(
                     if (!hasYandexToken) {
                         // Без аккаунта Яндекса: волна по публичному графу Яндекса и нашим локальным лайкам (звук через VK/YTM)
                         yandexProvider.fetchPublicGraphWaveBatch(
-                            seedArtists = collectLocalSeedArtists(cfg),
+                            seedArtists = vibeCluster?.anchorArtists?.ifEmpty { null } ?: collectLocalSeedArtists(cfg),
                             character = cfg.waveCharacter,
                             language = cfg.waveLanguage,
                             limit = (targetCount + 6).coerceAtMost(24),
@@ -2005,7 +2089,13 @@ class AiWaveEngine(
             }
 
             WaveSource.VK -> {
-                val localSeeds = collectRecentLocalSeedCandidates(cfg, limit = 20)
+                val clusterSeeds = vibeCluster?.anchorTrackItems.orEmpty()
+                val localSeeds =
+                    if (clusterSeeds.isNotEmpty()) {
+                        clusterSeeds + collectRecentLocalSeedCandidates(cfg, limit = 20)
+                    } else {
+                        collectRecentLocalSeedCandidates(cfg, limit = 20)
+                    }.distinctBy { CustomConfigStore.buildCanonicalTrackKey(it.artist, it.title).ifBlank { it.id } }
                 val needNewSeed = pivotVibe || activeVkSeedAudioKey == null || activeVkOffset >= 60
                 if (needNewSeed && localSeeds.isNotEmpty()) {
                     var resolvedKey: String? = null
@@ -2312,12 +2402,14 @@ class AiWaveEngine(
             )
         }
 
-    /** Граф похожих артистов: РУ-сцена → Яндекс.Музыка (фолбэк Deezer), зарубежка → Deezer (фолбэк Яндекс). */
+    /** Граф похожих артистов: РУ-сцена (включая латинские ники с русскими треками) → Яндекс.Музыка (фолбэк Deezer), зарубежка → Deezer (фолбэк Яндекс). */
     private suspend fun fetchGraphSimilarArtists(
         artist: String,
         limit: Int,
+        knownRuArtists: Set<String> = emptySet(),
     ): List<String> {
-        val isRu = LocalCensorshipAdvisor.isRussianTrack(artist, "")
+        val norm = CustomConfigStore.buildArtistKey(artist)
+        val isRu = (norm.isNotBlank() && norm in knownRuArtists) || LocalCensorshipAdvisor.isRussianTrack(artist, "")
         return if (isRu) {
             val fromYandex = yandexProvider.fetchSimilarArtists(artist, limit = limit)
             if (fromYandex.isNotEmpty()) fromYandex else deezerClient.fetchRelatedArtists(artist, limit = limit)
@@ -2331,8 +2423,10 @@ class AiWaveEngine(
     private suspend fun fetchGraphArtistTopTracks(
         artist: String,
         limit: Int,
+        knownRuArtists: Set<String> = emptySet(),
     ): List<AiTrackSuggestion> {
-        val isRu = LocalCensorshipAdvisor.isRussianTrack(artist, "")
+        val norm = CustomConfigStore.buildArtistKey(artist)
+        val isRu = (norm.isNotBlank() && norm in knownRuArtists) || LocalCensorshipAdvisor.isRussianTrack(artist, "")
         return if (isRu) {
             val fromYandex = yandexProvider.fetchArtistTopTracks(artist, limit = limit)
             if (fromYandex.isNotEmpty()) fromYandex else deezerClient.fetchArtistTopTracks(artist, limit = limit)
@@ -2675,6 +2769,8 @@ class AiWaveEngine(
         cfg: CustomAppConfig,
         seedSong: SongItem?,
         profile: StructuredTasteProfile,
+        vibeCluster: SessionVibeCluster? = null,
+        avoidClusterFamilies: List<String> = emptyList(),
         pivotVibe: Boolean,
         isManualPivot: Boolean = false,
         requestCount: Int = DEFAULT_WAVE_BATCH_SIZE,
@@ -2697,19 +2793,56 @@ class AiWaveEngine(
                 appendLine("Собери радио-волну, развивающую трек: \"$seedArtist — ${seedSong.title}\".")
                 appendLine("Сохраняй то же звучание, темп (BPM), бас, подачу вокала и настроение, но добавляй органичные свежие треки.")
             } else {
-                appendLine("Ты — точный музыкальный куратор. Собери персональную волну, которая звучит как единый цельный плейлист по актуальному вкусу пользователя.")
+                appendLine("Ты — точный музыкальный куратор (как «Моя волна» в Яндекс.Музыке, но с органичной зарубежкой и свежаком). Собери единый цельный поток В ОДНОМ жанре и энергетике без скачков.")
                 appendLine("Характер волны: ${cfg.waveCharacter.promptHint}.")
                 appendLine("Эпоха: ${cfg.waveEra.promptHint}.")
                 appendLine("Язык: ${cfg.waveLanguage.promptHint}.")
                 appendLine("Настроение: ${cfg.waveMood.promptHint}.")
             }
 
+            if (vibeCluster != null && seedSong == null) {
+                appendLine()
+                appendLine("ЗАФИКСИРОВАННЫЙ ЖАНРОВЫЙ СРЕЗ СЕССИИ (СТРОГИЙ КОРИДОР — НЕ ВЫХОДИ ЗА ЕГО ПРЕДЕЛЫ ВСЮ ПАЧКУ):")
+                val rawTagNote =
+                    if (vibeCluster.rawGenres.isNotEmpty()) {
+                        " (теги каталога: ${vibeCluster.rawGenres.joinToString(", ")})"
+                    } else {
+                        ""
+                    }
+                appendLine("• Целевой жанр и вайб: ${vibeCluster.genreFamily}$rawTagNote.")
+                if (vibeCluster.anchorTrackLabels.isNotEmpty()) {
+                    appendLine("• Опорные треки ЭТОГО среза из лайков пользователя (ориентируйся именно на их звук и темп, НЕ копируй обратно): ${vibeCluster.anchorTrackLabels.joinToString("; ")}.")
+                }
+                if (vibeCluster.anchorArtists.isNotEmpty()) {
+                    appendLine("• Опорные артисты ЭТОГО среза: ${vibeCluster.anchorArtists.joinToString(", ")}.")
+                }
+                if (vibeCluster.similarArtists.isNotEmpty()) {
+                    appendLine("• Реальные похожие артисты из графа каталога для ЭТОГО среза (отличная опора для РУ-слотов и соседней сцены): ${vibeCluster.similarArtists.joinToString(", ")}.")
+                }
+                val hasPostPunk = vibeCluster.rawGenres.any { it.contains("postpunk") || it.contains("punk") }
+                val hasPhonk = vibeCluster.rawGenres.any { it.contains("phonk") }
+                val forbidden =
+                    buildList {
+                        if (!hasPostPunk) add("постпанк/колдвейв")
+                        if (!hasPhonk) add("фонк/мемфис-фонк")
+                        add("шансон")
+                        add("случайную радио-попсу")
+                    }.joinToString(", ")
+                appendLine("• СТРОГИЙ ЗАПРЕТ ЖАНРОВЫХ ПРЫЖКОВ: каждый трек в пачке (и русский, и зарубежный!) обязан строго попадать в «${vibeCluster.genreFamily}» по темпу (BPM), продакшену и подаче. КАТЕГОРИЧЕСКИ НЕ подмешивай $forbidden или треки из других жанров пользователя.")
+            }
+
             if (pivotVibe) {
                 appendLine()
+                val avoidNote =
+                    if (avoidClusterFamilies.isNotEmpty()) {
+                        " НЕ возвращайся к жанрам, которые пользователь только что перелистнул: ${avoidClusterFamilies.joinToString(", ")}."
+                    } else {
+                        ""
+                    }
                 if (isManualPivot) {
-                    appendLine("ВАЖНЫЙ ПОВОРОТ НАСТРОЕНИЯ: пользователь вручную развернул волну. Смени темп, энергетику и поджанр на ДРУГОЙ заметно отличающийся срез вкуса пользователя из его профиля (сохраняя заданные фильтры языка/настроения/эпохи).")
+                    appendLine("ВАЖНЫЙ ПОВОРОТ ВОЛНЫ: пользователь вручную развернул волну двойным тапом — держи ТОЛЬКО новый зафиксированный срез выше.$avoidNote")
                 } else {
-                    appendLine("ВАЖНЫЙ ПОВОРОТ НАСТРОЕНИЯ: пользователь пропустил несколько треков подряд. Смени темп, энергетику и поджанр на ДРУГОЙ срез вкуса пользователя из его профиля (сохраняя заданные фильтры языка/настроения/эпохи).")
+                    appendLine("ВАЖНЫЙ ПОВОРОТ ВОЛНЫ: пользователь пропустил несколько треков подряд — держи ТОЛЬКО новый зафиксированный срез выше.$avoidNote")
                 }
             }
 
@@ -2731,28 +2864,36 @@ class AiWaveEngine(
 
             if (profile.isNotEmpty) {
                 appendLine()
-                appendLine("АКТУАЛЬНЫЙ ПРОФИЛЬ ВКУСА (используй как точный эталон поджанра, продакшена и энергии, НЕ копируй эти треки обратно):")
-                if (profile.coreRecentTracks.isNotEmpty()) {
-                    appendLine("• Свежие любимые и недавние треки: ${profile.coreRecentTracks.joinToString("; ")}.")
-                }
-                if (profile.topArtists.isNotEmpty()) {
-                    appendLine("• Ядро любимых артистов: ${profile.topArtists.joinToString(", ")}.")
-                }
-                if (profile.graphNeighborHints.isNotEmpty()) {
-                    appendLine("• Близкие соседи по сцене и фитам (для слота «новое для тебя», НЕ нарушая 50/50 по языку): ${profile.graphNeighborHints.joinToString(", ")}.")
+                if (vibeCluster != null && seedSong == null) {
+                    appendLine("ДОПОЛНИТЕЛЬНЫЙ КОНТЕКСТ ВКУСА (только для понимания уровня продакшена и эстетики, приоритет — строго у ЗАФИКСИРОВАННОГО СРЕЗА выше):")
+                    if (profile.topArtists.isNotEmpty()) {
+                        appendLine("• Общие любимые артисты: ${profile.topArtists.take(8).joinToString(", ")}.")
+                    }
+                } else {
+                    appendLine("АКТУАЛЬНЫЙ ПРОФИЛЬ ВКУСА (используй как точный эталон поджанра, продакшена и энергии, НЕ копируй эти треки обратно):")
+                    if (profile.coreRecentTracks.isNotEmpty()) {
+                        appendLine("• Свежие любимые и недавние треки: ${profile.coreRecentTracks.joinToString("; ")}.")
+                    }
+                    if (profile.topArtists.isNotEmpty()) {
+                        appendLine("• Ядро любимых артистов: ${profile.topArtists.joinToString(", ")}.")
+                    }
+                    if (profile.graphNeighborHints.isNotEmpty()) {
+                        appendLine("• Близкие соседи по сцене и фитам (для слота «новое для тебя», НЕ нарушая баланс по языку): ${profile.graphNeighborHints.joinToString(", ")}.")
+                    }
                 }
             }
 
             if (seedSong == null && cfg.waveEra == WaveEra.FRESH && liveFreshHints.isNotEmpty()) {
                 val hintLine = liveFreshHints.joinToString("; ") { "${it.artist} - ${it.title}" }
                 appendLine()
-                appendLine("АКТУАЛЬНЫЕ СВЕЖИЕ РЕЛИЗЫ КАТАЛОГА ЗА ПОСЛЕДНИЙ ГОД (отбери из них самые подходящие по вкусу/настроению/характеру и дополни другими реальными релизами строго с $oneYearAgoStr по $todayStr): $hintLine.")
+                appendLine("АКТУАЛЬНЫЕ СВЕЖИЕ РЕЛИЗЫ КАТАЛОГА ЗА ПОСЛЕДНИЙ ГОД (отбери ТОЛЬКО те, что совпадают с зафиксированным жанром, и дополни другими реальными релизами строго с $oneYearAgoStr по $todayStr): $hintLine.")
             }
 
             appendLine()
             appendLine(WaveTasteModel.buildDiscoveryLadderDirective(cfg.waveCharacter))
 
             if (seedSong == null) {
+                val clusterDesc = vibeCluster?.genreFamily ?: "ядра вкуса"
                 when (cfg.waveEra) {
                     WaveEra.FRESH -> {
                         appendLine("СТРОГАЯ СВЕЖЕСТЬ (до 1 года): 100% треков должны быть выпущены строго в период с $oneYearAgoStr по $todayStr. Ставь \"fresh\":true. НИКАКИХ хитов старше 12 месяцев!")
@@ -2766,12 +2907,12 @@ class AiWaveEngine(
                             val freshForeignTarget = (foreignTarget / 4).coerceAtLeast(1)
                             val otherRuTarget = ruTarget - freshRuTarget
                             val otherForeignTarget = foreignTarget - freshForeignTarget
-                            appendLine("КВОТЫ БАЛАНСА И СВЕЖЕСТИ (СТРОГО ОБЯЗАТЕЛЬНО): из $requestCount треков выдай РОВНО $ruTarget русскоязычных и $foreignTarget зарубежных (50/50 в естественном перемешанном порядке) ТОГО ЖЕ поджанра, энергии и звучания:")
+                            appendLine("КВОТЫ БАЛАНСА И СВЕЖЕСТИ (СТРОГО ОБЯЗАТЕЛЬНО): из $requestCount треков выдай РОВНО $ruTarget русскоязычных и $foreignTarget зарубежных (50/50 в естественном перемешанном порядке) СТРОГО внутри жанра «$clusterDesc»:")
                             appendLine("• $freshRuTarget — свежие русские релизы не старше 2 лет (с $twoYearsAgoStr по $todayStr, ставь \"fresh\":true);")
                             appendLine("• $freshForeignTarget — свежие зарубежные релизы не старше 2 лет (с $twoYearsAgoStr по $todayStr, ставь \"fresh\":true);")
-                            appendLine("• $otherRuTarget — русские треки любых годов под вкус (\"fresh\":false);")
-                            appendLine("• $otherForeignTarget — зарубежные треки любых годов под вкус (\"fresh\":false).")
-                            appendLine("НЕ заменяй русские слоты зарубежными, даже если в графе соседей больше западных артистов.")
+                            appendLine("• $otherRuTarget — русские треки любых годов строго под «$clusterDesc» (\"fresh\":false);")
+                            appendLine("• $otherForeignTarget — зарубежные треки любых годов строго под «$clusterDesc» (\"fresh\":false).")
+                            appendLine("Зарубежные слоты подбирай строго как западный аналог именно «$clusterDesc» по темпу и звуку, а НЕ случайный поп, рок, постпанк или фонк.")
                         } else {
                             appendLine("КВОТА СВЕЖЕСТИ: ~25% треков должны быть свежими релизами не старше 2 лет (с $twoYearsAgoStr по $todayStr, ставь \"fresh\":true), остальные ~75% — треки любых годов под вкус (\"fresh\":false).")
                         }
@@ -2780,7 +2921,7 @@ class AiWaveEngine(
                 }
 
                 if (cfg.waveLanguage == WaveLanguage.ANY && cfg.waveEra != WaveEra.ANY) {
-                    appendLine("По языку (СТРОГО ОБЯЗАТЕЛЬНО): из $requestCount треков выдай РОВНО $ruTarget русскоязычных и $foreignTarget зарубежных (в естественном перемешанном порядке) ТОЛЬКО того же поджанра, энергии и звучания (если в ядре рэп/трэп/фонк/клуб — давай близкий зарубежный рэп/трэп/фонк/электронику, а не случайный поп, рок или инди). НЕ заменяй русские слоты зарубежными.")
+                    appendLine("По языку (СТРОГО ОБЯЗАТЕЛЬНО): из $requestCount треков выдай РОВНО $ruTarget русскоязычных и $foreignTarget зарубежных (в естественном перемешанном порядке) ТОЛЬКО внутри жанра «$clusterDesc» с тем же темпом и звучанием. Зарубежные слоты обязаны быть точным западным аналогом «$clusterDesc».")
                 }
             }
 
@@ -2863,10 +3004,351 @@ class AiWaveEngine(
         songs.filter { isCandidateFeedbackClean(it, respectSessionSkips, respectPlayedCooldown) }
 
     /**
+     * Определяет всех артистов РУ/СНГ-сцены по лайкам пользователя (включая латинские ники вроде
+     * PROOVY, dabbackwood, ROUSEMEBABY, Horus, ShonZi, если у них есть русские названия треков).
+     */
+    private fun collectKnownRussianArtists(cfg: CustomAppConfig): Set<String> {
+        val ruSet = HashSet<String>()
+        fun inspect(
+            artist: String,
+            title: String,
+        ) {
+            if (artist.isBlank()) return
+            if (LocalCensorshipAdvisor.isRussianTrack(artist, title)) {
+                CustomConfigStore.splitArtistNames(artist).forEach { single ->
+                    val k = CustomConfigStore.buildArtistKey(single)
+                    if (k.length >= 2) ruSet.add(k)
+                }
+            }
+        }
+        orderedLikedSongsByRecency().take(120).forEach { s ->
+            inspect(s.artists.joinToString(", ") { it.name }.trim(), s.title)
+        }
+        cfg.likedTracksBackup.take(200).forEach { inspect(it.artist, it.title) }
+        cfg.externalTasteProfile.take(200).forEach { inspect(it.artist, it.title) }
+        return ruSet
+    }
+
+    private fun mapYandexGenreToFamily(rawGenres: List<String>): Pair<String, String>? {
+        if (rawGenres.isEmpty()) return null
+        val joined = rawGenres.joinToString(" ").lowercase()
+        return when {
+            joined.contains("rave") ||
+                joined.contains("hyperpop") ||
+                joined.contains("electronic") ||
+                joined.contains("dance") ||
+                joined.contains("house") ||
+                joined.contains("techno") ||
+                joined.contains("electro") ||
+                joined.contains("dnb") ||
+                joined.contains("dubstep") ||
+                joined.contains("trance") ||
+                joined.contains("hardstyle") ||
+                joined.contains("edm") ||
+                joined.contains("club") -> "rave_electro" to "Рейв / Электроника / Клуб"
+
+            joined.contains("phonk") -> "phonk" to "Фонк / Бас"
+
+            joined.contains("rusrap") ||
+                joined.contains("rap") ||
+                joined.contains("hiphop") ||
+                joined.contains("trap") ||
+                joined.contains("cloud") ||
+                joined.contains("drill") ||
+                joined.contains("grime") ||
+                joined.contains("rage") -> "rap_trap" to "Рэп / Трэп / Клауд"
+
+            joined.contains("postpunk") ||
+                joined.contains("punk") ||
+                joined.contains("rock") ||
+                joined.contains("metal") ||
+                joined.contains("alternative") ||
+                joined.contains("grunge") ||
+                joined.contains("emo") ||
+                joined.contains("shoegaze") -> "rock_alt" to "Рок / Альтернатива"
+
+            joined.contains("indie") ||
+                joined.contains("dreampop") ||
+                joined.contains("synthpop") ||
+                joined.contains("bedroom") ||
+                joined.contains("pop") ||
+                joined.contains("ruspop") ||
+                joined.contains("folk") -> "indie_pop" to "Инди / Альт-поп / Мелодика"
+
+            joined.contains("rnb") ||
+                joined.contains("soul") ||
+                joined.contains("funk") ||
+                joined.contains("lofi") ||
+                joined.contains("chill") ||
+                joined.contains("ambient") ||
+                joined.contains("jazz") -> "rnb_chill" to "R&B / Соул / Чилл"
+
+            else -> {
+                val first = rawGenres.first()
+                "genre_$first" to first.replaceFirstChar { it.uppercase() }
+            }
+        }
+    }
+
+    /**
+     * Фиксирует ОДИН цельный жанровый срез на всю сессию («Session Vibe Lock»).
+     * - При обычной догрузке (`pivotVibe = false`) возвращает уже зафиксированный кластер, чтобы волна держала один жанр.
+     * - При развороте (`pivotVibe = true`, двойной тап по маскоту или авторазворот) переключается на ДРУГОЙ
+     *   непробованный жанровый срез из лайков пользователя, перебирая разные направления, пока не попадёт в настрой.
+     */
+    private suspend fun selectOrReuseSessionVibeCluster(
+        cfg: CustomAppConfig,
+        pivotVibe: Boolean,
+        knownRuArtists: Set<String>,
+    ): SessionVibeCluster? =
+        withContext(Dispatchers.IO) {
+            val settingsKey =
+                "${cfg.waveSource.name}|${cfg.waveCharacter.name}|${cfg.waveMood.name}|${cfg.waveLanguage.name}|${cfg.waveEra.name}"
+            synchronized(vibeLock) {
+                if (lastClusterSettingsKey != settingsKey) {
+                    activeVibeCluster = null
+                    triedClusterIds.clear()
+                    triedClusterFamilies.clear()
+                    lastClusterSettingsKey = settingsKey
+                    _activeVibeLabel.value = null
+                }
+                if (!pivotVibe && activeVibeCluster != null) {
+                    return@withContext activeVibeCluster
+                }
+            }
+
+            // Собираем свежие лайки пользователя (приоритет недавним лайкам)
+            val likedPool = ArrayList<LikedTrackBackup>()
+            val seenTracks = HashSet<String>()
+            fun pushTrack(item: LikedTrackBackup) {
+                val art = item.artist.trim()
+                val title = item.title.trim()
+                if (art.isBlank() || title.isBlank()) return
+                if (configStore.isTrackDisliked(art, title)) return
+                if (configStore.isArtistSuppressed(art)) return
+                val k = CustomConfigStore.buildCanonicalTrackKey(art, title)
+                if (k.isNotBlank() && seenTracks.add(k)) {
+                    likedPool.add(item)
+                }
+            }
+            orderedLikedSongsByRecency().take(45).forEach { s ->
+                val art = s.artists.joinToString(", ") { it.name }.trim()
+                pushTrack(
+                    LikedTrackBackup(
+                        id = s.id,
+                        artist = art,
+                        title = s.title,
+                        thumbnail = s.thumbnail?.takeUnless { CustomMascotAssets.isFallbackCoverUri(it) },
+                    ),
+                )
+            }
+            cfg.likedTracksBackup.take(45).forEach(::pushTrack)
+            if (likedPool.size < 10) {
+                cfg.externalTasteProfile.take(30).forEach(::pushTrack)
+            }
+            if (likedPool.isEmpty()) return@withContext null
+
+            // Берём до 14 разных якорных артистов из последних лайков и узнаём их реальные жанры из Яндекс.Музыки
+            val artistOrder = LinkedHashMap<String, String>()
+            val tracksByArtistKey = LinkedHashMap<String, MutableList<LikedTrackBackup>>()
+            likedPool.forEach { item ->
+                val primaryArtist = CustomConfigStore.splitArtistNames(item.artist).firstOrNull() ?: item.artist
+                val aKey = CustomConfigStore.buildArtistKey(primaryArtist)
+                if (aKey.length < 2) return@forEach
+                artistOrder.putIfAbsent(aKey, primaryArtist)
+                tracksByArtistKey.getOrPut(aKey) { mutableListOf() }.add(item)
+            }
+
+            val probeArtists = artistOrder.entries.take(14).toList()
+            val profilesByKey = HashMap<String, YandexArtistProfile>()
+            if (PlaybackNetworkStateStore.current.connected && !CustomMediaCacheManager.isNetworkUnstable()) {
+                try {
+                    withTimeoutOrNull(2_400L) {
+                        coroutineScope {
+                            probeArtists
+                                .map { (aKey, displayName) ->
+                                    async(Dispatchers.IO) {
+                                        val ymProfile = yandexProvider.fetchArtistBriefProfile(displayName)
+                                        val finalProfile =
+                                            if (ymProfile.similarArtists.isEmpty() && ymProfile.genres.isEmpty()) {
+                                                val dzRelated = deezerClient.fetchRelatedArtists(displayName, limit = 5)
+                                                ymProfile.copy(similarArtists = dzRelated)
+                                            } else {
+                                                ymProfile
+                                            }
+                                        aKey to finalProfile
+                                    }
+                                }.awaitAll()
+                                .forEach { (aKey, prof) ->
+                                    profilesByKey[aKey] = prof
+                                }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
+
+            // Группируем лайкнутых артистов по реальным жанровым семействам
+            data class BucketBuilder(
+                val id: String,
+                val familyId: String,
+                val label: String,
+                val rawGenres: LinkedHashSet<String> = linkedSetOf(),
+                val artists: LinkedHashSet<String> = linkedSetOf(),
+                val tracks: MutableList<LikedTrackBackup> = mutableListOf(),
+                val similar: LinkedHashSet<String> = linkedSetOf(),
+                var firstSeenOrder: Int = Int.MAX_VALUE,
+            )
+
+            val buckets = LinkedHashMap<String, BucketBuilder>()
+            probeArtists.forEachIndexed { idx, (aKey, displayName) ->
+                val prof = profilesByKey[aKey] ?: YandexArtistProfile()
+                val mapped = mapYandexGenreToFamily(prof.genres)
+                val familyId = mapped?.first ?: "artist_$aKey"
+                val familyLabel = mapped?.second ?: "Срез: $displayName"
+                val bucket =
+                    buckets.getOrPut(familyId) {
+                        BucketBuilder(
+                            id = "fam_$familyId",
+                            familyId = familyId,
+                            label = familyLabel,
+                            firstSeenOrder = idx,
+                        )
+                    }
+                bucket.firstSeenOrder = minOf(bucket.firstSeenOrder, idx)
+                bucket.artists.add(displayName)
+                prof.genres.take(4).forEach { bucket.rawGenres.add(it) }
+                prof.similarArtists
+                    .filter { !configStore.isArtistSuppressed(it) && !configStore.isArtistAutoMuted(it) }
+                    .take(5)
+                    .forEach { bucket.similar.add(it) }
+                tracksByArtistKey[aKey]?.take(3)?.forEach { bucket.tracks.add(it) }
+            }
+
+            // Превращаем корзины в компактные кластеры; если жанровых семейств < 3 — нарезаем крупные на подкластеры по артистам,
+            // чтобы двойной тап всегда давал разные срезы лайков.
+            val clusters = ArrayList<SessionVibeCluster>()
+            val sortedBuckets = buckets.values.sortedBy { it.firstSeenOrder }
+            sortedBuckets.forEach { b ->
+                val artistList = b.artists.toList()
+                val subGroups =
+                    if (sortedBuckets.size < 3 && artistList.size >= 4) {
+                        artistList.chunked(3)
+                    } else {
+                        listOf(artistList.take(5))
+                    }
+                subGroups.forEachIndexed { subIdx, subArtists ->
+                    val subArtistKeys = subArtists.mapTo(HashSet()) { CustomConfigStore.buildArtistKey(it) }
+                    val subTracks =
+                        b.tracks
+                            .filter { item ->
+                                CustomConfigStore.splitArtistNames(item.artist).any {
+                                    CustomConfigStore.buildArtistKey(it) in subArtistKeys
+                                }
+                            }.ifEmpty { b.tracks.take(4) }
+                            .take(6)
+                    val subSimilar = LinkedHashSet<String>()
+                    subArtists.forEach { artName ->
+                        val k = CustomConfigStore.buildArtistKey(artName)
+                        profilesByKey[k]?.similarArtists?.take(4)?.forEach { sim ->
+                            if (CustomConfigStore.buildArtistKey(sim) !in subArtistKeys &&
+                                !configStore.isArtistSuppressed(sim) &&
+                                !configStore.isArtistAutoMuted(sim)
+                            ) {
+                                subSimilar.add(sim)
+                            }
+                        }
+                    }
+                    if (subSimilar.isEmpty()) subSimilar.addAll(b.similar.take(8))
+                    val hasRu =
+                        subArtists.any { CustomConfigStore.buildArtistKey(it) in knownRuArtists } ||
+                            subTracks.any { LocalCensorshipAdvisor.isRussianTrack(it.artist, it.title) }
+                    val cid = if (subIdx == 0) b.id else "${b.id}_$subIdx"
+                    clusters.add(
+                        SessionVibeCluster(
+                            id = cid,
+                            familyId = b.familyId,
+                            genreFamily = b.label,
+                            rawGenres = b.rawGenres.take(6),
+                            anchorTrackLabels = subTracks.map { "${it.artist} - ${it.title}" },
+                            anchorTrackItems = subTracks,
+                            anchorArtists = subArtists,
+                            similarArtists = subSimilar.take(10),
+                            hasRussianCore = hasRu,
+                        ),
+                    )
+                }
+            }
+
+            if (clusters.isEmpty()) return@withContext null
+
+            // При выбранном настроении предпочитаем совместимые кластеры
+            val moodPreferred =
+                when (cfg.waveMood) {
+                    WaveMood.DRIVE, WaveMood.HARD_BASS ->
+                        clusters.filter { it.familyId in setOf("rave_electro", "rap_trap", "rock_alt", "phonk") }
+                    WaveMood.CHILL, WaveMood.SAD, WaveMood.NIGHT ->
+                        clusters.filter { it.familyId in setOf("indie_pop", "rnb_chill", "rock_alt") }
+                    WaveMood.FUN ->
+                        clusters.filter { it.familyId in setOf("rave_electro", "indie_pop", "rap_trap") }
+                    else -> clusters
+                }.ifEmpty { clusters }
+
+            val chosen: SessionVibeCluster =
+                synchronized(vibeLock) {
+                    val prev = activeVibeCluster
+                    val picked =
+                        if (pivotVibe) {
+                            // 1) Сначала ищем ещё не пробованное ДРУГОЕ жанровое семейство
+                            val untriedOtherFamily =
+                                moodPreferred.filter {
+                                    it.id !in triedClusterIds &&
+                                        it.familyId != prev?.familyId &&
+                                        it.genreFamily !in triedClusterFamilies
+                                }
+                            // 2) Иначе — любой ещё не пробованный кластер (отличный от текущего)
+                            val untriedAny =
+                                moodPreferred.filter { it.id !in triedClusterIds && it.id != prev?.id }
+                            when {
+                                untriedOtherFamily.isNotEmpty() -> untriedOtherFamily.first()
+                                untriedAny.isNotEmpty() -> untriedAny.first()
+                                else -> {
+                                    // Все срезы пройдены — начинаем новый круг, не повторяя сразу предыдущий
+                                    triedClusterIds.clear()
+                                    triedClusterFamilies.clear()
+                                    moodPreferred.firstOrNull { it.familyId != prev?.familyId }
+                                        ?: moodPreferred.firstOrNull { it.id != prev?.id }
+                                        ?: moodPreferred.first()
+                                }
+                            }
+                        } else {
+                            // Первый запуск сессии — берём самый свежий кластер по последним лайкам
+                            moodPreferred.first()
+                        }
+
+                    activeVibeCluster = picked
+                    triedClusterIds.remove(picked.id)
+                    triedClusterIds.addLast(picked.id)
+                    while (triedClusterIds.size > 16) triedClusterIds.removeFirst()
+                    triedClusterFamilies.remove(picked.genreFamily)
+                    triedClusterFamilies.addLast(picked.genreFamily)
+                    while (triedClusterFamilies.size > 8) triedClusterFamilies.removeFirst()
+                    _activeVibeLabel.value = picked.shortBannerLabel
+                    picked
+                }
+            chosen
+        }
+
+    /**
      * Единая модель вкуса строго на локальной базе:
      * локальные лайки + локальные скробблы + локальный топ артистов + сигналы текущей сессии + externalTasteProfile.
      */
-    private suspend fun collectStructuredTasteProfile(cfg: CustomAppConfig): StructuredTasteProfile =
+    private suspend fun collectStructuredTasteProfile(
+        cfg: CustomAppConfig,
+        knownRuArtists: Set<String> = emptySet(),
+    ): StructuredTasteProfile =
         withContext(Dispatchers.IO) {
             val coreRecent = LinkedHashSet<String>()
             val artistScores = HashMap<String, Double>()
@@ -2978,8 +3460,20 @@ class AiWaveEngine(
                 }
             }
             if (PlaybackNetworkStateStore.current.connected && !CustomMediaCacheManager.isNetworkUnstable()) {
-                val ruAnchors = topArtists.filter { LocalCensorshipAdvisor.isRussianTrack(it, "") }.shuffled().take(2)
-                val foreignAnchors = topArtists.filterNot { LocalCensorshipAdvisor.isRussianTrack(it, "") }.shuffled().take(2)
+                val ruAnchors =
+                    topArtists
+                        .filter {
+                            val k = CustomConfigStore.buildArtistKey(it)
+                            k in knownRuArtists || LocalCensorshipAdvisor.isRussianTrack(it, "")
+                        }.shuffled()
+                        .take(2)
+                val foreignAnchors =
+                    topArtists
+                        .filterNot {
+                            val k = CustomConfigStore.buildArtistKey(it)
+                            k in knownRuArtists || LocalCensorshipAdvisor.isRussianTrack(it, "")
+                        }.shuffled()
+                        .take(2)
                 val seedForGraph =
                     (
                         sessionPositives.mapNotNull { it.substringBefore(" — ", "").trim().takeIf(String::isNotBlank) }.take(1) +
@@ -2993,7 +3487,9 @@ class AiWaveEngine(
                             coroutineScope {
                                 seedForGraph
                                     .map { anchor ->
-                                        async(Dispatchers.IO) { fetchGraphSimilarArtists(anchor, limit = 5) }
+                                        async(Dispatchers.IO) {
+                                            fetchGraphSimilarArtists(anchor, limit = 5, knownRuArtists = knownRuArtists)
+                                        }
                                     }.awaitAll()
                                     .flatten()
                                     .forEach { sim ->

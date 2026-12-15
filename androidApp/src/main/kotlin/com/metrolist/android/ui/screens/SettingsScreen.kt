@@ -168,7 +168,36 @@ fun SettingsScreen(
         remember(contentLanguageChoices, deviceLanguageLabel) {
             listOf(SettingsChoice("device", deviceLanguageLabel)) + contentLanguageChoices.drop(1)
         }
-    val appIconChoices = emptyList<SettingsChoice>()
+    val appIconChoices =
+        remember {
+            AppIcon.entries.map { icon ->
+                SettingsChoice(
+                    id = icon.name,
+                    label = icon.title,
+                    preview = {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp)),
+                        ) {
+                            icon.previewBackgroundRes?.let { bgRes ->
+                                Image(
+                                    painter = painterResource(bgRes),
+                                    contentDescription = null,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            Image(
+                                painter = painterResource(icon.previewRes),
+                                contentDescription = icon.title,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    },
+                )
+            }
+        }
     val customFontFile = SharedPreferences.shared.androidCustomFontFile
     val hasCustomFont = AppFontManager.hasImportedFont(context, customFontFile)
     var downloadingFontId by remember { mutableStateOf<String?>(null) }

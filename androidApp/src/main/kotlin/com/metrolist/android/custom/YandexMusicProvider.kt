@@ -61,6 +61,12 @@ data class YandexRotorBatch(
     val isPublicGraphFallback: Boolean = false,
 )
 
+data class YandexArtistProfile(
+    val similarArtists: List<String> = emptyList(),
+    val popularTracks: List<AiTrackSuggestion> = emptyList(),
+    val genres: List<String> = emptyList(),
+)
+
 private data class YandexTrackCandidate(
     val id: String,
     val title: String,
@@ -81,7 +87,7 @@ class YandexMusicProvider(
     private val statusCheckMutex = Mutex()
     private val releaseInfoCache = ConcurrentHashMap<String, Pair<Int?, Long?>>()
     private val artistIdCache = ConcurrentHashMap<String, String>()
-    private val artistGraphCache = ConcurrentHashMap<String, Pair<List<String>, List<AiTrackSuggestion>>>()
+    private val artistGraphCache = ConcurrentHashMap<String, YandexArtistProfile>()
     private val artistPopularTracksCache = ConcurrentHashMap<String, List<YandexRotorTrack>>()
 
     @Volatile
@@ -90,17 +96,20 @@ class YandexMusicProvider(
     @Volatile
     private var cachedAccountUidToken: String? = null
 
+    /** Профиль артиста из Яндекс.Музыки (/artists/{id}/brief-info): жанры, похожие артисты и топ-треки. */
+    suspend fun fetchArtistBriefProfile(artistName: String): YandexArtistProfile = fetchArtistBriefGraph(artistName)
+
     /** Похожие артисты из графа Яндекс.Музыки (/artists/{id}/brief-info) — идеально для РУ-сцены. */
     suspend fun fetchSimilarArtists(
         artistName: String,
         limit: Int = 6,
-    ): List<String> = fetchArtistBriefGraph(artistName).first.take(limit)
+    ): List<String> = fetchArtistBriefGraph(artistName).similarArtists.take(limit)
 
     /** Популярные треки артиста из Яндекс.Музыки — для фолбэк-волны без Last.fm. */
     suspend fun fetchArtistTopTracks(
         artistName: String,
         limit: Int = 6,
-    ): List<AiTrackSuggestion> = fetchArtistBriefGraph(artistName).second.take(limit)
+    ): List<AiTrackSuggestion> = fetchArtistBriefGraph(artistName).popularTracks.take(limit)
 
     /**
      * Загружает пачку треков из «Моей волны» Яндекс.Музыки:
@@ -703,9 +712,9 @@ class YandexMusicProvider(
             batch.tracks.map { AiTrackSuggestion(artist = it.artist, title = it.title) } to batch.lastTrackId
         }
 
-    private suspend fun fetchArtistBriefGraph(artistName: String): Pair<List<String>, List<AiTrackSuggestion>> {
+    private suspend fun fetchArtistBriefGraph(artistName: String): YandexArtistProfile {
         val clean = TrackMatcher.cleanSearchTerm(artistName).trim()
-        if (clean.length < 2) return emptyList<String>() to emptyList()
+        if (clean.length < 2) return YandexArtistProfile()
         val cacheKey = clean.lowercase()
         artistGraphCache[cacheKey]?.let { return it }
 
@@ -716,22 +725,41 @@ class YandexMusicProvider(
             } else {
                 mapOf("User-Agent" to CLIENT_USER_AGENT, "Accept-Language" to "ru")
             }
-        val artistId = lookupArtistId(clean, headers) ?: return emptyList<String>() to emptyList()
+        val artistId = lookupArtistId(clean, headers) ?: return YandexArtistProfile()
         val fetched =
             try {
                 val resp = CustomHttp.get("$API_BASE/artists/$artistId/brief-info", headers = headers, timeoutMs = 4_000)
                 if (!resp.isSuccess) {
-                    emptyList<String>() to emptyList()
+                    YandexArtistProfile()
                 } else {
                     val result = JSONObject(resp.body).optJSONObject("result")
+                    val genreSet = LinkedHashSet<String>()
+                    val artistGenresArr = result?.optJSONObject("artist")?.optJSONArray("genres")
+                    if (artistGenresArr != null) {
+                        for (i in 0 until artistGenresArr.length()) {
+                            val g = artistGenresArr.optString(i).trim().lowercase()
+                            if (g.length >= 2) genreSet.add(g)
+                        }
+                    }
+
                     val simArr = result?.optJSONArray("similarArtists")
                     val similar =
                         buildList {
                             if (simArr != null) {
                                 for (i in 0 until minOf(simArr.length(), 14)) {
-                                    val name = simArr.optJSONObject(i)?.optString("name")?.trim().orEmpty()
+                                    val simObj = simArr.optJSONObject(i) ?: continue
+                                    val name = simObj.optString("name").trim()
                                     if (name.length >= 2 && !name.equals(clean, ignoreCase = true)) {
                                         add(name)
+                                    }
+                                    if (genreSet.isEmpty() && i < 3) {
+                                        val sGenres = simObj.optJSONArray("genres")
+                                        if (sGenres != null) {
+                                            for (gIdx in 0 until sGenres.length()) {
+                                                val g = sGenres.optString(gIdx).trim().lowercase()
+                                                if (g.length >= 2) genreSet.add(g)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -759,14 +787,18 @@ class YandexMusicProvider(
                                 }
                             }
                         }
-                    similar to tracks
+                    YandexArtistProfile(
+                        similarArtists = similar,
+                        popularTracks = tracks,
+                        genres = genreSet.toList(),
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                emptyList<String>() to emptyList()
+                YandexArtistProfile()
             }
-        if (fetched.first.isNotEmpty() || fetched.second.isNotEmpty()) {
+        if (fetched.similarArtists.isNotEmpty() || fetched.popularTracks.isNotEmpty() || fetched.genres.isNotEmpty()) {
             if (artistGraphCache.size > 300) artistGraphCache.clear()
             artistGraphCache[cacheKey] = fetched
         }
