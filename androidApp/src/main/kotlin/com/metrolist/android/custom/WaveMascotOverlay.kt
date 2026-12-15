@@ -7,6 +7,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
@@ -57,6 +58,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -117,8 +119,10 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -3164,6 +3168,29 @@ private fun customSwitchItem(
     )
 
 @Composable
+private fun FallbackCoverPreviewImage(
+    style: FallbackCoverStyle,
+    customBitmap: ImageBitmap?,
+    modifier: Modifier = Modifier,
+) {
+    if (style == FallbackCoverStyle.CUSTOM && customBitmap != null) {
+        Image(
+            bitmap = customBitmap,
+            contentDescription = style.label,
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+        )
+    } else {
+        Image(
+            painter = painterResource(CustomMascotAssets.drawableResFor(style)),
+            contentDescription = style.label,
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
 private fun ValuePillBadge(text: String) {
     Surface(
         shape = RoundedCornerShape(999.dp),
@@ -3257,8 +3284,50 @@ fun CustomEngineSettingsContent(
     var showTelegramTracksSheet by remember { mutableStateOf(false) }
     var showLocalBackupSheet by remember { mutableStateOf(false) }
     var showLikeSyncSheet by remember { mutableStateOf(false) }
+    var showFallbackCoverSheet by remember { mutableStateOf(false) }
+    var isImportingFallbackCover by remember { mutableStateOf(false) }
     var showSettingsUpdateSheet by remember { mutableStateOf(false) }
     var activeOAuthProvider by remember { mutableStateOf<OAuthProvider?>(null) }
+    val fallbackCoverRev by CustomMascotAssets.fallbackCoverRevision.collectAsState()
+    var customCoverPreview by remember { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(fallbackCoverRev) {
+        customCoverPreview =
+            withContext(Dispatchers.IO) {
+                val file = CustomMascotAssets.latestCustomTrackCoverFile(context) ?: return@withContext null
+                runCatching {
+                    val opts =
+                        BitmapFactory.Options().apply {
+                            inJustDecodeBounds = true
+                        }
+                    BitmapFactory.decodeFile(file.absolutePath, opts)
+                    var sample = 1
+                    while (maxOf(opts.outWidth, opts.outHeight) / (sample * 2) >= 320) {
+                        sample *= 2
+                    }
+                    BitmapFactory.decodeFile(
+                        file.absolutePath,
+                        BitmapFactory.Options().apply { inSampleSize = sample },
+                    )?.asImageBitmap()
+                }.getOrNull()
+            }
+    }
+
+    val importFallbackCoverLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            isImportingFallbackCover = true
+            scope.launch {
+                val res = CustomMascotAssets.importCustomTrackCover(context, uri)
+                isImportingFallbackCover = false
+                res.onSuccess {
+                    configStore.update { it.copy(fallbackCoverStyle = FallbackCoverStyle.CUSTOM) }
+                    statusMessage = "Своя обложка для треков установлена"
+                }.onFailure { err ->
+                    statusMessage = err.message ?: "Не удалось загрузить обложку"
+                }
+            }
+        }
 
     var importSyncLimit by remember { mutableIntStateOf(100) }
     var importProgressText by remember { mutableStateOf<String?>(null) }
@@ -3762,6 +3831,30 @@ fun CustomEngineSettingsContent(
                             onCheckedChange = { v -> configStore.update { it.copy(mascotEnabled = v) } },
                         ),
                     )
+                    add(
+                        Material3SettingsItem(
+                            icon = MetrolistIcons.Outlined.AutoAwesome,
+                            title = { Text("Обложка для треков без обложки") },
+                            description = { Text(cfg.fallbackCoverStyle.description) },
+                            trailingContent = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    FallbackCoverPreviewImage(
+                                        style = cfg.fallbackCoverStyle,
+                                        customBitmap = customCoverPreview,
+                                        modifier =
+                                            Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(8.dp)),
+                                    )
+                                    ValuePillBadge(cfg.fallbackCoverStyle.label)
+                                }
+                            },
+                            onClick = { showFallbackCoverSheet = true },
+                        ),
+                    )
                 },
         )
         }
@@ -3949,6 +4042,236 @@ fun CustomEngineSettingsContent(
                     ),
                 ),
         )
+        }
+    }
+
+    if (showFallbackCoverSheet) {
+        val sheetState =
+            rememberModalSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            )
+        val builtInStyles =
+            remember {
+                listOf(
+                    FallbackCoverStyle.VOLNA,
+                    FallbackCoverStyle.MASCOT,
+                    FallbackCoverStyle.VINYL,
+                    FallbackCoverStyle.CASSETTE,
+                    FallbackCoverStyle.SPECTRUM,
+                    FallbackCoverStyle.MINIMAL,
+                )
+            }
+        AdaptiveModalBottomSheet(
+            onDismissRequest = { if (!isImportingFallbackCover) showFallbackCoverSheet = false },
+            sheetState = sheetState,
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Обложка для треков без обложки",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Показывается у треков, для которых сервис не отдал обложку (например, ремиксы из Telegram или VK).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                builtInStyles.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        rowItems.forEach { style ->
+                            val selected = cfg.fallbackCoverStyle == style
+                            Surface(
+                                onClick = {
+                                    configStore.update { it.copy(fallbackCoverStyle = style) }
+                                    statusMessage = "Обложка: ${style.label}"
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                color =
+                                    if (selected) {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                border =
+                                    if (selected) {
+                                        BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                                    } else {
+                                        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                    },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier =
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(1f)
+                                                .clip(RoundedCornerShape(12.dp)),
+                                    ) {
+                                        FallbackCoverPreviewImage(
+                                            style = style,
+                                            customBitmap = null,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                        if (selected) {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = MaterialTheme.colorScheme.primary,
+                                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = "✓",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = style.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color =
+                                            if (selected) {
+                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                    )
+                                }
+                            }
+                        }
+                        if (rowItems.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+
+                // Пользовательская обложка из галереи
+                val customSelected = cfg.fallbackCoverStyle == FallbackCoverStyle.CUSTOM
+                val hasCustomImg = customCoverPreview != null
+                Surface(
+                    onClick = {
+                        if (hasCustomImg) {
+                            configStore.update { it.copy(fallbackCoverStyle = FallbackCoverStyle.CUSTOM) }
+                            statusMessage = "Обложка: ${FallbackCoverStyle.CUSTOM.label}"
+                        } else if (!isImportingFallbackCover) {
+                            importFallbackCoverLauncher.launch(arrayOf("image/*"))
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color =
+                        if (customSelected) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                    border =
+                        if (customSelected) {
+                            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                        } else {
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier =
+                                Modifier
+                                    .size(54.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                        ) {
+                            if (customCoverPreview != null) {
+                                Image(
+                                    bitmap = customCoverPreview!!,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = MetrolistIcons.Filled.Add,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = FallbackCoverStyle.CUSTOM.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color =
+                                    if (customSelected) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                            )
+                            Text(
+                                text =
+                                    if (hasCustomImg) {
+                                        if (customSelected) "Активна • можно заменить фото" else "Нажми, чтобы включить"
+                                    } else {
+                                        "Выбрать любую картинку с устройства"
+                                    },
+                                style = MaterialTheme.typography.bodySmall,
+                                color =
+                                    if (customSelected) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                            )
+                        }
+                        FilledTonalButton(
+                            enabled = !isImportingFallbackCover,
+                            onClick = { importFallbackCoverLauncher.launch(arrayOf("image/*")) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text =
+                                    when {
+                                        isImportingFallbackCover -> "Загрузка…"
+                                        hasCustomImg -> "Заменить"
+                                        else -> "Выбрать"
+                                    },
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            }
         }
     }
 

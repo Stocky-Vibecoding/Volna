@@ -80,14 +80,14 @@ fun createAppImageLoader(context: Context): ImageLoader {
 }
 
 private class VolnaFallbackCoverInterceptor(
-    private val packageName: String,
+    @Suppress("UNUSED_PARAMETER") private val packageName: String,
 ) : Interceptor {
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
         val raw = chain.request.data?.toString()?.trim().orEmpty()
         val currentFallback = CustomMascotAssets.fallbackCoverUri
         if (
             !currentFallback.isNullOrBlank() &&
-            raw.startsWith("android.resource://$packageName/") &&
+            CustomMascotAssets.isFallbackCoverUri(raw) &&
             raw != currentFallback
         ) {
             val redirected =

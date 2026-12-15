@@ -1,7 +1,10 @@
 package com.metrolist.android.custom
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import coil3.SingletonImageLoader
 import java.io.File
 import com.metrolist.shared.ui.components.LocalProfileBridge
 import com.metrolist.shared.ui.screens.CustomHomeShelvesBridge
@@ -14,11 +17,30 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
+enum class FallbackCoverStyle(
+    val label: String,
+    val description: String,
+) {
+    VOLNA("Волна (неон)", "Фирменная неоновая волна в стиле приложения"),
+    MASCOT("Маскот Volna", "Аниме-маскот в наушниках с эквалайзером"),
+    VINYL("Неон-винил", "Тёмная виниловая пластинка с неоновым ободом"),
+    CASSETTE("Ретро-кассета", "Неоновая аудиокассета в стиле synthwave"),
+    SPECTRUM("Эквалайзер", "Симметричный неоновый аудиоспектр и импульс"),
+    MINIMAL("Тёмный минимал", "Сдержанная матовая обложка со светлой нотой"),
+    CUSTOM("Своя из галереи", "Любое фото или картинка с телефона"),
+}
+
 object CustomMascotAssets {
+    private const val CUSTOM_COVER_PREFIX = "custom_track_cover_"
+    private const val CUSTOM_COVER_EXT = ".jpg"
+
+    private val _fallbackCoverRevision = MutableStateFlow(0)
+    val fallbackCoverRevision: StateFlow<Int> = _fallbackCoverRevision.asStateFlow()
     @Volatile
     var drawableResId: Int = 0
         private set
@@ -73,19 +95,144 @@ object CustomMascotAssets {
     val hasVideoMascot: Boolean
         get() = sleepVideoResId != 0 || awakeVideoResId != 0 || wakeVideoResId != 0 || fallAsleepVideoResId != 0
 
+    fun drawableResFor(style: FallbackCoverStyle): Int =
+        when (style) {
+            FallbackCoverStyle.VOLNA -> com.metrolist.android.R.drawable.volna_track_cover
+            FallbackCoverStyle.MASCOT -> com.metrolist.android.R.drawable.mascot_girl
+            FallbackCoverStyle.VINYL -> com.metrolist.android.R.drawable.volna_cover_vinyl
+            FallbackCoverStyle.CASSETTE -> com.metrolist.android.R.drawable.volna_cover_cassette
+            FallbackCoverStyle.SPECTRUM -> com.metrolist.android.R.drawable.volna_cover_spectrum
+            FallbackCoverStyle.MINIMAL -> com.metrolist.android.R.drawable.volna_cover_minimal
+            FallbackCoverStyle.CUSTOM -> com.metrolist.android.R.drawable.volna_track_cover
+        }
+
+    fun latestCustomTrackCoverFile(context: Context): File? {
+        val dir = context.applicationContext.filesDir
+        val latest =
+            dir
+                .listFiles { _, name -> name.startsWith(CUSTOM_COVER_PREFIX) && name.endsWith(CUSTOM_COVER_EXT) }
+                ?.filter { it.isFile && it.length() > 512L }
+                ?.maxByOrNull { it.lastModified() }
+        if (latest != null) return latest
+        val legacy = File(dir, "mascot_track_cover.png")
+        return legacy.takeIf { it.isFile && it.length() > 512L }
+    }
+
+    fun hasCustomTrackCover(context: Context): Boolean = latestCustomTrackCoverFile(context) != null
+
     fun isFallbackCoverUri(uri: String?): Boolean {
         val clean = uri?.trim().orEmpty()
         if (clean.isBlank()) return false
         if (clean == fallbackCoverUri || clean == legacyGirlCoverUri) return true
         val pkg = appPackageName
-        return pkg.isNotBlank() && clean.startsWith("android.resource://$pkg/")
+        if (pkg.isNotBlank() && clean.startsWith("android.resource://$pkg/")) return true
+        if (clean.contains("/$CUSTOM_COVER_PREFIX") || clean.endsWith("/mascot_track_cover.png")) return true
+        return false
     }
+
+    fun applyFallbackCoverStyle(
+        context: Context,
+        style: FallbackCoverStyle,
+        clearMemoryCache: Boolean = true,
+    ) {
+        val appCtx = context.applicationContext
+        val pkg = appCtx.packageName
+        appPackageName = pkg
+        val resolvedUri =
+            if (style == FallbackCoverStyle.CUSTOM) {
+                latestCustomTrackCoverFile(appCtx)?.let { Uri.fromFile(it).toString() }
+                    ?: "android.resource://$pkg/${com.metrolist.android.R.drawable.volna_track_cover}"
+            } else {
+                val resId = drawableResFor(style)
+                if (resId != 0) "android.resource://$pkg/$resId" else null
+            }
+        fallbackCoverUri = resolvedUri
+        trackCoverUri = resolvedUri
+        _fallbackCoverRevision.value += 1
+        if (clearMemoryCache) {
+            runCatching { SingletonImageLoader.get(appCtx).memoryCache?.clear() }
+        }
+    }
+
+    suspend fun importCustomTrackCover(
+        context: Context,
+        uri: Uri,
+    ): Result<File> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val appCtx = context.applicationContext
+                val bounds =
+                    BitmapFactory.Options().apply {
+                        inJustDecodeBounds = true
+                    }
+                appCtx.contentResolver.openInputStream(uri)?.use { input ->
+                    BitmapFactory.decodeStream(input, null, bounds)
+                } ?: error("Не удалось открыть выбранное изображение")
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    error("Файл не является изображением")
+                }
+
+                var sampleSize = 1
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                while (maxDim / (sampleSize * 2) >= 1024) {
+                    sampleSize *= 2
+                }
+                val decodeOpts =
+                    BitmapFactory.Options().apply {
+                        inSampleSize = sampleSize
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                val decoded =
+                    appCtx.contentResolver.openInputStream(uri)?.use { input ->
+                        BitmapFactory.decodeStream(input, null, decodeOpts)
+                    } ?: error("Не удалось декодировать изображение")
+
+                val side = minOf(decoded.width, decoded.height)
+                val cropX = ((decoded.width - side) / 2).coerceAtLeast(0)
+                val cropY = ((decoded.height - side) / 2).coerceAtLeast(0)
+                val squared =
+                    if (decoded.width == decoded.height) {
+                        decoded
+                    } else {
+                        Bitmap.createBitmap(decoded, cropX, cropY, side, side).also {
+                            if (it !== decoded) decoded.recycle()
+                        }
+                    }
+                val finalBmp =
+                    if (squared.width > 1024) {
+                        Bitmap.createScaledBitmap(squared, 1024, 1024, true).also {
+                            if (it !== squared) squared.recycle()
+                        }
+                    } else {
+                        squared
+                    }
+
+                val dir = appCtx.filesDir
+                val target = File(dir, "$CUSTOM_COVER_PREFIX${System.currentTimeMillis()}$CUSTOM_COVER_EXT")
+                target.outputStream().use { out ->
+                    if (!finalBmp.compress(Bitmap.CompressFormat.JPEG, 92, out)) {
+                        error("Не удалось сохранить обложку")
+                    }
+                }
+                finalBmp.recycle()
+
+                // Удаляем старые пользовательские обложки, чтобы не копился мусор
+                dir
+                    .listFiles { _, name -> name.startsWith(CUSTOM_COVER_PREFIX) && name.endsWith(CUSTOM_COVER_EXT) }
+                    ?.forEach { old ->
+                        if (old.name != target.name) runCatching { old.delete() }
+                    }
+
+                applyFallbackCoverStyle(appCtx, FallbackCoverStyle.CUSTOM, clearMemoryCache = true)
+                target
+            }
+        }
 
     fun init(appContext: Context) {
         val pkg = appContext.packageName
         appPackageName = pkg
         val res = appContext.resources
-        val girlId = res.getIdentifier("mascot_girl", "drawable", pkg)
+        val girlId = com.metrolist.android.R.drawable.mascot_girl
         drawableResId = girlId
         legacyGirlCoverUri = if (girlId != 0) "android.resource://$pkg/$girlId" else null
         sleepResId = res.getIdentifier("mascot_sleep", "drawable", pkg)
@@ -95,17 +242,7 @@ object CustomMascotAssets {
         wakeVideoResId = res.getIdentifier("mascot_wake", "raw", pkg)
         awakeVideoResId = res.getIdentifier("mascot_awake", "raw", pkg)
         fallAsleepVideoResId = res.getIdentifier("mascot_fall_asleep", "raw", pkg)
-        val customTrackCoverId = com.metrolist.android.R.drawable.volna_track_cover
-        val fallbackId = if (customTrackCoverId != 0) customTrackCoverId else girlId
-        val fallback = if (fallbackId != 0) "android.resource://$pkg/$fallbackId" else null
-        fallbackCoverUri = fallback
-        val customCoverFile = File(appContext.filesDir, "mascot_track_cover.png")
-        trackCoverUri =
-            if (customCoverFile.exists() && customCoverFile.length() > 512L) {
-                Uri.fromFile(customCoverFile).toString()
-            } else {
-                fallback
-            }
+        applyFallbackCoverStyle(appContext, FallbackCoverStyle.VOLNA, clearMemoryCache = false)
     }
 }
 
@@ -279,6 +416,7 @@ data class CustomAppConfig(
     val useWaveAsHome: Boolean = true,
     val mascotEnabled: Boolean = true,
     val mascotFolderUri: String = "",
+    val fallbackCoverStyle: FallbackCoverStyle = FallbackCoverStyle.VOLNA,
     val waveCrossfadeEnabled: Boolean = true,
     val waveCrossfadeDurationSec: Int = 3,
     val waveAutoPivotEnabled: Boolean = true,
@@ -350,6 +488,7 @@ class CustomConfigStore(
     init {
         sharedInstance = this
         CustomMascotAssets.init(appContext)
+        CustomMascotAssets.applyFallbackCoverStyle(appContext, _config.value.fallbackCoverStyle, clearMemoryCache = false)
         CustomMediaCacheManager.init(appContext)
         GeminiUsageTracker.init(appContext)
         CustomCatalogProvider.bindHomeShelvesBridge(this)
@@ -381,6 +520,7 @@ class CustomConfigStore(
         val vkTokenChanged: Boolean
         val localProfileChanged: Boolean
         val learnedCensorshipChanged: Boolean
+        val fallbackCoverChanged: Boolean
         synchronized(stateLock) {
             val previous = _config.value
             updated = transform(previous)
@@ -391,7 +531,11 @@ class CustomConfigStore(
                 previous.localAccountName != updated.localAccountName ||
                     previous.useLocalAccountOnly != updated.useLocalAccountOnly
             learnedCensorshipChanged = previous.learnedCensoredArtists != updated.learnedCensoredArtists
+            fallbackCoverChanged = previous.fallbackCoverStyle != updated.fallbackCoverStyle
             _config.value = updated
+        }
+        if (fallbackCoverChanged) {
+            CustomMascotAssets.applyFallbackCoverStyle(appContext, updated.fallbackCoverStyle, clearMemoryCache = true)
         }
         publishSideEffects(
             updated = updated,
@@ -1141,6 +1285,7 @@ class CustomConfigStore(
             put("useWaveAsHome", cfg.useWaveAsHome)
             put("mascotEnabled", cfg.mascotEnabled)
             put("mascotFolderUri", cfg.mascotFolderUri)
+            put("fallbackCoverStyle", cfg.fallbackCoverStyle.name)
             put("waveCrossfadeEnabled", cfg.waveCrossfadeEnabled)
             put("waveCrossfadeDurationSec", cfg.waveCrossfadeDurationSec)
             put("waveAutoPivotEnabled", cfg.waveAutoPivotEnabled)
@@ -1434,6 +1579,7 @@ class CustomConfigStore(
             useWaveAsHome = obj.optBoolean("useWaveAsHome", defaults.useWaveAsHome),
             mascotEnabled = obj.optBoolean("mascotEnabled", defaults.mascotEnabled),
             mascotFolderUri = obj.optString("mascotFolderUri", defaults.mascotFolderUri),
+            fallbackCoverStyle = enumByName(obj.optString("fallbackCoverStyle"), defaults.fallbackCoverStyle),
             waveCrossfadeEnabled = obj.optBoolean("waveCrossfadeEnabled", defaults.waveCrossfadeEnabled),
             waveCrossfadeDurationSec = obj.optInt("waveCrossfadeDurationSec", defaults.waveCrossfadeDurationSec).coerceIn(2, 4),
             waveAutoPivotEnabled = obj.optBoolean("waveAutoPivotEnabled", defaults.waveAutoPivotEnabled),
