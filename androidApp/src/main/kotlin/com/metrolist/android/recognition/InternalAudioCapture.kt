@@ -23,7 +23,8 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 
 internal object InternalAudioCapture {
-    private const val SIGNAL_PEAK_THRESHOLD = 32
+    private const val SIGNAL_PEAK_THRESHOLD = 260
+    private const val SIGNAL_RMS_THRESHOLD = 45.0
 
     /** Returns true when a wired or Bluetooth headset/earphone output device is connected. */
     fun hasExternalAudioOutput(context: Context): Boolean {
@@ -106,15 +107,37 @@ internal object InternalAudioCapture {
         return recorder
     }
 
-    /** Returns true when 16-bit PCM audio contains non-silent signal above the digital noise floor. */
+    /** Computes RMS amplitude (0..32768) of 16-bit little-endian PCM audio. */
+    fun computeSignalRms(pcmBytes: ByteArray): Double {
+        val sampleCount = pcmBytes.size / 2
+        if (sampleCount == 0) return 0.0
+        val samples = ByteBuffer.wrap(pcmBytes, 0, sampleCount * 2).order(ByteOrder.LITTLE_ENDIAN)
+        var sumSq = 0.0
+        repeat(sampleCount) {
+            val v = samples.short.toDouble()
+            sumSq += v * v
+        }
+        return kotlin.math.sqrt(sumSq / sampleCount)
+    }
+
+    /**
+     * Returns true when 16-bit PCM audio contains real music/voice signal above the digital noise floor
+     * (rejecting zeroed buffers and single-sample clicks produced when apps block AudioPlaybackCapture).
+     */
     fun hasAudioSignal(pcmBytes: ByteArray): Boolean {
         val sampleCount = pcmBytes.size / 2
-        if (sampleCount == 0) return false
+        if (sampleCount < 4_000) return false
         val samples = ByteBuffer.wrap(pcmBytes, 0, sampleCount * 2).order(ByteOrder.LITTLE_ENDIAN)
+        var peak = 0
+        var sumSq = 0.0
         repeat(sampleCount) {
-            if (abs(samples.short.toInt()) > SIGNAL_PEAK_THRESHOLD) return true
+            val s = samples.short.toInt()
+            val a = abs(s)
+            if (a > peak) peak = a
+            sumSq += s.toDouble() * s.toDouble()
         }
-        return false
+        val rms = kotlin.math.sqrt(sumSq / sampleCount)
+        return peak >= SIGNAL_PEAK_THRESHOLD && rms >= SIGNAL_RMS_THRESHOLD
     }
 
     private fun isHeadsetOrBluetoothOutput(device: AudioDeviceInfo): Boolean =

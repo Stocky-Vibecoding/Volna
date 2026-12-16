@@ -170,10 +170,29 @@ object CustomSearchBridge {
     var isLoading by mutableStateOf(false)
     var onSearchRequested: ((String) -> Unit)? = null
 
+    var suggestQuery by mutableStateOf("")
+    var suggestedQueries by mutableStateOf<List<String>>(emptyList())
+    var suggestedItems by mutableStateOf<List<YTItem>>(emptyList())
+    var isSuggestLoading by mutableStateOf(false)
+    var onSuggestionsRequested: ((String) -> Unit)? = null
+
     fun requestSearch(rawQuery: String) {
         val clean = rawQuery.trim()
         if (clean.isBlank()) return
         onSearchRequested?.invoke(clean)
+    }
+
+    fun requestSuggestions(rawQuery: String) {
+        val clean = rawQuery.trim()
+        if (clean.length < 2) {
+            suggestQuery = ""
+            suggestedQueries = emptyList()
+            suggestedItems = emptyList()
+            isSuggestLoading = false
+            onSuggestionsRequested?.invoke("")
+            return
+        }
+        onSuggestionsRequested?.invoke(clean)
     }
 
     fun rememberTile(song: SongItem) {
@@ -736,13 +755,40 @@ private fun SearchSuggestionsList(
     isWide: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val cleanQuery = query.trim()
+    LaunchedEffect(cleanQuery) {
+        CustomSearchBridge.requestSuggestions(cleanQuery)
+    }
+    val bridgeMatches =
+        cleanQuery.length >= 2 &&
+            CustomSearchBridge.suggestQuery.equals(cleanQuery, ignoreCase = true)
+    val customQueries = if (bridgeMatches) CustomSearchBridge.suggestedQueries else emptyList()
+    val customItems = if (bridgeMatches) CustomSearchBridge.suggestedItems else emptyList()
+
     val querySuggestions =
-        suggestions
-            ?.queries
-            .orEmpty()
+        (customQueries + suggestions?.queries.orEmpty())
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
             .ifEmpty { listOf(query) }
-            .take(5)
-    val recommendedItems = suggestions?.recommendedItems.orEmpty().take(6)
+            .take(7)
+
+    val recommendedItems =
+        run {
+            val seenIds = HashSet<String>()
+            val seenTrackKeys = HashSet<String>()
+            (customItems + suggestions?.recommendedItems.orEmpty())
+                .filter { item ->
+                    if (!seenIds.add(item.id)) return@filter false
+                    if (item is SongItem) {
+                        val artistKey = item.artists.joinToString(",") { it.name.trim().lowercase() }
+                        val titleKey = item.title.trim().lowercase()
+                        seenTrackKeys.add("$artistKey|$titleKey")
+                    } else {
+                        true
+                    }
+                }.take(8)
+        }
 
     val listState = rememberLazyListState()
     DragScrollableColumn(

@@ -583,6 +583,155 @@ class CustomCatalogProvider(
             )
         }
 
+    suspend fun fetchYandexSuggestQueries(
+        query: String,
+        limit: Int = 6,
+    ): List<String> =
+        withContext(Dispatchers.IO) {
+            val clean = query.trim()
+            if (clean.length < 2) return@withContext emptyList()
+            val token = sanitizeYandexToken(configStore.current.yandexToken)
+            val headers =
+                buildMap {
+                    put("User-Agent", YANDEX_UA)
+                    put("Accept-Language", "ru")
+                    if (token.isNotBlank()) put("Authorization", "OAuth $token")
+                }
+            try {
+                val url = "${yandexApiBase()}/search/suggest?part=${CustomHttp.urlEncode(clean)}"
+                val resp = CustomHttp.get(url, headers = headers, timeoutMs = 2_800)
+                if (!resp.isSuccess) return@withContext emptyList()
+                val resObj = JSONObject(resp.body).optJSONObject("result") ?: return@withContext emptyList()
+                val out = LinkedHashSet<String>()
+                resObj.optJSONObject("best")?.optString("text")?.trim()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+                val arr = resObj.optJSONArray("suggestions")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i).trim()
+                        if (s.isNotBlank()) out.add(s)
+                        if (out.size >= limit) break
+                    }
+                }
+                out.take(limit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+    suspend fun searchDeezerTracks(
+        query: String,
+        limit: Int = 6,
+    ): List<SongItem> =
+        withContext(Dispatchers.IO) {
+            val clean = query.trim()
+            if (clean.length < 2) return@withContext emptyList()
+            try {
+                val url = "https://api.deezer.com/search?q=${CustomHttp.urlEncode(clean)}&limit=$limit"
+                val resp = CustomHttp.get(url, timeoutMs = 3_200)
+                if (!resp.isSuccess) return@withContext emptyList()
+                val arr = JSONObject(resp.body).optJSONArray("data") ?: return@withContext emptyList()
+                buildList {
+                    for (i in 0 until minOf(arr.length(), limit)) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id").trim()
+                        val title = obj.optString("title").trim()
+                        val artistName = obj.optJSONObject("artist")?.optString("name")?.trim().orEmpty()
+                        if (id.isBlank() || title.isBlank() || artistName.isBlank()) continue
+                        val durationSec = obj.optLong("duration", 0L).takeIf { it > 0L }
+                        val albumObj = obj.optJSONObject("album")
+                        val cover =
+                            albumObj?.optString("cover_big")?.takeIf { it.isNotBlank() }
+                                ?: albumObj?.optString("cover_medium")?.takeIf { it.isNotBlank() }
+                                ?: albumObj?.optString("cover")?.takeIf { it.isNotBlank() }
+                        val explicit = obj.optBoolean("explicit_lyrics", false)
+                        add(
+                            ExternalCatalogTrack(
+                                source = "dz",
+                                externalId = "dz_$id",
+                                artist = artistName,
+                                title = title,
+                                durationSec = durationSec,
+                                coverUrl = cover,
+                                isExplicit = explicit,
+                            ).toSongItem(),
+                        )
+                    }
+                }.distinctBy { it.id }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+    suspend fun fetchLiveSearchSuggestions(query: String): Pair<List<String>, List<SongItem>> =
+        withContext(Dispatchers.IO) {
+            val clean = query.trim()
+            if (clean.length < 2) return@withContext emptyList<String>() to emptyList()
+            val hasCyrillic = clean.any { it in '\u0400'..'\u04FF' }
+            val (ymSuggests, ymTracks, dzTracks) =
+                coroutineScope {
+                    val suggestTask = async { withTimeoutOrNull(2_800L) { fetchYandexSuggestQueries(clean, limit = 6) }.orEmpty() }
+                    val ymTask = async { withTimeoutOrNull(3_000L) { searchYandexTracks(clean, limit = 5) }.orEmpty() }
+                    val dzTask = async { withTimeoutOrNull(3_200L) { searchDeezerTracks(clean, limit = 5) }.orEmpty() }
+                    Triple(suggestTask.await(), ymTask.await(), dzTask.await())
+                }
+
+            val orderedTracks =
+                if (hasCyrillic) {
+                    ymTracks + dzTracks
+                } else {
+                    buildList {
+                        val maxLen = maxOf(ymTracks.size, dzTracks.size)
+                        for (i in 0 until maxLen) {
+                            if (i < dzTracks.size) add(dzTracks[i])
+                            if (i < ymTracks.size) add(ymTracks[i])
+                        }
+                    }
+                }
+
+            val seenTrackKeys = HashSet<String>()
+            val mergedTracks =
+                orderedTracks
+                    .filter { song ->
+                        val artist = song.artists.joinToString(", ") { it.name }.trim()
+                        val key = CustomConfigStore.buildCanonicalTrackKey(artist, song.title).ifBlank { song.id }
+                        seenTrackKeys.add(key)
+                    }.take(6)
+
+            val queries = LinkedHashSet<String>()
+            val seenQueryLower = HashSet<String>()
+            fun pushQuery(text: String) {
+                val t = text.trim()
+                if (t.length < 2) return
+                val low = t.lowercase()
+                if (seenQueryLower.add(low)) {
+                    queries.add(t)
+                }
+            }
+            ymSuggests.forEach(::pushQuery)
+            mergedTracks.forEach { song ->
+                if (queries.size >= 7) return@forEach
+                val artist = song.artists.firstOrNull()?.name?.trim().orEmpty()
+                val title = song.title.trim()
+                if (artist.isNotBlank() && title.isNotBlank()) {
+                    pushQuery("$artist — $title")
+                } else if (title.isNotBlank()) {
+                    pushQuery(title)
+                }
+            }
+            if (queries.size < 7) {
+                mergedTracks.forEach { song ->
+                    if (queries.size >= 7) return@forEach
+                    song.artists.firstOrNull()?.name?.trim()?.let(::pushQuery)
+                }
+            }
+
+            queries.take(7) to mergedTracks
+        }
+
     suspend fun searchYandexTracks(
         query: String,
         limit: Int = 10,
@@ -1584,6 +1733,12 @@ class CustomCatalogProvider(
         @Volatile
         private var lastSearchedQuery: String = ""
 
+        @Volatile
+        private var suggestJob: Job? = null
+
+        @Volatile
+        private var lastSuggestQuery: String = ""
+
         /**
          * Возвращает кэшированный пул реальных релизов любимых артистов пользователя за последний год (<= 365 дней).
          */
@@ -1910,6 +2065,48 @@ class CustomCatalogProvider(
                             }
                         }
                     }
+                }
+            }
+
+            CustomSearchBridge.onSuggestionsRequested = { rawQuery ->
+                val clean = rawQuery.trim()
+                if (clean.length < 2) {
+                    lastSuggestQuery = ""
+                    suggestJob?.cancel()
+                } else if (
+                    !clean.equals(lastSuggestQuery, ignoreCase = true) ||
+                    (CustomSearchBridge.suggestedQueries.isEmpty() && CustomSearchBridge.suggestedItems.isEmpty() && !CustomSearchBridge.isSuggestLoading)
+                ) {
+                    lastSuggestQuery = clean
+                    suggestJob?.cancel()
+                    suggestJob =
+                        homeScope.launch {
+                            delay(180L)
+                            if (!lastSuggestQuery.equals(clean, ignoreCase = true)) return@launch
+                            withContext(Dispatchers.Main) {
+                                CustomSearchBridge.isSuggestLoading = true
+                            }
+                            try {
+                                val (queries, tracks) = provider.fetchLiveSearchSuggestions(clean)
+                                if (lastSuggestQuery.equals(clean, ignoreCase = true)) {
+                                    withContext(Dispatchers.Main) {
+                                        CustomSearchBridge.suggestQuery = clean
+                                        CustomSearchBridge.suggestedQueries = queries
+                                        CustomSearchBridge.suggestedItems = tracks
+                                    }
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (err: Exception) {
+                                Log.w(TAG, "Live search suggestions failed: ${err.message}")
+                            } finally {
+                                if (lastSuggestQuery.equals(clean, ignoreCase = true)) {
+                                    withContext(Dispatchers.Main) {
+                                        CustomSearchBridge.isSuggestLoading = false
+                                    }
+                                }
+                            }
+                        }
                 }
             }
 

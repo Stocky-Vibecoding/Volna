@@ -7,6 +7,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.widget.Toast
@@ -28,6 +29,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -134,6 +136,7 @@ import coil3.compose.AsyncImage
 import com.metrolist.android.LocalPlaylistAdder
 import com.metrolist.android.playback.LocalPlayerConnection
 import com.metrolist.android.recognition.MusicRecognitionService
+import com.metrolist.android.recognition.RecognitionCaptureMode
 import com.metrolist.android.recognition.RecognitionWidgetService
 import com.metrolist.android.ui.screens.settings.SettingsSubScreen
 import com.metrolist.shared.db.MusicDatabase
@@ -228,6 +231,7 @@ fun RecognitionScreen(
         }
     val status by MusicRecognitionService.status.collectAsState()
     val isInternalAudio by MusicRecognitionService.isInternalAudio.collectAsState()
+    val captureMode by MusicRecognitionService.captureMode.collectAsState()
     val pendingLaunchStart by MusicRecognitionService.pendingLaunchStart.collectAsState()
     val internalAudioEligible by
         remember(context) {
@@ -269,10 +273,19 @@ fun RecognitionScreen(
             lifecycle.withResumed {
                 recognitionRequested = false
                 if (MusicRecognitionService.hasRecordPermission(context)) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && MusicRecognitionService.shouldUseInternalAudio(context)) {
+                    val isMultiWindow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity?.isInMultiWindowMode == true
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                        MusicRecognitionService.shouldUseInternalAudio(context, isMultiWindow = isMultiWindow)
+                    ) {
                         val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
                         if (manager != null) {
-                            runCatching { mediaProjectionLauncher.launch(manager.createScreenCaptureIntent()) }
+                            val captureIntent =
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                    manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                                } else {
+                                    manager.createScreenCaptureIntent()
+                                }
+                            runCatching { mediaProjectionLauncher.launch(captureIntent) }
                                 .onFailure {
                                     if (hasMicrophone) RecognitionWidgetService.start(context)
                                 }
@@ -383,6 +396,52 @@ fun RecognitionScreen(
                     if (status is RecognitionStatus.Listening) RecognitionWidgetService.stop(context) else startRecognition()
                 },
             )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && status !is RecognitionStatus.Success && status !is RecognitionStatus.Processing) {
+                Row(
+                    modifier = Modifier.padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RecognitionCaptureMode.entries.forEach { mode ->
+                        val selected = captureMode == mode
+                        Surface(
+                            onClick = {
+                                MusicRecognitionService.setCaptureMode(mode)
+                                if (status is RecognitionStatus.Listening) {
+                                    RecognitionWidgetService.stop(context)
+                                    startRecognition()
+                                }
+                            },
+                            shape = CircleShape,
+                            color =
+                                if (selected) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                            border =
+                                if (selected) {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                                } else {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                                },
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color =
+                                    if (selected) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                }
+            }
             AnimatedContent(
                 targetState = status,
                 // Keep one composable across Ready and Listening so the blob animation continues.

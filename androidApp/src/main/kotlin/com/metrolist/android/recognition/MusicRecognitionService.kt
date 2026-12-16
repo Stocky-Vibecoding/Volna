@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.metrolist.android.custom.HybridStreamResolver
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.entities.RecognitionHistory
 import com.metrolist.shared.generated.resources.Res
@@ -45,6 +46,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import org.jetbrains.compose.resources.getString
@@ -59,6 +61,20 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 import kotlin.time.Clock
 
+enum class RecognitionCaptureMode(
+    val label: String,
+) {
+    AUTO("Авто"),
+    MIC_ONLY("Микрофон"),
+    INTERNAL_AUDIO("Звук системы"),
+}
+
+private data class CapturedAudioStreams(
+    val internalBytes: ByteArray?,
+    val micBytes: ByteArray?,
+    val attemptedInternal: Boolean,
+)
+
 object MusicRecognitionService : KoinComponent {
     private const val LOG_TAG = "MusicRecognition"
     private const val INPUT_SAMPLE_RATE = 44_100
@@ -72,6 +88,8 @@ object MusicRecognitionService : KoinComponent {
     val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
     private val _isInternalAudio = MutableStateFlow(false)
     val isInternalAudio: StateFlow<Boolean> = _isInternalAudio.asStateFlow()
+    private val _captureMode = MutableStateFlow(RecognitionCaptureMode.AUTO)
+    val captureMode: StateFlow<RecognitionCaptureMode> = _captureMode.asStateFlow()
     private val _pendingLaunchStart = MutableStateFlow(false)
     val pendingLaunchStart: StateFlow<Boolean> = _pendingLaunchStart.asStateFlow()
     private val database: MusicDatabase by inject()
@@ -84,10 +102,30 @@ object MusicRecognitionService : KoinComponent {
     @Volatile
     private var cancelRequested = false
 
+    fun setCaptureMode(mode: RecognitionCaptureMode) {
+        _captureMode.value = mode
+    }
+
     fun hasRecordPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    fun shouldUseInternalAudio(context: Context): Boolean = InternalAudioCapture.shouldUseInternalAudio(context)
+    fun shouldUseInternalAudio(
+        context: Context,
+        isMultiWindow: Boolean = false,
+    ): Boolean =
+        when (_captureMode.value) {
+            RecognitionCaptureMode.MIC_ONLY -> false
+            RecognitionCaptureMode.INTERNAL_AUDIO -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            RecognitionCaptureMode.AUTO -> {
+                // В сплит-скрине без наушников диалог MediaProjection перехватывает фокус и ставит соседнее видео на паузу,
+                // а большинство видео-приложений всё равно блокируют AudioPlaybackCapture — лучше слушать сразу через UNPROCESSED микрофон.
+                if (isMultiWindow && !InternalAudioCapture.hasExternalAudioOutput(context)) {
+                    false
+                } else {
+                    InternalAudioCapture.shouldUseInternalAudio(context)
+                }
+            }
+        }
 
     fun observeInternalAudioEligibility(context: Context): Flow<Boolean> = InternalAudioCapture.observeInternalAudioEligibility(context)
 
@@ -134,16 +172,70 @@ object MusicRecognitionService : KoinComponent {
                 activeSession = session
                 _isInternalAudio.value = false
                 _status.value = RecognitionStatus.Listening
-                val audio = recordAudio(context, mediaProjection, onProjectionReleased)
+                val captured = recordAudio(context, mediaProjection, onProjectionReleased)
                 _isInternalAudio.value = false
                 if (cancelRequested) {
                     return@withContext RecognitionStatus.Ready.also { _status.value = it }
                 }
+
+                val internalBytes = captured.internalBytes
+                val micBytes = captured.micBytes
+                val internalUsable = internalBytes != null && InternalAudioCapture.hasAudioSignal(internalBytes)
+                val micUsable = micBytes != null && InternalAudioCapture.hasAudioSignal(micBytes)
+
+                if (!internalUsable && !micUsable) {
+                    val silentHint =
+                        if (captured.attemptedInternal) {
+                            "Звук не слышен — приложение могло запретить захват системного звука. Переключись на «Микрофон» и сделай громче динамик."
+                        } else {
+                            "Звук почти не слышен. Поднеси телефон ближе к источнику или увеличь громкость."
+                        }
+                    return@withContext RecognitionStatus.NoMatch(silentHint).also { _status.value = it }
+                }
+
+                val candidateStreams =
+                    buildList<ByteArray> {
+                        when {
+                            internalUsable && micUsable -> {
+                                val internalRms = InternalAudioCapture.computeSignalRms(internalBytes)
+                                val micRms = InternalAudioCapture.computeSignalRms(micBytes)
+                                if (internalRms >= 120.0 || internalRms >= micRms) {
+                                    add(internalBytes)
+                                    add(micBytes)
+                                } else {
+                                    add(micBytes)
+                                    add(internalBytes)
+                                }
+                            }
+                            internalUsable -> add(internalBytes)
+                            micUsable -> add(micBytes)
+                        }
+                    }
+
                 _status.value = RecognitionStatus.Processing
-                val resampled = resample16BitMono(audio, INPUT_SAMPLE_RATE, FINGERPRINT_SAMPLE_RATE)
-                val signature = ShazamSignatureGenerator.fromI16(resampled)
-                val sampleDurationMs = (resampled.size / 2) * 1000L / FINGERPRINT_SAMPLE_RATE
-                val result = ShazamRecognitionClient.recognize(signature, sampleDurationMs).getOrThrow()
+                var matchedResult: RecognitionResult? = null
+                var lastFailure: Throwable? = null
+                for (audio in candidateStreams) {
+                    if (cancelRequested) {
+                        return@withContext RecognitionStatus.Ready.also { _status.value = it }
+                    }
+                    val resampled = resample16BitMono(audio, INPUT_SAMPLE_RATE, FINGERPRINT_SAMPLE_RATE)
+                    val signature = ShazamSignatureGenerator.fromI16(resampled)
+                    val sampleDurationMs = (resampled.size / 2) * 1000L / FINGERPRINT_SAMPLE_RATE
+                    val attempt = ShazamRecognitionClient.recognize(signature, sampleDurationMs)
+                    if (attempt.isSuccess) {
+                        matchedResult = attempt.getOrThrow()
+                        break
+                    }
+                    val err = attempt.exceptionOrNull()
+                    lastFailure = err
+                    if (err !is NoRecognitionMatchException) {
+                        throw err ?: IllegalStateException("Recognition failed")
+                    }
+                }
+                val result =
+                    matchedResult
+                        ?: throw (lastFailure ?: NoRecognitionMatchException("No match"))
                 if (cancelRequested) {
                     return@withContext RecognitionStatus.Ready.also { _status.value = it }
                 }
@@ -228,7 +320,7 @@ object MusicRecognitionService : KoinComponent {
         context: Context,
         mediaProjection: MediaProjection?,
         onProjectionReleased: () -> Unit,
-    ): ByteArray =
+    ): CapturedAudioStreams =
         withContext(Dispatchers.IO) {
             val minBuffer = AudioRecord.getMinBufferSize(INPUT_SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             val bufferSize = minBuffer.coerceAtLeast(INPUT_SAMPLE_RATE / 2)
@@ -337,12 +429,14 @@ object MusicRecognitionService : KoinComponent {
                     val internalBytes = internalDeferred?.await()
                     val micBytes = micDeferred?.await()
                     val usableInternalBytes = internalBytes?.takeUnless { projectionRevoked.get() }
-                    when {
-                        usableInternalBytes != null && InternalAudioCapture.hasAudioSignal(usableInternalBytes) -> usableInternalBytes
-                        micBytes != null && micBytes.isNotEmpty() -> micBytes
-                        usableInternalBytes != null -> usableInternalBytes
-                        else -> error("Audio capture failed")
+                    if (usableInternalBytes == null && micBytes == null) {
+                        error("Audio capture failed")
                     }
+                    CapturedAudioStreams(
+                        internalBytes = usableInternalBytes,
+                        micBytes = micBytes,
+                        attemptedInternal = internalRecorder != null,
+                    )
                 }
             } finally {
                 _isInternalAudio.value = false
@@ -368,19 +462,32 @@ object MusicRecognitionService : KoinComponent {
 
     @SuppressLint("MissingPermission")
     private fun createMicRecorder(bufferSize: Int): AudioRecord? {
-        val recorder =
-            AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                INPUT_SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufferSize,
-            )
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+        // UNPROCESSED отключает аппаратное эхоподавление (AEC), которое в сплит-скрине вырезает звук собственного динамика телефона.
+        val sources =
+            buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    add(MediaRecorder.AudioSource.UNPROCESSED)
+                }
+                add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                add(MediaRecorder.AudioSource.MIC)
+            }
+        for (source in sources) {
+            val recorder =
+                runCatching {
+                    AudioRecord(
+                        source,
+                        INPUT_SAMPLE_RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufferSize,
+                    )
+                }.getOrNull() ?: continue
+            if (recorder.state == AudioRecord.STATE_INITIALIZED) {
+                return recorder
+            }
             recorder.release()
-            return null
         }
-        return recorder
+        return null
     }
 
     private suspend fun captureStream(
@@ -437,26 +544,64 @@ object MusicRecognitionService : KoinComponent {
     internal suspend fun resolveYoutubeVideoId(result: RecognitionResult): String? {
         val query = listOf(result.title, result.artist).filter { it.isNotBlank() }.joinToString(" ")
         if (query.isBlank()) return null
-        return try {
-            for (filter in listOf(SearchFilter.SONG, SearchFilter.VIDEO)) {
-                GlobalYouTubeRepository.instance
-                    .searchFiltered(query, filter)
-                    .items
-                    .filterIsInstance<SongItem>()
-                    .firstOrNull { it.matchesRecognition(result) }
-                    ?.let { return it.id }
+
+        // 1. Быстрый поиск в YouTube Music (с таймаутом 4.5с, чтобы без VPN не зависал)
+        val ytMatch =
+            try {
+                withTimeoutOrNull(4_500L) {
+                    for (filter in listOf(SearchFilter.SONG, SearchFilter.VIDEO)) {
+                        GlobalYouTubeRepository.instance
+                            .searchFiltered(query, filter)
+                            .items
+                            .filterIsInstance<SongItem>()
+                            .firstOrNull { it.matchesRecognition(result) }
+                            ?.let { return@withTimeoutOrNull it.id }
+                    }
+                    GlobalYouTubeRepository.instance
+                        .search(query, recordSearchHistory = false)
+                        .filterIsInstance<SongItem>()
+                        .firstOrNull { it.matchesRecognition(result) }
+                        ?.id
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Timber.tag(LOG_TAG).w(error, "YouTube lookup for recognized song failed")
+                null
             }
-            GlobalYouTubeRepository.instance
-                .search(query, recordSearchHistory = false)
-                .filterIsInstance<SongItem>()
-                .firstOrNull { it.matchesRecognition(result) }
-                ?.id
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            Timber.tag(LOG_TAG).w(error, "Recognized song playback lookup failed")
-            null
-        }
+        if (!ytMatch.isNullOrBlank()) return ytMatch
+
+        // 2. Фолбэк на Яндекс.Музыку и VK — чтобы найденный трек можно было сразу включить даже без YouTube
+        val ymTrack =
+            try {
+                withTimeoutOrNull(4_000L) {
+                    HybridStreamResolver.getYandexProvider()?.searchCatalogTrack(
+                        artist = result.artist,
+                        title = result.title,
+                        rejectSuspectedCensored = false,
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+        if (ymTrack != null) return ymTrack.toSongItem().id
+
+        val vkTrack =
+            try {
+                withTimeoutOrNull(4_000L) {
+                    HybridStreamResolver.getVkProvider()?.searchCatalogTrack(
+                        artist = result.artist,
+                        title = result.title,
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+        return vkTrack?.toSongItem()?.id
     }
 
     private fun resample16BitMono(
