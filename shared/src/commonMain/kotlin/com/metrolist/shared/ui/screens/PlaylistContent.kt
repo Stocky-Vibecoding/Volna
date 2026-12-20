@@ -259,6 +259,10 @@ fun PlaylistContent(
     }
 
     val showPlayback = displayedSongs.isNotEmpty()
+    val isPlayingThisPlaylist =
+        isPlaying &&
+            !currentSongId.isNullOrBlank() &&
+            displayedSongs.any { it.id == currentSongId }
     val onAddToLibrary = onFavorite.takeUnless { playlist?.isEditable == true || playlist?.isLocal == true }
     val layoutDirection = LocalLayoutDirection.current
     var titleBottom by remember(playlist?.id) { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
@@ -422,6 +426,7 @@ fun PlaylistContent(
                                                         isFavorite = isFavorite,
                                                         onFavorite = onAddToLibrary,
                                                         buttonHeight = 48.dp,
+                                                        isPlayingCurrent = isPlayingThisPlaylist,
                                                     )
                                                 }
                                             } else {
@@ -613,6 +618,7 @@ fun PlaylistContent(
                                                             isFavorite = isFavorite,
                                                             onFavorite = onAddToLibrary,
                                                             buttonHeight = 40.dp,
+                                                            isPlayingCurrent = isPlayingThisPlaylist,
                                                         )
                                                     }
                                                 } else {

@@ -144,6 +144,50 @@ class SoundCloudProvider(
     ): Result<Pair<List<ExternalCatalogTrack>, List<ExternalCatalogTrack>>> =
         fetchHomeFeed(limit = limit).map { feed -> feed.topChart to feed.trending }
 
+    /**
+     * Ищет и резолвит лучший поток в SoundCloud по паре «артист + название» (без входа).
+     * Используется как гостевой/аварийный фолбэк в HybridStreamResolver.
+     */
+    suspend fun resolveTrackByQuery(
+        artist: String,
+        title: String,
+        targetDurationSec: Long? = null,
+        preferProgressive: Boolean = true,
+    ): ResolvedCustomStream? =
+        withContext(Dispatchers.IO) {
+            val cleanArtist = TrackMatcher.cleanSearchTerm(artist).trim()
+            val cleanTitle = TrackMatcher.cleanSearchTerm(title).trim()
+            val query = listOf(cleanArtist, cleanTitle).filter { it.isNotBlank() }.joinToString(" ").trim()
+            if (query.length < 2) return@withContext null
+
+            val candidates = searchTracks(query = query, limit = 10).getOrNull().orEmpty()
+            if (candidates.isEmpty()) return@withContext null
+
+            val ranked =
+                candidates
+                    .filter { cand ->
+                        !TrackMatcher.hasForbiddenStopWord(title, cand.title) &&
+                            (cand.durationSec == null || cand.durationSec >= 45L)
+                    }.mapNotNull { cand ->
+                        val score =
+                            TrackMatcher.matchScore(
+                                targetArtist = artist,
+                                targetTitle = title,
+                                targetDurationSec = targetDurationSec,
+                                candidateArtist = cand.artist,
+                                candidateTitle = cand.title,
+                                candidateDurationSec = cand.durationSec,
+                            )
+                        if (score >= 46) cand to score else null
+                    }.sortedByDescending { it.second }
+
+            for ((cand, _) in ranked.take(2)) {
+                val resolved = resolveStream(scTrackId = cand.externalId, preferProgressive = preferProgressive)
+                if (resolved != null) return@withContext resolved
+            }
+            null
+        }
+
     suspend fun resolveStream(
         scTrackId: String,
         preferProgressive: Boolean = true,

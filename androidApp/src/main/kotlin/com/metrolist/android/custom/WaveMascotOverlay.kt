@@ -2583,12 +2583,21 @@ private fun AnimatedWaveMascotStage(
             }
 
             if (useVideoMascot) {
+                val supportsBlackKeyShader = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                val surfaceBlendColor = MaterialTheme.colorScheme.surface
                 Box(
                     contentAlignment = Alignment.BottomCenter,
                     modifier =
                         Modifier
-                            .size(width = stageSize * 0.98f, height = stageSize * 0.84f)
-                            .graphicsLayer {
+                            .then(
+                                if (supportsBlackKeyShader) {
+                                    Modifier.size(width = stageSize * 0.98f, height = stageSize * 0.84f)
+                                } else {
+                                    Modifier
+                                        .size(stageSize * 0.78f)
+                                        .clip(CircleShape)
+                                },
+                            ).graphicsLayer {
                                 val pulse = bassEnergy.floatValue.coerceIn(0f, 1f)
                                 val kick = beatKick.floatValue.coerceIn(0f, 1f)
                                 if (isPlaying && isStageVisible) {
@@ -2608,6 +2617,22 @@ private fun AnimatedWaveMascotStage(
                         bassEnergyProvider = { bassEnergy.floatValue },
                         modifier = Modifier.fillMaxSize(),
                     )
+                    if (!supportsBlackKeyShader) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val radius = size.minDimension / 2f
+                            drawRect(
+                                brush =
+                                    Brush.radialGradient(
+                                        0.0f to Color.Transparent,
+                                        0.64f to Color.Transparent,
+                                        0.86f to surfaceBlendColor.copy(alpha = 0.65f),
+                                        1.0f to surfaceBlendColor,
+                                        center = Offset(size.width / 2f, size.height / 2f),
+                                        radius = radius,
+                                    ),
+                            )
+                        }
+                    }
                 }
             } else if (mascotResId != 0) {
                 val mascotSize = stageSize * 0.78f

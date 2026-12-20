@@ -2385,7 +2385,7 @@ class HybridStreamResolver(
                     }
                 }
 
-            // Фолбэк для зарубежного трека: VK → Яндекс
+            // Фолбэк для зарубежного трека: VK → Яндекс → SoundCloud
             tryResolveCustom(
                 videoId = videoId,
                 sourceSong = song,
@@ -2396,6 +2396,12 @@ class HybridStreamResolver(
                 forcedOrder = listOf("vk", "yandex"),
                 forcedReason = "зарубежный фолбэк VK/Яндекс",
                 prefetchedReference = deezerRef,
+            )?.let { return it }
+
+            tryResolveSoundCloudFallback(
+                videoId = videoId,
+                sourceSong = song,
+                reason = "фолбэк SoundCloud",
             )?.let { return it }
 
             if (ytmError != null) throw ytmError
@@ -2411,13 +2417,83 @@ class HybridStreamResolver(
             forSystemDownload = forSystemDownload,
         )?.let { return it }
 
-        // Крайний резерв каскада — YTM
-        return resolveViaDelegate(
+        // Крайний резерв каскада — YTM, а при недоступности (например, без VPN и без входа) — SoundCloud
+        return try {
+            resolveViaDelegate(
+                videoId = videoId,
+                sourceSong = song,
+                hdCoverOverride = TrackBindingCache.getCoverByVideoId(videoId),
+                reasonOverride = null,
+                call = delegateCall,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (ytmErr: Exception) {
+            tryResolveSoundCloudFallback(
+                videoId = videoId,
+                sourceSong = song,
+                reason = "фолбэк SoundCloud (без входа/VPN)",
+            )?.let { return it }
+            throw ytmErr
+        }
+    }
+
+    private suspend fun tryResolveSoundCloudFallback(
+        videoId: String,
+        sourceSong: SongItem?,
+        reason: String,
+    ): PlaybackResource? {
+        val sc = soundCloudProvider ?: return null
+        val song = sourceSong ?: return null
+        if (song.isLocal || song.isUploaded || song.isPodcast || song.isLive) return null
+        val artist = (song.canonicalArtists ?: song.artists).joinToString(", ") { it.name }.trim()
+        val title = (song.canonicalTitle ?: song.title).trim()
+        if (title.isBlank()) return null
+
+        val scStream =
+            try {
+                withTimeoutOrNull(8_000L) {
+                    sc.resolveTrackByQuery(
+                        artist = artist,
+                        title = title,
+                        targetDurationSec = song.duration,
+                        preferProgressive = true,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } ?: return null
+
+        val badge =
+            ResolverDiagnostics.formatQualityBadge(
+                clientName = scStream.clientName,
+                bitrate = scStream.bitrate,
+                mimeType = scStream.mimeType,
+                isHls = scStream.isHls,
+            ) ?: "SC"
+        ResolverDiagnostics.record(
             videoId = videoId,
-            sourceSong = song,
-            hdCoverOverride = TrackBindingCache.getCoverByVideoId(videoId),
-            reasonOverride = null,
-            call = delegateCall,
+            artist = artist,
+            title = title,
+            qualityBadge = badge,
+            detail = reason,
+            hdCoverUrl = scStream.coverUrl ?: TrackBindingCache.getCoverByVideoId(videoId),
+        )
+        return PlaybackResource(
+            videoId = videoId,
+            url = scStream.url,
+            headers = scStream.headers,
+            loudnessDb = null,
+            expiresAt = null,
+            mimeType = scStream.mimeType,
+            bitrate = scStream.bitrate,
+            durationSeconds = scStream.durationSec ?: song.duration,
+            clientName = scStream.clientName,
+            profileId = "custom_soundcloud_fallback",
+            requireBoundedRange = false,
+            useRangeChunks = false,
         )
     }
 
@@ -3222,6 +3298,8 @@ class HybridStreamResolver(
         fun getYandexProvider(): YandexMusicProvider? = activeInstance?.yandexProvider
 
         fun getVkProvider(): VkMusicProvider? = activeInstance?.vkProvider
+
+        fun getSoundCloudProvider(): SoundCloudProvider? = activeInstance?.soundCloudProvider
 
         fun invalidateVkSessionStreams() {
             activeInstance?.invalidateVkSessionStreamsInternal()

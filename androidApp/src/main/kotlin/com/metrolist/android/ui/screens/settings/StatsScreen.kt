@@ -257,7 +257,7 @@ private fun rememberStatisticsItemMenu(
             is SongItem -> {
                 SongMenu(
                     song = item,
-                    isLiked = SongLikeState.isLiked(item.id),
+                    isLiked = SongLikeState.isSongLiked(item),
                     onDismiss = { menuItem = null },
                     onPlayNext = { player?.addToQueue(item, playNext = true) },
                     onAddToQueue = { player?.addToQueue(item) },

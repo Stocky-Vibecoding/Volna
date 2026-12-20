@@ -254,6 +254,7 @@ fun LibraryContent(
     onManualOrderChange: (String) -> Unit,
     onItemClick: (YTItem) -> Unit,
     onPlaySongs: (List<SongItem>, Int) -> Unit,
+    onTogglePlayPause: (() -> Unit)? = null,
     currentSongId: String?,
     isPlaying: Boolean,
     onAutoPlaylistClick: (String) -> Unit,
@@ -578,6 +579,7 @@ fun LibraryContent(
                                 currentSongIdState = currentSongIdState,
                                 isPlayingState = isPlayingState,
                                 onOpenAll = { onAutoPlaylistClick(playlist.type) },
+                                onTogglePlayPause = onTogglePlayPause,
                                 onPlaySongAt = { songIndex ->
                                     if (previewSongs.isNotEmpty()) {
                                         onPlaySongs(previewSongs, songIndex)
@@ -683,6 +685,7 @@ private fun AutoPlaylistHeroCard(
     currentSongIdState: State<String?>,
     isPlayingState: State<Boolean>,
     onOpenAll: () -> Unit,
+    onTogglePlayPause: (() -> Unit)? = null,
     onPlaySongAt: (Int) -> Unit,
 ) {
     val typeKey = playlist.type.lowercase()
@@ -772,8 +775,17 @@ private fun AutoPlaylistHeroCard(
                 }
 
                 if (songs.isNotEmpty()) {
+                    val activeSongId = currentSongIdState.value
+                    val isCollectionCurrent = !activeSongId.isNullOrBlank() && songs.any { it.id == activeSongId }
+                    val isCollectionPlaying = isCollectionCurrent && isPlayingState.value
                     FilledTonalIconButton(
-                        onClick = { onPlaySongAt(0) },
+                        onClick = {
+                            if (isCollectionCurrent && onTogglePlayPause != null) {
+                                onTogglePlayPause()
+                            } else {
+                                onPlaySongAt(0)
+                            }
+                        },
                         modifier = Modifier.size(44.dp),
                         colors =
                             IconButtonDefaults.filledTonalIconButtonColors(
@@ -783,7 +795,7 @@ private fun AutoPlaylistHeroCard(
                         shapes = IconButtonDefaults.shapes(),
                     ) {
                         Icon(
-                            imageVector = MetrolistIcons.Filled.PlayArrow,
+                            imageVector = if (isCollectionPlaying) MetrolistIcons.Filled.Pause else MetrolistIcons.Filled.PlayArrow,
                             contentDescription = null,
                             modifier = Modifier.size(24.dp),
                         )
@@ -826,7 +838,13 @@ private fun AutoPlaylistHeroCard(
                                                     } else {
                                                         Color.Transparent
                                                     },
-                                                ).clickable { onPlaySongAt(globalIndex) }
+                                                ).clickable {
+                                                    if (playback.isCurrent && onTogglePlayPause != null) {
+                                                        onTogglePlayPause()
+                                                    } else {
+                                                        onPlaySongAt(globalIndex)
+                                                    }
+                                                }
                                                 .padding(horizontal = 6.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -680,6 +680,7 @@ object SongLikeState {
 
             // 1. Точное совпадение по ID: удаляем СТРОГО этот один элемент (соседний дубль с другим ID не трогаем)
             if (exactIndex >= 0) {
+                voteRevision.incrementAndGet()
                 currentList.removeAt(exactIndex)
                 updateLikedSongs(currentList)
                 saveLikedSongs()
@@ -692,6 +693,7 @@ object SongLikeState {
             if (semanticMatch != null) {
                 val matchIndex = currentList.indexOfFirst { it.id == semanticMatch.id }
                 if (matchIndex >= 0) {
+                    voteRevision.incrementAndGet()
                     currentList.removeAt(matchIndex)
                     updateLikedSongs(currentList)
                     saveLikedSongs()
@@ -701,6 +703,7 @@ object SongLikeState {
             }
 
             // 3. Новый лайк
+            voteRevision.incrementAndGet()
             currentList.add(0, song)
             removeDislike(song.id, sync = false)
             updateLikedSongs(currentList)
@@ -851,6 +854,7 @@ object SongLikeState {
         revision: Long,
         dislikedSongs: Map<String, SongItem> = emptyMap(),
     ) = remoteSyncGate.withLock {
+        if (LocalProfileBridge.localModeEnabled) return@withLock
         if (votes.isEmpty() || voteRevision.value != revision) return@withLock
         val previousDislikedSongIds = dislikedSongIds
         val pending = pendingVotes().toMutableMap()

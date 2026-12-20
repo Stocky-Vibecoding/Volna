@@ -797,7 +797,7 @@ fun SearchScreen(
         val song = rememberSongWithAlbum(selectedSong)
         SongMenu(
             song = song,
-            isLiked = SongLikeState.isLiked(song.id),
+            isLiked = SongLikeState.isSongLiked(song),
             onDismiss = { showSongMenu = null },
             onStartRadio = { playerConnection?.startRadio(song) },
             onPlayNext = { playerConnection?.addToQueue(song, playNext = true) },

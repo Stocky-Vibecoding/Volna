@@ -131,6 +131,7 @@ import com.metrolist.shared.generated.resources.error_unknown
 import com.metrolist.shared.generated.resources.loading
 import com.metrolist.shared.generated.resources.monthly_audience_short
 import com.metrolist.shared.generated.resources.more_options
+import com.metrolist.shared.generated.resources.pause
 import com.metrolist.shared.generated.resources.play
 import com.metrolist.shared.generated.resources.radio
 import com.metrolist.shared.generated.resources.retry
@@ -210,6 +211,8 @@ fun ArtistScreen(
     initialArtistName: String? = null,
     currentSongId: String? = null,
     isPlaying: Boolean = false,
+    isPlayingArtist: Boolean = false,
+    isPlayingLatestRelease: Boolean = false,
     onItemsVisible: ((List<YTItem>) -> Unit)? = null,
     sections: Map<String, List<YTItem>>,
     sectionBrowseIds: Map<String, Pair<String?, String?>> = emptyMap(),
@@ -268,6 +271,8 @@ fun ArtistScreen(
                 isPlaceholder = artist == null,
                 currentSongId = currentSongId,
                 isPlaying = isPlaying,
+                isPlayingArtist = isPlayingArtist,
+                isPlayingLatestRelease = isPlayingLatestRelease,
                 onItemsVisible = onItemsVisible,
                 sections = sections,
                 sectionBrowseIds = sectionBrowseIds,
@@ -399,6 +404,8 @@ private fun ArtistScreenLayout(
 private fun ArtistScreenContent(
     currentSongId: String?,
     isPlaying: Boolean,
+    isPlayingArtist: Boolean = false,
+    isPlayingLatestRelease: Boolean = false,
     onItemsVisible: ((List<YTItem>) -> Unit)?,
     artist: ArtistItem,
     isPlaceholder: Boolean,
@@ -529,6 +536,7 @@ private fun ArtistScreenContent(
                     onMenuClick = onMenuClick,
                     onTitleBottom = { titleBottom.floatValue = it },
                     onPlayAllClick = onPlayAllClick,
+                    isPlayingArtist = isPlayingArtist,
                     onShuffleClick = onShuffleClick,
                     onMixClick = onMixClick,
                     onSubscribeClick = onSubscribeClick,
@@ -549,6 +557,7 @@ private fun ArtistScreenContent(
                     librarySection = librarySection,
                     currentSongId = currentSongId,
                     isPlaying = isPlaying,
+                    isPlayingLatestRelease = isPlayingLatestRelease,
                     onItemsVisible = onItemsVisible,
                     sections = sections,
                     sectionBrowseIds = sectionBrowseIds,
@@ -748,6 +757,7 @@ private fun LazyListScope.renderArtistSections(
     librarySection: String?,
     currentSongId: String?,
     isPlaying: Boolean,
+    isPlayingLatestRelease: Boolean = false,
     onItemsVisible: ((List<YTItem>) -> Unit)?,
     sections: Map<String, List<YTItem>>,
     sectionBrowseIds: Map<String, Pair<String?, String?>>,
@@ -803,6 +813,7 @@ private fun LazyListScope.renderArtistSections(
                             items = items,
                             currentSongId = currentSongId,
                             isPlaying = isPlaying,
+                            isPlayingLatestRelease = isPlayingLatestRelease,
                             isLatestRelease = title == "latest_release",
                             songRows = if (title == topTracksSection) 5 else 4,
                             isTopTracks = title == topTracksSection,
@@ -848,6 +859,7 @@ private fun ArtistHeader(
     onMenuClick: (() -> Unit)?,
     onTitleBottom: (Float) -> Unit,
     onPlayAllClick: () -> Unit,
+    isPlayingArtist: Boolean = false,
     onShuffleClick: () -> Unit,
     onMixClick: () -> Unit,
     onSubscribeClick: () -> Unit,
@@ -871,6 +883,7 @@ private fun ArtistHeader(
                 subscribeSuccessCount = subscribeSuccessCount,
                 showSubscribe = showSubscribe,
                 onPlayAllClick = onPlayAllClick,
+                isPlayingArtist = isPlayingArtist,
                 onShuffleClick = onShuffleClick,
                 onMixClick = onMixClick,
                 onSubscribeClick = onSubscribeClick,
@@ -1006,6 +1019,7 @@ private fun ArtistHeaderDetails(
     subscribeSuccessCount: Int,
     showSubscribe: Boolean,
     onPlayAllClick: () -> Unit,
+    isPlayingArtist: Boolean = false,
     onShuffleClick: () -> Unit,
     onMixClick: () -> Unit,
     onSubscribeClick: () -> Unit,
@@ -1067,6 +1081,7 @@ private fun ArtistHeaderDetails(
             showSubscribe = showSubscribe,
             unblockPadding = if (isWide) 20.dp else 14.dp,
             onPlayAllClick = onPlayAllClick,
+            isPlayingArtist = isPlayingArtist,
             onShuffleClick = onShuffleClick,
             onMixClick = onMixClick,
             onSubscribeClick = onSubscribeClick,
@@ -1089,6 +1104,7 @@ private fun ArtistActionRow(
     showSubscribe: Boolean,
     unblockPadding: Dp,
     onPlayAllClick: () -> Unit,
+    isPlayingArtist: Boolean = false,
     onShuffleClick: () -> Unit,
     onMixClick: () -> Unit,
     onSubscribeClick: () -> Unit,
@@ -1236,11 +1252,18 @@ private fun ArtistActionRow(
                                     shapes = ButtonDefaults.shapes(shape = shapes.shape, pressedShape = shapes.pressedShape),
                                     contentPadding = PaddingValues(0.dp),
                                 ) {
-                                    Icon(MetrolistIcons.Default.PlayArrow, stringResource(Res.string.artist_play_all), Modifier.size(32.dp))
+                                    Icon(
+                                        if (isPlayingArtist) MetrolistIcons.Filled.Pause else MetrolistIcons.Default.PlayArrow,
+                                        stringResource(if (isPlayingArtist) Res.string.pause else Res.string.artist_play_all),
+                                        Modifier.size(32.dp),
+                                    )
                                 }
                             },
                             menuContent = {
-                                DropdownMenuItem(text = { Text(stringResource(Res.string.artist_play_all)) }, onClick = onPlayAllClick)
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(if (isPlayingArtist) Res.string.pause else Res.string.artist_play_all)) },
+                                    onClick = onPlayAllClick,
+                                )
                             },
                         )
                     }
@@ -1285,6 +1308,7 @@ private fun ArtistSectionContent(
     items: List<YTItem>,
     currentSongId: String?,
     isPlaying: Boolean,
+    isPlayingLatestRelease: Boolean = false,
     isLatestRelease: Boolean,
     songRows: Int,
     isTopTracks: Boolean,
@@ -1371,9 +1395,13 @@ private fun ArtistSectionContent(
                     ) {
                         if (onPlayItem != null) {
                             Button(onClick = { onPlayItem(release) }, shapes = ButtonDefaults.shapes()) {
-                                Icon(MetrolistIcons.Filled.PlayArrow, null, modifier = Modifier.size(20.dp))
+                                Icon(
+                                    if (isPlayingLatestRelease) MetrolistIcons.Filled.Pause else MetrolistIcons.Filled.PlayArrow,
+                                    null,
+                                    modifier = Modifier.size(20.dp),
+                                )
                                 Spacer(Modifier.width(6.dp))
-                                Text(stringResource(Res.string.play))
+                                Text(stringResource(if (isPlayingLatestRelease) Res.string.pause else Res.string.play))
                             }
                         }
                     }

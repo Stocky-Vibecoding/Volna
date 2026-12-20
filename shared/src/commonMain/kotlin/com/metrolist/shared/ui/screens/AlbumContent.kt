@@ -232,6 +232,10 @@ fun AlbumContent(
                     } else {
                         176.dp
                     }
+                val isPlayingThisAlbum =
+                    isPlaying &&
+                        !currentSongId.isNullOrBlank() &&
+                        displayedSongs.any { it.id == currentSongId }
                 val playbackActions: @Composable (() -> Unit)? =
                     if (showPlayback || onFavorite != null) {
                         {
@@ -244,6 +248,7 @@ fun AlbumContent(
                                 showPlayback = showPlayback,
                                 isFavorite = isFavorite,
                                 onFavorite = onFavorite,
+                                isPlayingCurrent = isPlayingThisAlbum,
                             )
                         }
                     } else {

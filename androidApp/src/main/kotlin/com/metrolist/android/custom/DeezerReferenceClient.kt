@@ -1,22 +1,24 @@
 package com.metrolist.android.custom
 
 import android.util.Log
+import com.metrolist.shared.network.sharedOkHttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 data class HttpResult(
@@ -31,6 +33,38 @@ data class HttpResult(
 object CustomHttp {
     private const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+    private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    private val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded; charset=utf-8".toMediaType()
+
+    private fun clientFor(timeoutMs: Int): OkHttpClient {
+        val ms = timeoutMs.toLong().coerceAtLeast(1_000L)
+        return sharedOkHttpClient
+            .newBuilder()
+            .connectTimeout(ms, TimeUnit.MILLISECONDS)
+            .readTimeout(ms, TimeUnit.MILLISECONDS)
+            .writeTimeout(ms, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    private fun Request.Builder.applyHeaders(headers: Map<String, String>): Request.Builder {
+        if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+            header("User-Agent", DEFAULT_USER_AGENT)
+        }
+        headers.forEach { (k, v) -> header(k, v) }
+        return this
+    }
+
+    private fun executeRequest(
+        request: Request,
+        timeoutMs: Int,
+    ): HttpResult =
+        clientFor(timeoutMs).newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()
+            HttpResult(code = response.code, body = text, retryAfterSeconds = retryAfter)
+        }
 
     suspend fun get(
         url: String,
@@ -38,20 +72,14 @@ object CustomHttp {
         timeoutMs: Int = 8_000,
     ): HttpResult =
         withContext(Dispatchers.IO) {
-            val conn = (URL(url).openConnection() as HttpURLConnection)
-            try {
-                conn.requestMethod = "GET"
-                conn.connectTimeout = timeoutMs
-                conn.readTimeout = timeoutMs
-                conn.instanceFollowRedirects = true
-                if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-                    conn.setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
-                }
-                headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-                readResult(conn)
-            } finally {
-                conn.disconnect()
-            }
+            val request =
+                Request
+                    .Builder()
+                    .url(url)
+                    .get()
+                    .applyHeaders(headers)
+                    .build()
+            executeRequest(request, timeoutMs)
         }
 
     suspend fun postJson(
@@ -61,26 +89,14 @@ object CustomHttp {
         timeoutMs: Int = 25_000,
     ): HttpResult =
         withContext(Dispatchers.IO) {
-            val payload = jsonBody.toByteArray(Charsets.UTF_8)
-            val conn = (URL(url).openConnection() as HttpURLConnection)
-            try {
-                conn.requestMethod = "POST"
-                conn.connectTimeout = timeoutMs
-                conn.readTimeout = timeoutMs
-                conn.doOutput = true
-                conn.setFixedLengthStreamingMode(payload.size)
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-                    conn.setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
-                }
-                headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-                conn.outputStream.use { out ->
-                    out.write(payload)
-                }
-                readResult(conn)
-            } finally {
-                conn.disconnect()
-            }
+            val request =
+                Request
+                    .Builder()
+                    .url(url)
+                    .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+                    .applyHeaders(headers)
+                    .build()
+            executeRequest(request, timeoutMs)
         }
 
     suspend fun postForm(
@@ -90,26 +106,14 @@ object CustomHttp {
         timeoutMs: Int = 12_000,
     ): HttpResult =
         withContext(Dispatchers.IO) {
-            val payload = formBody.toByteArray(Charsets.UTF_8)
-            val conn = (URL(url).openConnection() as HttpURLConnection)
-            try {
-                conn.requestMethod = "POST"
-                conn.connectTimeout = timeoutMs
-                conn.readTimeout = timeoutMs
-                conn.doOutput = true
-                conn.setFixedLengthStreamingMode(payload.size)
-                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
-                if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-                    conn.setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
-                }
-                headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-                conn.outputStream.use { out ->
-                    out.write(payload)
-                }
-                readResult(conn)
-            } finally {
-                conn.disconnect()
-            }
+            val request =
+                Request
+                    .Builder()
+                    .url(url)
+                    .post(formBody.toRequestBody(FORM_MEDIA_TYPE))
+                    .applyHeaders(headers)
+                    .build()
+            executeRequest(request, timeoutMs)
         }
 
     fun urlEncode(value: String): String = URLEncoder.encode(value, "UTF-8")
@@ -117,17 +121,6 @@ object CustomHttp {
     fun md5Hex(input: String): String {
         val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
-    }
-
-    private fun readResult(conn: HttpURLConnection): HttpResult {
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val text =
-            stream?.use { input ->
-                BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
-            }.orEmpty()
-        val retryAfter = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
-        return HttpResult(code = code, body = text, retryAfterSeconds = retryAfter)
     }
 }
 

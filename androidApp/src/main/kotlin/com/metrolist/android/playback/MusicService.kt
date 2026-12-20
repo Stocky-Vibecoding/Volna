@@ -1953,7 +1953,7 @@ class MusicService :
 
     private fun createLikeButton(): CommandButton {
         val song = player.currentSong.value
-        val isLiked = song?.id?.let(SongLikeState::isLiked) == true
+        val isLiked = song?.let(SongLikeState::isSongLiked) == true
         return CommandButton
             .Builder(if (isLiked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
             .setCustomIconResId(if (isLiked) R.drawable.ic_notification_heart else R.drawable.ic_notification_heart_outline)
@@ -2207,7 +2207,7 @@ class MusicService :
 
     private suspend fun updateWidgetsSnapshot(
         currentSong: SongItem? = player.currentSong.value,
-        isLiked: Boolean = currentSong?.let { SongLikeState.isLiked(it.id) } == true,
+        isLiked: Boolean = currentSong?.let { SongLikeState.isSongLiked(it) } == true,
         playbackRequested: Boolean = media3Player?.playWhenReady == true,
     ) {
         val state =

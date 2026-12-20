@@ -133,7 +133,7 @@ internal fun HomeItemMenu(
                 val song = item as? SongItem ?: (item as EpisodeItem).toSongItem()
                 SongMenu(
                     song = song,
-                    isLiked = SongLikeState.isLiked(song.id),
+                    isLiked = SongLikeState.isSongLiked(song),
                     onDismiss = { onDismiss() },
                     onPlay = { playSong(song, playerConnection, scope, startVideo = false) },
                     onStartRadio = { playerConnection?.startRadio(song) },

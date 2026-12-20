@@ -1024,6 +1024,27 @@ class AiWaveEngine(
                                         err.message?.contains("Сессия") == true ||
                                         err.message?.contains("лайк") == true
                                 )
+                        val isGuestNoAccounts =
+                            cfg.yandexToken.isBlank() &&
+                                cfg.vkToken.isBlank() &&
+                                cfg.geminiApiKey.isBlank()
+                        if (PlaybackNetworkStateStore.current.connected && (isGuestNoAccounts || !isAuthOrConfigError)) {
+                            val guestSongs =
+                                withTimeoutOrNull(8_000L) {
+                                    generateGuestWaveFallbackSongs(
+                                        cfg = cfg,
+                                        excludeIds = excludeIds,
+                                        excludeTrackKeys = excludeTrackKeys,
+                                        limit = targetCount,
+                                    )
+                                }.orEmpty()
+                            if (guestSongs.isNotEmpty()) {
+                                if (!backgroundLabel && isGuestNoAccounts) {
+                                    _statusText.value = "Гостевая волна без входа"
+                                }
+                                return@withLock Result.success(guestSongs)
+                            }
+                        }
                         if (!isAuthOrConfigError) {
                             val offlineSongs = buildOfflineWaveSongs(excludeIds = excludeIds, limit = targetCount)
                             if (offlineSongs.isNotEmpty()) {
@@ -1356,12 +1377,29 @@ class AiWaveEngine(
                             if (graphFallbackSongs.isNotEmpty()) {
                                 graphFallbackSongs
                             } else {
-                                val offlineSongs = buildOfflineWaveSongs(excludeIds = excludeIds, limit = targetCount)
-                                if (offlineSongs.isNotEmpty()) {
-                                    usedOfflineFallback = true
-                                    MascotEventPhrases.emit(MascotEventType.OFFLINE_WAVE_FALLBACK)
+                                val guestFallbackSongs =
+                                    if (canTryGraphFallback) {
+                                        withTimeoutOrNull(8_000L) {
+                                            generateGuestWaveFallbackSongs(
+                                                cfg = cfg,
+                                                excludeIds = excludeIds,
+                                                excludeTrackKeys = excludeTrackKeys,
+                                                limit = targetCount,
+                                            )
+                                        }.orEmpty()
+                                    } else {
+                                        emptyList()
+                                    }
+                                if (guestFallbackSongs.isNotEmpty()) {
+                                    guestFallbackSongs
+                                } else {
+                                    val offlineSongs = buildOfflineWaveSongs(excludeIds = excludeIds, limit = targetCount)
+                                    if (offlineSongs.isNotEmpty()) {
+                                        usedOfflineFallback = true
+                                        MascotEventPhrases.emit(MascotEventType.OFFLINE_WAVE_FALLBACK)
+                                    }
+                                    offlineSongs
                                 }
-                                offlineSongs
                             }
                         }
                     }
@@ -2451,6 +2489,110 @@ class AiWaveEngine(
                         }.map(::withFallbackCover),
                 cfg = cfg,
             )
+        }
+
+    /**
+     * Гостевой фолбэк волны без входа в Яндекс / VK / Gemini:
+     * собирает воспроизводимый поток из SoundCloud (работает без входа и без VPN),
+     * публичного графа Яндекса и каталожных чартов (Яндекс / Deezer).
+     */
+    private suspend fun generateGuestWaveFallbackSongs(
+        cfg: CustomEngineConfig,
+        excludeIds: Set<String>,
+        excludeTrackKeys: Set<String>,
+        limit: Int,
+    ): List<SongItem> =
+        withContext(Dispatchers.IO) {
+            val minDurSec = cfg.minWaveTrackDurationSec
+            val seenIds = HashSet<String>(excludeIds)
+            val seenKeys = HashSet<String>(excludeTrackKeys)
+            val out = ArrayList<SongItem>(limit)
+
+            fun tryAppend(tracks: List<ExternalCatalogTrack>) {
+                for (t in tracks) {
+                    if (out.size >= limit) break
+                    if (LocalCensorshipAdvisor.isAiSlopTrack(t.artist, t.title)) continue
+                    if (WaveQualityValidator.isSkitOrNonTrack(t.title, t.durationSec, minDurationSec = minDurSec)) continue
+                    if (cfg.waveLanguage != WaveLanguage.ANY &&
+                        !WaveQualityValidator.matchesLanguageFilter(t.artist, t.title, cfg.waveLanguage)
+                    ) {
+                        continue
+                    }
+                    if (configStore.isTrackDisliked(t.artist, t.title)) continue
+                    if (configStore.isArtistSuppressed(t.artist)) continue
+                    val song = withFallbackCover(t.toSongItem())
+                    if (song.id.isBlank() || song.id in seenIds) continue
+                    val key = CustomConfigStore.buildCanonicalTrackKey(t.artist, t.title)
+                    if (key.isNotBlank() && key in seenKeys) continue
+                    if (!isCandidateFeedbackClean(song, respectPlayedCooldown = true)) continue
+                    seenIds.add(song.id)
+                    if (key.isNotBlank()) seenKeys.add(key)
+                    out.add(song)
+                }
+            }
+
+            val seedArtists = collectLocalSeedArtists(cfg)
+            val (scFeed, yandexPublic) =
+                coroutineScope {
+                    val scTask =
+                        async(Dispatchers.IO) {
+                            runCatching {
+                                HybridStreamResolver.getSoundCloudProvider()?.fetchHomeFeed(limit = 16)?.getOrNull()
+                            }.getOrNull()
+                        }
+                    val ymTask =
+                        async(Dispatchers.IO) {
+                            runCatching {
+                                yandexProvider.fetchPublicGraphWaveBatch(
+                                    seedArtists = seedArtists,
+                                    character = cfg.waveCharacter,
+                                    language = cfg.waveLanguage,
+                                    limit = (limit + 6).coerceAtMost(24),
+                                ).getOrNull()
+                            }.getOrNull()
+                        }
+                    scTask.await() to ymTask.await()
+                }
+
+            val yandexTracks =
+                yandexPublic?.tracks.orEmpty().map { t ->
+                    ExternalCatalogTrack(
+                        source = "yandex",
+                        externalId = "ym_${t.trackId}",
+                        artist = t.artist,
+                        title = t.title,
+                        durationSec = t.durationSec,
+                        coverUrl = t.coverUrl,
+                        isExplicit = t.isExplicit,
+                    )
+                }
+            val scTracks =
+                scFeed?.let { f ->
+                    (f.trending + f.topChart + f.hipHop + f.electronicPhonk + f.chillNight).shuffled()
+                }.orEmpty()
+            val snap = CustomCatalogProvider.homeSnapshot.value
+            val chartTracks = (snap.yandexChart + snap.deezerChart + snap.releaseRadar).shuffled()
+
+            // Если нет токенов Яндекса и VK — даём приоритет SoundCloud (играет без логина и без VPN), перемешивая с каталогом
+            val noAccounts = cfg.yandexToken.isBlank() && cfg.vkToken.isBlank()
+            if (noAccounts) {
+                val mixed =
+                    buildList {
+                        val maxLen = maxOf(scTracks.size, yandexTracks.size)
+                        for (i in 0 until maxLen) {
+                            if (i < scTracks.size) add(scTracks[i])
+                            if (i < yandexTracks.size) add(yandexTracks[i])
+                        }
+                    }
+                tryAppend(mixed)
+                if (out.size < limit) tryAppend(chartTracks)
+            } else {
+                tryAppend(yandexTracks.shuffled())
+                if (out.size < limit) tryAppend(scTracks)
+                if (out.size < limit) tryAppend(chartTracks)
+            }
+
+            diversifyWaveSongs(songs = out, cfg = cfg).take(limit)
         }
 
     /** Граф похожих артистов: РУ-сцена (включая латинские ники с русскими треками) → Яндекс.Музыка (фолбэк Deezer), зарубежка → Deezer (фолбэк Яндекс). */

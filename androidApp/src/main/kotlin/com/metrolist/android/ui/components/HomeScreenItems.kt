@@ -224,7 +224,7 @@ private fun SongStatusBadges(
     song: SongItem,
     isDownloaded: Boolean = false,
 ) {
-    val isLiked = SongLikeState.isLiked(song.id)
+    val isLiked = SongLikeState.isSongLiked(song)
     if (!isLiked && song.libraryRemoveToken == null && !isDownloaded && !song.isExplicit) return
 
     Row(

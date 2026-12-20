@@ -358,7 +358,11 @@ fun AlbumScreen(
                             sortAvailable = true,
                             onPlayAll = { queue ->
                                 if (queue.isNotEmpty()) {
-                                    playQueue(queue, 0)
+                                    if (currentSong != null && queue.any { it.id == currentSong.id }) {
+                                        playerConnection?.togglePlayPause()
+                                    } else {
+                                        playQueue(queue, 0)
+                                    }
                                 }
                             },
                             onShuffle = { queue ->
@@ -476,7 +480,7 @@ fun AlbumScreen(
     PopupContent(selectedMenuSong) { song ->
         SongMenu(
             song = song,
-            isLiked = SongLikeState.isLiked(song.id),
+            isLiked = SongLikeState.isSongLiked(song),
             onDismiss = { selectedMenuSong = null },
             onPlayNext = { playerConnection?.addToQueue(song, playNext = true) },
             onAddToQueue = { playerConnection?.addToQueue(song) },

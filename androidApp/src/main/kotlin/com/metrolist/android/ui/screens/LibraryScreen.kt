@@ -508,6 +508,7 @@ fun LibraryScreen(
                     )
                 },
                 onPlaySongs = { songs, index -> playerConnection?.playQueue(songs, index) },
+                onTogglePlayPause = { playerConnection?.togglePlayPause() },
                 currentSongId = currentSong?.id,
                 isPlaying = isPlaying,
                 onAutoPlaylistClick = {
@@ -608,7 +609,7 @@ fun LibraryScreen(
             item is SongItem -> {
                 SongMenu(
                     song = item,
-                    isLiked = SongLikeState.isLiked(item.id),
+                    isLiked = SongLikeState.isSongLiked(item),
                     onDismiss = { menuItem = null },
                     onPlay = { playSong(item, playerConnection, scope) },
                     onStartRadio = { playerConnection?.startRadio(item) },

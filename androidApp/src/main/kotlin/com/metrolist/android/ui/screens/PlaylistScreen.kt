@@ -667,13 +667,17 @@ fun PlaylistScreen(
                     text = playlistContentText(),
                     onPlayAll = {
                         if (displayedSongs.isNotEmpty()) {
-                            playerConnection?.playQueue(
-                                displayedSongs,
-                                0,
-                                playlistInfo?.title,
-                                finite = true,
-                                playlistPage = page.takeIf { searchQuery.isBlank() },
-                            )
+                            if (currentSong != null && displayedSongs.any { it.id == currentSong.id }) {
+                                playerConnection?.togglePlayPause()
+                            } else {
+                                playerConnection?.playQueue(
+                                    displayedSongs,
+                                    0,
+                                    playlistInfo?.title,
+                                    finite = true,
+                                    playlistPage = page.takeIf { searchQuery.isBlank() },
+                                )
+                            }
                         }
                     },
                     onShuffle = ::shuffleAll,
@@ -1140,7 +1144,7 @@ fun PlaylistScreen(
         PopupContent(selectedSongForMenu) { song ->
             SongMenu(
                 song = song,
-                isLiked = SongLikeState.isLiked(song.id),
+                isLiked = SongLikeState.isSongLiked(song),
                 onDismiss = { selectedSongForMenu = null },
                 onStartRadio = { playerConnection?.startRadio(song) },
                 onPlayNext = { playerConnection?.addToQueue(song, playNext = true) },

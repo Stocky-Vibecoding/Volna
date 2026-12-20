@@ -87,6 +87,7 @@ fun ArtistScreenHost(
     val playerConnection = LocalPlayerConnection.current
     val currentSong = playerConnection?.currentSong?.collectAsState()?.value
     val isPlaying = playerConnection?.isPlaying?.collectAsState()?.value == true
+    val queueTitle = playerConnection?.queueTitle?.collectAsState()?.value
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val uiState by viewModel.shared.uiState.collectAsState()
@@ -157,6 +158,39 @@ fun ArtistScreenHost(
         }
     }
 
+    val artistSongsById =
+        remember(sections) {
+            sections.values
+                .asSequence()
+                .flatten()
+                .filterIsInstance<SongItem>()
+                .associateBy(SongItem::id)
+        }
+    val artistDisplayName = menuArtist.title.trim()
+    val isCurrentSongFromArtist =
+        currentSong != null &&
+            (
+                currentSong.id in artistSongsById ||
+                    currentSong.artists.any { a ->
+                        a.id == artistId ||
+                            (artistDisplayName.isNotBlank() && a.name.equals(artistDisplayName, ignoreCase = true))
+                    } ||
+                    (!queueTitle.isNullOrBlank() && artistDisplayName.isNotBlank() && queueTitle.equals(artistDisplayName, ignoreCase = true))
+            )
+    val latestRelease =
+        remember(sections) {
+            sections["latest_release"]?.singleOrNull() as? AlbumItem
+        }
+    val isCurrentSongFromLatestRelease =
+        currentSong != null &&
+            latestRelease != null &&
+            (
+                currentSong.album?.id == latestRelease.id ||
+                    (!currentSong.album?.name.isNullOrBlank() && currentSong.album?.name.equals(latestRelease.title, ignoreCase = true)) ||
+                    (!queueTitle.isNullOrBlank() && queueTitle.equals(latestRelease.title, ignoreCase = true)) ||
+                    (isCurrentSongFromArtist && currentSong.title.equals(latestRelease.title, ignoreCase = true))
+            )
+
     ArtistScreen(
         listState = listState,
         onItemsVisible = viewModel.shared::loadItemMetadata,
@@ -164,6 +198,8 @@ fun ArtistScreenHost(
         artistId = artistId,
         currentSongId = currentSong?.id,
         isPlaying = isPlaying,
+        isPlayingArtist = isPlaying && isCurrentSongFromArtist,
+        isPlayingLatestRelease = isPlaying && isCurrentSongFromLatestRelease,
         sections = sections,
         songContainer = { song, content ->
             SwipeGestureHandler(
@@ -224,14 +260,26 @@ fun ArtistScreenHost(
         onSectionClick = onNavigateToBrowse,
         onPlayItem = { item ->
             if (item is AlbumItem) {
-                playerConnection?.playAlbum(item.id, item.title)
+                if (latestRelease != null && item.id == latestRelease.id && isCurrentSongFromLatestRelease) {
+                    playerConnection?.togglePlayPause()
+                } else {
+                    playerConnection?.playAlbum(item.id, item.title)
+                }
             }
         },
-        isSongLiked = { songId -> SongLikeState.likedSongs.any { it.id == songId } },
+        isSongLiked = { songId ->
+            artistSongsById[songId]?.let(SongLikeState::isSongLiked) ?: SongLikeState.isLiked(songId)
+        },
         onLikeSong = { SongLikeState.toggleLike(it) },
         onBackClick = onBackClick,
         onMenuClick = { showArtistMenu = true },
-        onPlayAllClick = { playArtistSongs(false) },
+        onPlayAllClick = {
+            if (isCurrentSongFromArtist) {
+                playerConnection?.togglePlayPause()
+            } else {
+                playArtistSongs(false)
+            }
+        },
         onShuffleClick = { playArtistSongs(true) },
         onMixClick = {
             displayArtist?.let { artist ->
@@ -352,7 +400,7 @@ fun ArtistScreenHost(
             PopupContent(selectedMenuSong) { song ->
                 SongMenu(
                     song = song,
-                    isLiked = SongLikeState.isLiked(song.id),
+                    isLiked = SongLikeState.isSongLiked(song),
                     onDismiss = { selectedMenuSong = null },
                     onPlayNext = { playerConnection?.addToQueue(song, true) },
                     onAddToQueue = { playerConnection?.addToQueue(song) },

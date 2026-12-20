@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.add_to_favorites
+import com.metrolist.shared.generated.resources.pause
 import com.metrolist.shared.generated.resources.remove_from_favorites
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.tv.tvFocusHighlight
@@ -48,14 +49,24 @@ fun PlaylistHeaderActions(
     isFavorite: Boolean,
     onFavorite: (() -> Unit)?,
     buttonHeight: Dp,
+    isPlayingCurrent: Boolean = false,
 ) {
+    val effectivePlayLabel = if (isPlayingCurrent) stringResource(Res.string.pause) else playLabel
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showPlayback) {
-            HeaderPlaybackButtons(onPlayAll, onShuffle, playLabel, shuffleLabel, buttonHeight, Modifier.weight(1f))
+            HeaderPlaybackButtons(
+                onPlayAll = onPlayAll,
+                onShuffle = onShuffle,
+                playLabel = effectivePlayLabel,
+                shuffleLabel = shuffleLabel,
+                buttonHeight = buttonHeight,
+                modifier = Modifier.weight(1f),
+                isPlayingCurrent = isPlayingCurrent,
+            )
         } else {
             Spacer(Modifier.weight(1f))
         }
@@ -88,16 +99,18 @@ internal fun HeaderPlaybackButtons(
     playFirst: Boolean = false,
     tonalShuffle: Boolean = false,
     enabled: Boolean = true,
+    isPlayingCurrent: Boolean = false,
 ) {
+    val playIcon = if (isPlayingCurrent) MetrolistIcons.Filled.Pause else MetrolistIcons.Default.PlayArrow
     val labels = if (playFirst) listOf(playLabel, shuffleLabel) else listOf(shuffleLabel, playLabel)
     val icons =
         if (playFirst) {
             listOf(
-                MetrolistIcons.Default.PlayArrow,
+                playIcon,
                 MetrolistIcons.Rounded.Shuffle,
             )
         } else {
-            listOf(MetrolistIcons.Rounded.Shuffle, MetrolistIcons.Default.PlayArrow)
+            listOf(MetrolistIcons.Rounded.Shuffle, playIcon)
         }
     val callbacks = if (playFirst) listOf(onPlayAll, onShuffle) else listOf(onShuffle, onPlayAll)
     ButtonGroup(

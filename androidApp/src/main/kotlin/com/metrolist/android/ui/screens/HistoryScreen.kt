@@ -100,7 +100,7 @@ fun HistoryScreen(
         val song = entry.toSongItem()
         SongMenu(
             song = song,
-            isLiked = SongLikeState.isLiked(song.id),
+            isLiked = SongLikeState.isSongLiked(song),
             onDismiss = { menuEntry = null },
             onPlayNext = { playerConnection.addToQueue(song, playNext = true) },
             onAddToQueue = { playerConnection.addToQueue(song) },

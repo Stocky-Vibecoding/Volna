@@ -501,7 +501,7 @@ fun RecognitionScreen(
                     is RecognitionStatus.Success -> {
                         val effectiveResult = current.result
                         val song = effectiveResult.toSongItem()
-                        val isLiked = song != null && SongLikeState.isLiked(song.id)
+                        val isLiked = song != null && SongLikeState.isSongLiked(song)
                         RecognitionSuccessState(
                             result = effectiveResult,
                             historySaved = current.historySaved,

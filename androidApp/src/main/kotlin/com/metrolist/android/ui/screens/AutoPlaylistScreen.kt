@@ -778,12 +778,16 @@ fun AutoPlaylistScreen(
                     text = playlistContentText(useTrackCount = currentType in setOf("podcasts", "SE")),
                     onPlayAll = {
                         if (displayedSongs.isNotEmpty()) {
-                            playerConnection?.playQueue(
-                                displayedSongs,
-                                0,
-                                autoPlaylistTitle(currentType),
-                                finite = true,
-                            )
+                            if (currentSong != null && displayedSongs.any { it.id == currentSong.id }) {
+                                playerConnection?.togglePlayPause()
+                            } else {
+                                playerConnection?.playQueue(
+                                    displayedSongs,
+                                    0,
+                                    autoPlaylistTitle(currentType),
+                                    finite = true,
+                                )
+                            }
                         }
                     },
                     onShuffle = {
@@ -970,18 +974,19 @@ fun AutoPlaylistScreen(
     PopupContent(selectedMenuSong) { song ->
         SongMenu(
             song = song,
-            isLiked = SongLikeState.isLiked(song.id),
+            isLiked = SongLikeState.isSongLiked(song),
             onDismiss = { selectedMenuSong = null },
             onStartRadio = { playerConnection?.startRadio(song) },
             onPlayNext = { playerConnection?.addToQueue(song, playNext = true) },
             onAddToQueue = { playerConnection?.addToQueue(song) },
             onLike = {
-                val wasLiked = SongLikeState.isLiked(song.id)
-                SongLikeState.toggleLike(song)
-                if (wasLiked) {
-                    val artist = song.artists.joinToString(", ") { it.name }.trim()
-                    customConfigStore.removeLikedTrackBackup(song.id, artist, song.title)
-                    CustomMediaCacheManager.removeLikedDownload(song.id)
+                val matchBefore = SongLikeState.findMatchingLikedSong(song)
+                val isNowLiked = SongLikeState.toggleLike(song)
+                if (!isNowLiked) {
+                    val target = matchBefore ?: song
+                    val artist = target.artists.joinToString(", ") { it.name }.trim()
+                    customConfigStore.removeLikedTrackBackup(target.id, artist, target.title)
+                    CustomMediaCacheManager.removeLikedDownload(target.id)
                 }
             },
             onGoToArtist = onArtistClick,

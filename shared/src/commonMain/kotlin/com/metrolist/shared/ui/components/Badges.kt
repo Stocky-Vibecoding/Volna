@@ -167,7 +167,7 @@ fun SongStatusBadges(
     isDownloaded: Boolean = false,
     showExplicit: Boolean = true,
 ) {
-    val isLiked = SongLikeState.isLiked(song.id)
+    val isLiked = SongLikeState.isSongLiked(song)
     val isInLibrary = SongMetadataState.isInLibrary(song)
     if (!isLiked && !isInLibrary && !isDownloaded && !(showExplicit && song.isExplicit) && !song.isNew &&
         !song.isLive

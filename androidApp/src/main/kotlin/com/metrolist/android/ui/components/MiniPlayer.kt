@@ -431,7 +431,7 @@ fun MiniPlayer(
                 swipeEnabled = false,
                 progress = { progress.value },
                 progressAvailable = !isLive && duration > 0L,
-                isLiked = SongLikeState.isLiked(song.id),
+                isLiked = SongLikeState.isSongLiked(song),
                 isArtistSubscribed = isArtistSubscribed,
                 onLike = { SongLikeState.toggleLike(song) },
                 onSubscribeToggle =
@@ -496,8 +496,8 @@ fun MiniPlayer(
             },
             isListenTogetherGuest = isListenTogetherGuest,
             isMuted = isMuted,
-            onLike = { songId ->
-                hapticManager.toggle(!SongLikeState.isLiked(songId))
+            onLike = { _ ->
+                hapticManager.toggle(!SongLikeState.isSongLiked(song))
                 SongLikeState.toggleLike(song)
             },
             videoPlayer = playerConnection.videoPlayer,
