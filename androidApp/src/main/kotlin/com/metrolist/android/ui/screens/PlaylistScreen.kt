@@ -667,7 +667,8 @@ fun PlaylistScreen(
                     text = playlistContentText(),
                     onPlayAll = {
                         if (displayedSongs.isNotEmpty()) {
-                            if (currentSong != null && displayedSongs.any { it.id == currentSong.id }) {
+                            val playingId = currentSong?.id
+                            if (playingId != null && displayedSongs.any { it.id == playingId }) {
                                 playerConnection?.togglePlayPause()
                             } else {
                                 playerConnection?.playQueue(

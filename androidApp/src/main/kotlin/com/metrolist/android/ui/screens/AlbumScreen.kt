@@ -358,7 +358,8 @@ fun AlbumScreen(
                             sortAvailable = true,
                             onPlayAll = { queue ->
                                 if (queue.isNotEmpty()) {
-                                    if (currentSong != null && queue.any { it.id == currentSong.id }) {
+                                    val playingId = currentSong?.id
+                                    if (playingId != null && queue.any { it.id == playingId }) {
                                         playerConnection?.togglePlayPause()
                                     } else {
                                         playQueue(queue, 0)
