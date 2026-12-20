@@ -2497,7 +2497,7 @@ class AiWaveEngine(
      * публичного графа Яндекса и каталожных чартов (Яндекс / Deezer).
      */
     private suspend fun generateGuestWaveFallbackSongs(
-        cfg: CustomEngineConfig,
+        cfg: CustomAppConfig,
         excludeIds: Set<String>,
         excludeTrackKeys: Set<String>,
         limit: Int,
