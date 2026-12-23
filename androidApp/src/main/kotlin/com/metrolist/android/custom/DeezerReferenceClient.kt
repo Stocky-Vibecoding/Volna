@@ -248,6 +248,8 @@ data class TrackReference(
     val deezerId: String? = null,
     val releaseYear: Int? = null,
     val releaseDateMs: Long? = null,
+    val rank: Long? = null,
+    val bpm: Double? = null,
 )
 
 private data class DeezerCandidate(
@@ -259,6 +261,7 @@ private data class DeezerCandidate(
     val coverXl: String?,
     val releaseYear: Int? = null,
     val releaseDateMs: Long? = null,
+    val rank: Long? = null,
 )
 
 class DeezerReferenceClient {
@@ -267,6 +270,8 @@ class DeezerReferenceClient {
     private val artistIdCache = ConcurrentHashMap<String, String>()
     private val relatedArtistsCache = ConcurrentHashMap<String, List<String>>()
     private val artistTopTracksCache = ConcurrentHashMap<String, List<AiTrackSuggestion>>()
+    private val artistRadioCache = ConcurrentHashMap<String, List<ExternalCatalogTrack>>()
+    private val trackBpmCache = ConcurrentHashMap<String, Double>()
 
     /** Похожие артисты через бесплатный Deezer API (/artist/{id}/related) — замена Last.fm graph. */
     suspend fun fetchRelatedArtists(
@@ -360,6 +365,91 @@ class DeezerReferenceClient {
             fetched.take(limit)
         }
 
+    /** Персональное радио артиста из Deezer (`/artist/{id}/radio`) для Wave 2.0. */
+    suspend fun fetchArtistRadio(
+        artistName: String,
+        limit: Int = 15,
+    ): List<ExternalCatalogTrack> =
+        withContext(Dispatchers.IO) {
+            if (CustomHttp.isHostInCooldown(apiBaseUrl())) return@withContext emptyList()
+            val clean = TrackMatcher.cleanSearchTerm(artistName).trim()
+            if (clean.length < 2) return@withContext emptyList()
+            val cacheKey = clean.lowercase()
+            artistRadioCache[cacheKey]?.let { return@withContext it.take(limit) }
+
+            val artistId = lookupArtistId(clean) ?: return@withContext emptyList()
+            val fetched: List<ExternalCatalogTrack> =
+                try {
+                    val safeLimit = limit.coerceIn(1, 25)
+                    val resp = CustomHttp.get("${apiBaseUrl()}/artist/$artistId/radio?limit=$safeLimit", timeoutMs = 4_000)
+                    if (!resp.isSuccess) {
+                        emptyList()
+                    } else {
+                        val data = JSONObject(resp.body).optJSONArray("data")
+                        if (data == null) {
+                            emptyList()
+                        } else {
+                            buildList {
+                                for (i in 0 until data.length()) {
+                                    val item = data.optJSONObject(i) ?: continue
+                                    val id = item.optString("id").trim()
+                                    val title = item.optString("title").trim()
+                                    val art = item.optJSONObject("artist")?.optString("name")?.trim().orEmpty()
+                                    if (id.isBlank() || title.isBlank() || art.isBlank()) continue
+                                    val albumObj = item.optJSONObject("album")
+                                    val cover =
+                                        albumObj?.optString("cover_xl")?.takeIf { it.isNotBlank() }
+                                            ?: albumObj?.optString("cover_big")?.takeIf { it.isNotBlank() }
+                                    val dur = item.optLong("duration", 0L).takeIf { it > 0L }
+                                    add(
+                                        ExternalCatalogTrack(
+                                            source = "deezer",
+                                            externalId = "dz_$id",
+                                            artist = art,
+                                            title = title,
+                                            durationSec = dur,
+                                            coverUrl = cover,
+                                            isExplicit = item.optBoolean("explicit_lyrics", false),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            if (fetched.isNotEmpty()) {
+                if (artistRadioCache.size > 300) artistRadioCache.clear()
+                artistRadioCache[cacheKey] = fetched
+            }
+            fetched.take(limit)
+        }
+
+    /** Темп трека (BPM) из Deezer (`/track/{id}`) для плавной кривой энергии в очереди. */
+    suspend fun fetchTrackBpm(deezerId: String): Double? =
+        withContext(Dispatchers.IO) {
+            val cleanId = deezerId.trim().removePrefix("dz_")
+            if (cleanId.isBlank() || !cleanId.all(Char::isDigit)) return@withContext null
+            trackBpmCache[cleanId]?.let { return@withContext it.takeIf { v -> v > 40.0 } }
+            if (CustomHttp.isHostInCooldown(apiBaseUrl())) return@withContext null
+
+            val bpm =
+                try {
+                    val resp = CustomHttp.get("${apiBaseUrl()}/track/$cleanId", timeoutMs = 2_500)
+                    if (!resp.isSuccess) null else JSONObject(resp.body).optDouble("bpm", 0.0).takeIf { it > 40.0 && it < 240.0 }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            if (trackBpmCache.size > 800) trackBpmCache.clear()
+            trackBpmCache[cleanId] = bpm ?: -1.0
+            bpm
+        }
+
     private suspend fun lookupArtistId(cleanArtist: String): String? {
         val cacheKey = cleanArtist.lowercase()
         artistIdCache[cacheKey]?.let { return it }
@@ -440,6 +530,7 @@ class DeezerReferenceClient {
                     deezerId = fetched.id.takeIf { it.isNotBlank() },
                     releaseYear = fetched.releaseYear,
                     releaseDateMs = fetched.releaseDateMs,
+                    rank = fetched.rank,
                 )
             if (cache.size > 600) cache.clear()
             cache[cacheKey] = resolved
@@ -873,6 +964,7 @@ class DeezerReferenceClient {
                                         coverXl = cover,
                                         releaseYear = relYear,
                                         releaseDateMs = relMs,
+                                        rank = item.optLong("rank", -1L).takeIf { it > 0L },
                                     ),
                                 )
                             }

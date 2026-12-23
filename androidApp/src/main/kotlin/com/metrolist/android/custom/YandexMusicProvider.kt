@@ -89,6 +89,7 @@ class YandexMusicProvider(
     private val artistIdCache = ConcurrentHashMap<String, String>()
     private val artistGraphCache = ConcurrentHashMap<String, YandexArtistProfile>()
     private val artistPopularTracksCache = ConcurrentHashMap<String, List<YandexRotorTrack>>()
+    private val similarTracksCache = ConcurrentHashMap<String, List<YandexRotorTrack>>()
 
     @Volatile
     private var cachedAccountUid: String? = null
@@ -110,6 +111,98 @@ class YandexMusicProvider(
         artistName: String,
         limit: Int = 6,
     ): List<AiTrackSuggestion> = fetchArtistBriefGraph(artistName).popularTracks.take(limit)
+
+    /**
+     * Похожие треки из Яндекс.Музыки (`/tracks/{id}/similar`) — работает для волны от конкретного трека,
+     * распространения лайков и публичного графа без подписки Плюс.
+     */
+    suspend fun fetchSimilarTracks(
+        trackId: String,
+        limit: Int = 10,
+    ): List<YandexRotorTrack> {
+        val cleanId =
+            trackId
+                .trim()
+                .removePrefix("ym_")
+                .substringBefore(':')
+                .takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+                ?: return emptyList()
+        similarTracksCache[cleanId]?.let { return it.take(limit) }
+
+        val token = sanitizeToken(configStore.current.yandexToken)
+        val headers =
+            if (token.isNotBlank()) {
+                authHeaders(token)
+            } else {
+                mapOf("User-Agent" to CLIENT_USER_AGENT, "Accept-Language" to "ru")
+            }
+        val fetched =
+            try {
+                val resp = CustomHttp.get("$API_BASE/tracks/$cleanId/similar", headers = headers, timeoutMs = 4_000)
+                if (!resp.isSuccess || resp.body.isBlank()) {
+                    emptyList()
+                } else {
+                    val arr =
+                        JSONObject(resp.body)
+                            .optJSONObject("result")
+                            ?.optJSONArray("similarTracks")
+                    if (arr == null) {
+                        emptyList()
+                    } else {
+                        buildList {
+                            for (i in 0 until minOf(arr.length(), 20)) {
+                                val track = arr.optJSONObject(i) ?: continue
+                                val id = track.optString("id").trim()
+                                val title = track.optString("title").trim()
+                                if (id.isBlank() || title.isBlank()) continue
+                                if (!track.optBoolean("available", true)) continue
+                                val artistsArr = track.optJSONArray("artists")
+                                val artist =
+                                    buildList {
+                                        if (artistsArr != null) {
+                                            for (j in 0 until artistsArr.length()) {
+                                                artistsArr.optJSONObject(j)?.optString("name")?.takeIf { it.isNotBlank() }?.let(::add)
+                                            }
+                                        }
+                                    }.joinToString(", ")
+                                if (artist.isBlank()) continue
+                                val albumId = track.optJSONArray("albums")?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
+                                val durationSec =
+                                    track
+                                        .optLong("durationMs", -1L)
+                                        .takeIf { it > 0L }
+                                        ?.div(1000L)
+                                val coverUrl = formatHdCover(track.optString("coverUri"))
+                                val isExplicit =
+                                    track.optString("contentWarning").equals("explicit", ignoreCase = true) ||
+                                        hasDisclaimerToken(track.optJSONArray("disclaimers"), "explicit")
+                                add(
+                                    YandexRotorTrack(
+                                        trackId = id,
+                                        albumId = albumId,
+                                        artist = artist,
+                                        title = title,
+                                        durationSec = durationSec,
+                                        coverUrl = coverUrl,
+                                        isExplicit = isExplicit,
+                                        available = true,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+        if (fetched.isNotEmpty()) {
+            if (similarTracksCache.size > 300) similarTracksCache.clear()
+            similarTracksCache[cleanId] = fetched
+        }
+        return fetched.take(limit)
+    }
 
     /**
      * Загружает пачку треков из «Моей волны» Яндекс.Музыки:
@@ -380,12 +473,19 @@ class YandexMusicProvider(
      */
     suspend fun fetchPublicGraphWaveBatch(
         seedArtists: List<String>,
+        seedTrackIds: List<String> = emptyList(),
         character: WaveCharacter = WaveCharacter.DEFAULT,
         language: WaveLanguage = WaveLanguage.ANY,
         limit: Int = 14,
     ): Result<YandexRotorBatch> {
         val cleanSeeds = seedArtists.map { it.trim() }.filter { it.length >= 2 }.distinctBy { it.lowercase() }
-        if (cleanSeeds.isEmpty()) {
+        val cleanTrackSeeds =
+            seedTrackIds
+                .map { it.trim().removePrefix("ym_").substringBefore(':') }
+                .filter { it.isNotEmpty() && it.all(Char::isDigit) }
+                .distinct()
+                .take(3)
+        if (cleanSeeds.isEmpty() && cleanTrackSeeds.isEmpty()) {
             return Result.failure(IllegalStateException("Добавь хотя бы пару лайков или войди в Яндекс для старта волны"))
         }
         return try {
@@ -394,24 +494,32 @@ class YandexMusicProvider(
             val collected = ArrayList<YandexRotorTrack>(limit * 2)
             val seenIds = HashSet<String>()
 
+            // Параллельно дёргаем /tracks/{id}/similar от свежих локальных лайков и brief-info от артистов
             withTimeoutOrNull(5_000L) {
                 coroutineScope {
-                    selectedSeeds
-                        .map { seed ->
+                    val similarTrackTasks =
+                        cleanTrackSeeds.map { tid ->
+                            async(Dispatchers.IO) { fetchSimilarTracks(tid, limit = 6) }
+                        }
+                    val artistTasks =
+                        selectedSeeds.map { seed ->
                             async(Dispatchers.IO) {
                                 val (sim, _) = fetchArtistBriefGraph(seed)
                                 val pop = fetchArtistPopularRotorTracks(seed, limit = 6)
                                 Triple(seed, sim, pop)
                             }
-                        }.awaitAll()
-                        .forEach { (_, sim, pop) ->
-                            sim.forEach { similarNames.add(it) }
-                            if (character != WaveCharacter.DISCOVERY) {
-                                pop.forEach { t ->
-                                    if (seenIds.add(t.trackId)) collected.add(t)
-                                }
+                        }
+                    similarTrackTasks.awaitAll().flatten().forEach { t ->
+                        if (seenIds.add(t.trackId)) collected.add(t)
+                    }
+                    artistTasks.awaitAll().forEach { (_, sim, pop) ->
+                        sim.forEach { similarNames.add(it) }
+                        if (character != WaveCharacter.DISCOVERY) {
+                            pop.forEach { t ->
+                                if (seenIds.add(t.trackId)) collected.add(t)
                             }
                         }
+                    }
                 }
             }
 

@@ -1,8 +1,10 @@
 package com.metrolist.android.custom
 
 import java.util.Calendar
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.pow
 
 enum class TrackReactionType(
     val weight: Double,
@@ -18,24 +20,64 @@ enum class TrackReactionType(
 }
 
 /**
- * Улучшенная модель вкуса для «Моей волны»:
+ * Сигналы кандидата для локального ранжировщика Wave 2.0 (по мотивам Post-Radio + GrooveIQ):
+ * - multiSourceCount: сколько источников (Яндекс brief-info / Яндекс similar / Deezer related / Deezer radio) подтвердили артиста или трек;
+ * - isTrackSimilarToLike: трек пришёл напрямую из `/tracks/{id}/similar` от свежего лайка;
+ * - normalizedPopularity: 0.0 (глубокий андеграунд) .. 1.0 (мегахит);
+ * - artistTasteScore: 0.0+ из 3-оконной модели вкуса;
+ * - isDislikedArtistPenalty: мягкое затухание для артистов с негативной репутацией;
+ * - bpm: темп трека (если известен из Deezer) для плавной кривой энергии.
+ */
+data class WaveCandidateSignal(
+    val artistKey: String,
+    val titleKey: String,
+    val isAnchorArtist: Boolean = false,
+    val multiSourceCount: Int = 1,
+    val isTrackSimilarToLike: Boolean = false,
+    val isFromArtistRadio: Boolean = false,
+    val normalizedPopularity: Double? = null,
+    val artistTasteScore: Double = 0.0,
+    val isLowWeightArtist: Boolean = false,
+    val isPlayedRecently: Boolean = false,
+    val bpm: Double? = null,
+    val channelTag: String = "граф",
+)
+
+data class WaveScoreResult(
+    val score: Double,
+    val reason: String,
+)
+
+/**
+ * Улучшенная модель вкуса Wave 2.0 для «Моей волны»:
  * - Градиентный скоринг реакций вместо бинарного лайк/скип;
- * - Экспоненциальное затухание веса событий во времени (Time Decay, полураспад ~21 день);
- * - Поправка на время суток для режима «Любое настроение»;
- * - «Лестница открытий» (60% граф / 25% глубокие треки / 15% джокеры) и Session Drift.
+ * - 3 временных окна памяти вкуса (7 дн. / 30 дн. / вся база) вместо одного полураспада;
+ * - Формула ранжирования Post-Radio: консенсус источников (×1.20+), потолок популярности, распространение лайков (×1.5) и дизлайков (×0.3);
+ * - Плавное упорядочивание пачки по темпу/BPM без повторения артиста подряд.
  */
 object WaveTasteModel {
     private const val DAY_MS = 24.0 * 3600.0 * 1000.0
-    private const val HALF_LIFE_DAYS = 21.0
+    private const val SHORT_HALF_LIFE_DAYS = 7.0
+    private const val MID_HALF_LIFE_DAYS = 30.0
+    private const val LONG_HALF_LIFE_DAYS = 180.0
+    private const val LOVE_FACTOR = 1.5
+    private const val HATE_FACTOR = 0.3
     private val LN2 = ln(2.0)
 
+    /**
+     * Трёхшкальный коэффициент свежести интереса (GrooveIQ):
+     * 45% вес окна 7 дн. (текущий настрой) + 35% вес окна 30 дн. + 20% долгосрочное ядро.
+     */
     fun timeDecayMultiplier(
         lastEventMs: Long,
         nowMs: Long = System.currentTimeMillis(),
     ): Double {
         if (lastEventMs <= 0L) return 0.35
         val ageDays = ((nowMs - lastEventMs).coerceAtLeast(0L)).toDouble() / DAY_MS
-        return exp(-LN2 * (ageDays / HALF_LIFE_DAYS)).coerceIn(0.18, 1.0)
+        val shortTerm = exp(-LN2 * (ageDays / SHORT_HALF_LIFE_DAYS))
+        val midTerm = exp(-LN2 * (ageDays / MID_HALF_LIFE_DAYS))
+        val longTerm = exp(-LN2 * (ageDays / LONG_HALF_LIFE_DAYS)).coerceAtLeast(0.25)
+        return (shortTerm * 0.45 + midTerm * 0.35 + longTerm * 0.20).coerceIn(0.18, 1.0)
     }
 
     fun computeArtistScore(
@@ -48,15 +90,137 @@ object WaveTasteModel {
         val baseScore =
             (stat.plays * 0.9 + stat.completes * 2.4 + stat.likes * 4.0 + stat.gradientScore)
                 .coerceAtLeast(0.0)
+        val ageMs = (nowMs - stat.lastPlayedMs).coerceAtLeast(0L)
         val recencyBonus =
             when {
                 stat.lastPlayedMs <= 0L -> 0.0
-                (nowMs - stat.lastPlayedMs) <= 7L * 24 * 3600 * 1000L -> 6.0
-                (nowMs - stat.lastPlayedMs) <= 21L * 24 * 3600 * 1000L -> 3.0
-                else -> 0.5
+                ageMs <= 7L * 24 * 3600 * 1000L -> 7.0
+                ageMs <= 30L * 24 * 3600 * 1000L -> 3.5
+                else -> 0.8
             }
-        val repFactor = if (reputation?.isLowWeight == true) 0.35 else 1.0
+        val repFactor = if (reputation?.isLowWeight == true) 0.3 else 1.0
         return ((baseScore * decay) + recencyBonus) * repFactor
+    }
+
+    /**
+     * Локальное ранжирование кандидата в пачке Wave 2.0 (по мотивам Post-Radio):
+     * affinity × pop_fit × familiarity × artist_taste × track_taste × consensus_bonus × jitter.
+     */
+    fun scoreWaveCandidate(
+        signal: WaveCandidateSignal,
+        character: WaveCharacter,
+        seedPopularityCeiling: Double = 0.82,
+        jitterFactor: Double = 1.0,
+    ): WaveScoreResult {
+        val reasons = mutableListOf<String>()
+
+        // Базовая близость (affinity)
+        var affinity =
+            when {
+                signal.isTrackSimilarToLike -> 1.32
+                signal.isAnchorArtist -> if (character == WaveCharacter.FAVORITE) 1.35 else 1.08
+                signal.isFromArtistRadio -> 1.12
+                else -> 1.0
+            }
+        if (signal.isTrackSimilarToLike) {
+            reasons.add("похож на лайк")
+        } else if (signal.isFromArtistRadio) {
+            reasons.add("радио Deezer")
+        } else {
+            reasons.add(signal.channelTag)
+        }
+
+        // Консенсус нескольких графов (Яндекс + Deezer)
+        val consensusBonus =
+            if (signal.multiSourceCount >= 2) {
+                reasons.add("граф ×${signal.multiSourceCount}")
+                (1.20 + (signal.multiSourceCount - 2).coerceAtLeast(0) * 0.12).coerceAtMost(1.44)
+            } else {
+                1.0
+            }
+
+        // Контроль потолка популярности: не пускаем мейнстримную попсу в нишевый андеграунд
+        val popFit =
+            when {
+                character == WaveCharacter.POPULAR -> {
+                    val p = signal.normalizedPopularity ?: 0.5
+                    0.75 + p * 0.55
+                }
+                signal.normalizedPopularity == null -> 1.0
+                signal.normalizedPopularity <= seedPopularityCeiling -> 1.05
+                else -> {
+                    val excess = (signal.normalizedPopularity - seedPopularityCeiling).coerceIn(0.0, 1.0)
+                    (1.0 - excess * 0.45).coerceAtLeast(0.55)
+                }
+            }
+
+        // Знакомство (familiarity) — в DISCOVERY понижаем уже знакомых артистов и треки
+        val familiarity =
+            when {
+                signal.isPlayedRecently -> 0.55
+                character == WaveCharacter.DISCOVERY && signal.isAnchorArtist -> 0.35
+                character == WaveCharacter.FAVORITE && signal.isAnchorArtist -> 1.25
+                else -> 1.0
+            }
+
+        // Распространение позитивных и негативных реакций (love × 1.5, hate × 0.3)
+        val tastePower = (signal.artistTasteScore / 18.0).coerceIn(0.0, 1.4)
+        val artistTaste =
+            if (signal.isLowWeightArtist) {
+                HATE_FACTOR
+            } else if (tastePower > 0.0) {
+                LOVE_FACTOR.pow(tastePower * 0.65)
+            } else {
+                1.0
+            }
+        val trackTaste = if (signal.isTrackSimilarToLike) 1.22 else 1.0
+
+        val safeJitter = jitterFactor.coerceIn(0.90, 1.12)
+        val score = affinity * consensusBonus * popFit * familiarity * artistTaste * trackTaste * safeJitter
+        return WaveScoreResult(
+            score = score,
+            reason = reasons.joinToString(" • "),
+        )
+    }
+
+    /**
+     * Плавное упорядочивание пачки:
+     * - не ставит одного артиста подряд;
+     * - если известны BPM, выбирает следующий трек с ближайшим темпом (плавная кривая энергии без скачков).
+     */
+    fun <T> smoothSequenceByEnergyAndArtist(
+        items: List<T>,
+        artistKeyOf: (T) -> String,
+        bpmOf: (T) -> Double? = { null },
+    ): List<T> {
+        if (items.size <= 2) return items
+        val remaining = items.toMutableList()
+        val ordered = ArrayList<T>(items.size)
+        ordered.add(remaining.removeAt(0))
+
+        while (remaining.isNotEmpty()) {
+            val prev = ordered.last()
+            val prevArtist = artistKeyOf(prev)
+            val prevBpm = bpmOf(prev)
+
+            // Сначала берём кандидатов другого артиста (если есть)
+            val poolIndices =
+                remaining.indices.filter { artistKeyOf(remaining[it]) != prevArtist }.ifEmpty { remaining.indices.toList() }
+
+            val bestIdx =
+                if (prevBpm != null && prevBpm > 40.0) {
+                    // Смотрим в верхнем окне (топ-6 по скору), чтобы сохранять качество и выравнивать темп
+                    val window = poolIndices.take(6)
+                    window.minByOrNull { idx ->
+                        val candBpm = bpmOf(remaining[idx])
+                        if (candBpm != null && candBpm > 40.0) abs(candBpm - prevBpm) else 18.0
+                    } ?: poolIndices.first()
+                } else {
+                    poolIndices.first()
+                }
+            ordered.add(remaining.removeAt(bestIdx))
+        }
+        return ordered
     }
 
     fun timeOfDayVibeHint(hourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)): String =

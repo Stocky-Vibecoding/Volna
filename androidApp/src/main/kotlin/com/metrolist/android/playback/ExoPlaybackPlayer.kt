@@ -713,6 +713,7 @@ class ExoPlaybackPlayer(
     override val streamFailure: SharedFlow<AndroidPlaybackRecoveryRequest> = streamFailureState
     override val shuffleEnabled: StateFlow<Boolean> = queue.shuffleEnabled
     override val currentPlaybackInstanceId: Long get() = currentInstance
+    override val playbackCompletedAtEof: Boolean get() = currentInstance != 0L && lastEofInstance == currentInstance
     override val loadError: StateFlow<String?> = _loadError.asStateFlow()
     override var videoEnabled = false
     override var videoFrameListener: ((Any) -> Unit)? = null
@@ -3785,12 +3786,14 @@ class ExoPlaybackPlayer(
     ): PlaybackFailure {
         val httpStatusCode = error.findMedia3HttpStatusCode()
         val category = error.media3PlaybackFailureCategory()
+        val outputFailure = category == PlaybackFailureCategory.DECODER || category == PlaybackFailureCategory.RENDERER
+        // Codes from 4000 are decoder, output and DRM errors. Below that, a new stream replaces unreadable or unparsable media.
         val mediaSourceFailure =
-            (category == PlaybackFailureCategory.TIMEOUT && error.stuckPlayerCause() != null) ||
-                (
-                    (error as? PlaybackException)?.errorCode?.let { it in 2000..2999 }
-                        ?: (category != PlaybackFailureCategory.DECODER && category != PlaybackFailureCategory.RENDERER)
-                )
+            when ((error as? PlaybackException)?.errorCode) {
+                in 2000..2999 -> true
+                null, in 1000..3999 -> !outputFailure
+                else -> false
+            }
         return PlaybackFailure(
             stage = stage,
             message = "Media3 playback failed",

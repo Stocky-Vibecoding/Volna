@@ -35,6 +35,7 @@ import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
@@ -377,6 +378,13 @@ class MusicService :
 
         setupNotificationChannel()
         setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER)
+        setListener(
+            object : MediaSessionService.Listener {
+                override fun onForegroundServiceStartNotAllowedException() {
+                    PlaybackEventLog.warn(PlaybackEventKind.PLAYER, "Android playback foreground start was not allowed.")
+                }
+            },
+        )
 
         mediaNotificationProvider =
             PromotedMediaNotificationProvider(
@@ -495,7 +503,11 @@ class MusicService :
     private fun observeServiceLifetime() {
         serviceScope.launch {
             ProcessLifecycleOwner.get().lifecycle.currentStateFlow.collect { state ->
-                if (state.isAtLeast(Lifecycle.State.STARTED)) taskRemoved.value = false
+                if (state.isAtLeast(Lifecycle.State.STARTED)) {
+                    taskRemoved.value = false
+                    // A foreground start while visible gains while-in-use capability, which Android 17 needs for background audio.
+                    if (player.wantsPlayback) triggerNotificationUpdate()
+                }
             }
         }
         serviceScope.launch {
@@ -653,7 +665,7 @@ class MusicService :
             ) { song, _, repeatMode, shuffle, title ->
                 listOf(
                     song?.id,
-                    song?.id?.let(SongLikeState::isLiked),
+                    song?.let(SongLikeState::isSongLiked),
                     repeatMode,
                     shuffle,
                     title?.startsWith("Моя волна") == true,

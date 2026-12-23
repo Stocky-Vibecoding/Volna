@@ -2110,9 +2110,15 @@ class AiWaveEngine(
 
                 val rotorResult: Result<YandexRotorBatch> =
                     if (!hasYandexToken) {
-                        // Без аккаунта Яндекса: волна по публичному графу Яндекса и нашим локальным лайкам (звук через VK/YTM)
+                        // Без аккаунта Яндекса: волна по публичному графу Яндекса + /tracks/{id}/similar от свежих локальных лайков (звук через VK/YTM/SC)
+                        val publicSeedTrackIds =
+                            localSeeds.mapNotNull { seed ->
+                                seed.id.takeIf { it.startsWith("ym_") && !it.startsWith("ym_alb_") }?.removePrefix("ym_")
+                                    ?: TrackBindingCache.get(seed.id, seed.artist, seed.title)?.yandexId
+                            }.distinct().take(3)
                         yandexProvider.fetchPublicGraphWaveBatch(
                             seedArtists = vibeCluster?.anchorArtists?.ifEmpty { null } ?: collectLocalSeedArtists(cfg),
+                            seedTrackIds = publicSeedTrackIds,
                             character = cfg.waveCharacter,
                             language = cfg.waveLanguage,
                             limit = (targetCount + 6).coerceAtMost(24),
@@ -2485,24 +2491,64 @@ class AiWaveEngine(
         limit: Int,
     ): List<SongItem> =
         withContext(Dispatchers.IO) {
-            val suggestions = mutableListOf<AiTrackSuggestion>()
-            val seen = HashSet<String>()
+            data class RecallEntry(
+                val suggestion: AiTrackSuggestion,
+                val isAnchorArtist: Boolean,
+                val isTrackSimilarToLike: Boolean,
+                val isFromArtistRadio: Boolean,
+                val consensusSources: Int,
+                val channelTag: String,
+            )
 
-            fun addSuggestion(
+            val entriesByKey = LinkedHashMap<String, RecallEntry>()
+            fun addRecall(
                 artist: String,
                 title: String,
+                isAnchorArtist: Boolean = false,
+                isTrackSimilarToLike: Boolean = false,
+                isFromArtistRadio: Boolean = false,
+                consensusSources: Int = 1,
+                channelTag: String = "граф",
             ) {
                 val a = artist.trim()
                 val t = title.trim()
                 if (a.isBlank() || t.isBlank()) return
                 val k = CustomConfigStore.buildCanonicalTrackKey(a, t)
-                if (k.isNotBlank() && k !in excludeTrackKeys && seen.add(k)) {
-                    suggestions.add(AiTrackSuggestion(artist = a, title = t))
+                if (k.isBlank() || k in excludeTrackKeys) return
+                val existing = entriesByKey[k]
+                if (existing == null) {
+                    entriesByKey[k] =
+                        RecallEntry(
+                            suggestion = AiTrackSuggestion(artist = a, title = t),
+                            isAnchorArtist = isAnchorArtist,
+                            isTrackSimilarToLike = isTrackSimilarToLike,
+                            isFromArtistRadio = isFromArtistRadio,
+                            consensusSources = consensusSources.coerceAtLeast(1),
+                            channelTag = channelTag,
+                        )
+                } else {
+                    entriesByKey[k] =
+                        existing.copy(
+                            isAnchorArtist = existing.isAnchorArtist || isAnchorArtist,
+                            isTrackSimilarToLike = existing.isTrackSimilarToLike || isTrackSimilarToLike,
+                            isFromArtistRadio = existing.isFromArtistRadio || isFromArtistRadio,
+                            consensusSources = maxOf(existing.consensusSources, consensusSources) + 1,
+                            channelTag = if (isTrackSimilarToLike) "похож на лайк" else existing.channelTag,
+                        )
                 }
             }
 
-            val ruAnchors = profile.topArtists.filter { LocalCensorshipAdvisor.isRussianTrack(it, "") }.shuffled().take(2)
-            val foreignAnchors = profile.topArtists.filterNot { LocalCensorshipAdvisor.isRussianTrack(it, "") }.shuffled().take(2)
+            val knownRu = collectKnownRussianArtists(cfg)
+            val ruAnchors =
+                profile.topArtists.filter {
+                    val nk = CustomConfigStore.buildArtistKey(it)
+                    (nk.isNotBlank() && nk in knownRu) || LocalCensorshipAdvisor.isRussianTrack(it, "")
+                }.shuffled().take(2)
+            val foreignAnchors =
+                profile.topArtists.filterNot {
+                    val nk = CustomConfigStore.buildArtistKey(it)
+                    (nk.isNotBlank() && nk in knownRu) || LocalCensorshipAdvisor.isRussianTrack(it, "")
+                }.shuffled().take(2)
             val anchorArtists =
                 buildList {
                     seedSong?.artists?.firstOrNull()?.name?.takeIf { it.isNotBlank() }?.let(::add)
@@ -2513,46 +2559,219 @@ class AiWaveEngine(
                     addAll(profile.topArtists.shuffled().take(4))
                 }.distinctBy { CustomConfigStore.buildArtistKey(it) }.take(4)
 
-            if (anchorArtists.isEmpty()) return@withContext emptyList()
+            if (anchorArtists.isEmpty() && seedSong == null) return@withContext emptyList()
+            val anchorKeys = anchorArtists.mapTo(HashSet()) { CustomConfigStore.buildArtistKey(it) }
 
-            val similarByAnchor =
-                coroutineScope {
-                    anchorArtists
-                        .map { artist ->
-                            async(Dispatchers.IO) { artist to fetchGraphSimilarArtists(artist, limit = 5) }
-                        }.awaitAll()
-                }
-
-            val targetArtists =
+            // Канал 1: Яндекс /tracks/{id}/similar от сид-трека и свежих лайков (распространение лайков)
+            val likeSeedTrackIds =
                 buildList {
-                    similarByAnchor.forEach { (_, sims) -> addAll(sims.shuffled().take(3)) }
-                    addAll(anchorArtists)
-                }.distinctBy { CustomConfigStore.buildArtistKey(it) }
-                    .filter { !configStore.isArtistAutoMuted(it) }
-                    .take(10)
+                    seedSong?.let { s ->
+                        s.id.takeIf { it.startsWith("ym_") && !it.startsWith("ym_alb_") }?.removePrefix("ym_")
+                            ?: TrackBindingCache.get(s.id, s.artists.joinToString(", ") { it.name }, s.title)?.yandexId
+                    }?.let(::add)
+                    collectRecentLocalSeedCandidates(cfg, limit = 10).forEach { seed ->
+                        val ymId =
+                            seed.id.takeIf { it.startsWith("ym_") && !it.startsWith("ym_alb_") }?.removePrefix("ym_")
+                                ?: TrackBindingCache.get(seed.id, seed.artist, seed.title)?.yandexId
+                        if (!ymId.isNullOrBlank()) add(ymId)
+                    }
+                }.distinct().take(3)
 
-            val trackBatches =
+            // Канал 2: Консенсус-граф артистов (Яндекс brief-info + Deezer /related параллельно)
+            val consensusNeighbors = LinkedHashMap<String, Pair<String, Int>>()
+            val (similarTrackResults, graphResults) =
                 coroutineScope {
-                    targetArtists
-                        .map { art ->
-                            async(Dispatchers.IO) { fetchGraphArtistTopTracks(art, limit = 4) }
-                        }.awaitAll()
+                    val simTask =
+                        async(Dispatchers.IO) {
+                            coroutineScope {
+                                likeSeedTrackIds
+                                    .map { tid -> async(Dispatchers.IO) { yandexProvider.fetchSimilarTracks(tid, limit = 6) } }
+                                    .awaitAll()
+                                    .flatten()
+                            }
+                        }
+                    val graphTask =
+                        async(Dispatchers.IO) {
+                            coroutineScope {
+                                anchorArtists
+                                    .map { artist ->
+                                        async(Dispatchers.IO) {
+                                            fetchConsensusSimilarArtists(artist, limit = 6, knownRuArtists = knownRu)
+                                        }
+                                    }.awaitAll()
+                                    .flatten()
+                            }
+                        }
+                    simTask.await() to graphTask.await()
                 }
-            trackBatches.flatten().forEach { addSuggestion(it.artist, it.title) }
 
-            if (suggestions.isEmpty()) return@withContext emptyList()
-            val filtered = filterSuggestionsByFeedback(suggestions.shuffled(), respectPlayedCooldown = true)
+            similarTrackResults.forEach { t ->
+                addRecall(
+                    artist = t.artist,
+                    title = t.title,
+                    isTrackSimilarToLike = true,
+                    consensusSources = 1,
+                    channelTag = "похож на лайк",
+                )
+            }
+
+            graphResults.forEach { (neighborName, srcCount) ->
+                val nk = CustomConfigStore.buildArtistKey(neighborName)
+                if (nk.length < 2 || configStore.isArtistAutoMuted(neighborName)) return@forEach
+                val prev = consensusNeighbors[nk]
+                consensusNeighbors[nk] =
+                    if (prev == null) {
+                        neighborName to srcCount
+                    } else {
+                        prev.first to (prev.second + srcCount).coerceAtMost(4)
+                    }
+            }
+
+            val topNeighbors =
+                consensusNeighbors.values
+                    .sortedByDescending { it.second }
+                    .take(8)
+            val neighborSourceCountByKey =
+                topNeighbors.associate { (name, cnt) -> CustomConfigStore.buildArtistKey(name) to cnt }
+
+            // Каналы 3, 4, 5: топ-треки соседей, радио Deezer и более глубокие треки якорных артистов
+            val foreignOk = !CustomHttp.isForeignNetworkDegraded()
+            val (neighborTrackPairs, radioTracks, anchorTracks) =
+                coroutineScope {
+                    val nTask =
+                        async(Dispatchers.IO) {
+                            coroutineScope {
+                                topNeighbors
+                                    .map { (art, srcCnt) ->
+                                        async(Dispatchers.IO) {
+                                            fetchGraphArtistTopTracks(art, limit = 4, knownRuArtists = knownRu)
+                                                .map { it to srcCnt }
+                                        }
+                                    }.awaitAll()
+                                    .flatten()
+                            }
+                        }
+                    val rTask =
+                        async(Dispatchers.IO) {
+                            if (!foreignOk) {
+                                emptyList()
+                            } else {
+                                coroutineScope {
+                                    anchorArtists
+                                        .take(2)
+                                        .map { art -> async(Dispatchers.IO) { deezerClient.fetchArtistRadio(art, limit = 10) } }
+                                        .awaitAll()
+                                        .flatten()
+                                }
+                            }
+                        }
+                    val aTask =
+                        async(Dispatchers.IO) {
+                            if (cfg.waveCharacter == WaveCharacter.DISCOVERY) {
+                                emptyList()
+                            } else {
+                                coroutineScope {
+                                    anchorArtists
+                                        .take(3)
+                                        .map { art -> async(Dispatchers.IO) { fetchGraphArtistTopTracks(art, limit = 4, knownRuArtists = knownRu) } }
+                                        .awaitAll()
+                                        .flatten()
+                                }
+                            }
+                        }
+                    Triple(nTask.await(), rTask.await(), aTask.await())
+                }
+
+            neighborTrackPairs.forEach { (sug, srcCnt) ->
+                addRecall(
+                    artist = sug.artist,
+                    title = sug.title,
+                    consensusSources = srcCnt,
+                    channelTag = if (srcCnt >= 2) "консенсус-граф" else "похожий артист",
+                )
+            }
+            radioTracks.forEach { rt ->
+                addRecall(
+                    artist = rt.artist,
+                    title = rt.title,
+                    isFromArtistRadio = true,
+                    consensusSources = 1,
+                    channelTag = "радио Deezer",
+                )
+            }
+            anchorTracks.forEach { at ->
+                addRecall(
+                    artist = at.artist,
+                    title = at.title,
+                    isAnchorArtist = true,
+                    consensusSources = 1,
+                    channelTag = "ядро вкуса",
+                )
+            }
+
+            if (entriesByKey.isEmpty()) return@withContext emptyList()
+
+            val recallByKey = entriesByKey.toMap()
+            val scoredSuggestions =
+                entriesByKey.values
+                    .map { entry ->
+                        val aKey = CustomConfigStore.buildArtistKey(entry.suggestion.artist)
+                        val stat = cfg.localArtistStats[aKey]
+                        val rep = cfg.artistReputation[aKey]
+                        val tasteScore = if (stat != null) WaveTasteModel.computeArtistScore(stat, rep) else 0.0
+                        val signal =
+                            WaveCandidateSignal(
+                                artistKey = aKey,
+                                titleKey = CustomConfigStore.buildCanonicalTrackKey(entry.suggestion.artist, entry.suggestion.title),
+                                isAnchorArtist = entry.isAnchorArtist || aKey in anchorKeys,
+                                multiSourceCount = maxOf(entry.consensusSources, neighborSourceCountByKey[aKey] ?: 1),
+                                isTrackSimilarToLike = entry.isTrackSimilarToLike,
+                                isFromArtistRadio = entry.isFromArtistRadio,
+                                artistTasteScore = tasteScore,
+                                isLowWeightArtist = rep?.isLowWeight == true,
+                                isPlayedRecently = configStore.isTrackInRecentCooldown(entry.suggestion.artist, entry.suggestion.title),
+                                channelTag = entry.channelTag,
+                            )
+                        val scored =
+                            WaveTasteModel.scoreWaveCandidate(
+                                signal = signal,
+                                character = cfg.waveCharacter,
+                                jitterFactor = 0.94 + kotlin.random.Random.nextDouble() * 0.14,
+                            )
+                        Triple(entry.suggestion, scored.score, scored.reason)
+                    }.sortedByDescending { it.second }
+
+            val reasonByKey =
+                scoredSuggestions.associate { (sug, _, reason) ->
+                    CustomConfigStore.buildCanonicalTrackKey(sug.artist, sug.title) to reason
+                }
+            val filtered =
+                filterSuggestionsByFeedback(
+                    scoredSuggestions.map { it.first },
+                    respectPlayedCooldown = true,
+                )
             val resolved = resolveSuggestionsToSongs(filtered, maxResults = limit)
-            diversifyWaveSongs(
-                songs =
-                    filterSongsByFeedback(resolved, respectSessionSkips = true, respectPlayedCooldown = true)
-                        .filter { song ->
-                            val art = song.artists.joinToString(", ") { it.name }.trim()
-                            val k = CustomConfigStore.buildCanonicalTrackKey(art, song.title)
-                            song.id !in excludeIds && (k.isBlank() || k !in excludeTrackKeys)
-                        }.map(::withFallbackCover),
-                cfg = cfg,
-            )
+            val cleanSongs =
+                filterSongsByFeedback(resolved, respectSessionSkips = true, respectPlayedCooldown = true)
+                    .filter { song ->
+                        val art = song.artists.joinToString(", ") { it.name }.trim()
+                        val k = CustomConfigStore.buildCanonicalTrackKey(art, song.title)
+                        song.id !in excludeIds && (k.isBlank() || k !in excludeTrackKeys)
+                    }.map(::withFallbackCover)
+
+            val diversified = diversifyWaveSongs(songs = cleanSongs, cfg = cfg)
+            val smoothed =
+                WaveTasteModel.smoothSequenceByEnergyAndArtist(
+                    items = diversified,
+                    artistKeyOf = { it.primaryArtistKey() },
+                )
+            smoothed.take(6).forEach { song ->
+                val art = song.artists.joinToString(", ") { it.name }.trim()
+                val k = CustomConfigStore.buildCanonicalTrackKey(art, song.title)
+                val reason = reasonByKey[k] ?: recallByKey[k]?.channelTag ?: "Wave 2.0"
+                ResolverDiagnostics.recordWavePick(artist = art, title = song.title, reason = reason)
+            }
+            smoothed
         }
 
     /**
@@ -2659,22 +2878,65 @@ class AiWaveEngine(
             diversifyWaveSongs(songs = out, cfg = cfg).take(limit)
         }
 
-    /** Граф похожих артистов: РУ-сцена (включая латинские ники с русскими треками) → Яндекс.Музыка (фолбэк Deezer), зарубежка → Deezer (фолбэк Яндекс). */
+    /**
+     * Консенсус-граф похожих артистов (Wave 2.0 / Post-Radio):
+     * опрашивает Яндекс `brief-info` и Deezer `/related` параллельно (пропускает Deezer при деградации зарубежной сети).
+     * Возвращает пары `(имя, число подтвердивших источников)`, где совпадения обоих графов стоят первыми.
+     */
+    private suspend fun fetchConsensusSimilarArtists(
+        artist: String,
+        limit: Int,
+        knownRuArtists: Set<String> = emptySet(),
+    ): List<Pair<String, Int>> =
+        withContext(Dispatchers.IO) {
+            val foreignOk = !CustomHttp.isForeignNetworkDegraded()
+            val norm = CustomConfigStore.buildArtistKey(artist)
+            val isRu = (norm.isNotBlank() && norm in knownRuArtists) || LocalCensorshipAdvisor.isRussianTrack(artist, "")
+            val (fromYandex, fromDeezer) =
+                coroutineScope {
+                    val ymTask =
+                        async(Dispatchers.IO) {
+                            runCatching { yandexProvider.fetchSimilarArtists(artist, limit = limit) }.getOrDefault(emptyList())
+                        }
+                    val dzTask =
+                        async(Dispatchers.IO) {
+                            if (!foreignOk) {
+                                emptyList()
+                            } else {
+                                runCatching { deezerClient.fetchRelatedArtists(artist, limit = limit) }.getOrDefault(emptyList())
+                            }
+                        }
+                    ymTask.await() to dzTask.await()
+                }
+
+            val counts = LinkedHashMap<String, Pair<String, Int>>()
+            fun addAll(list: List<String>) {
+                val seenInSource = HashSet<String>()
+                for (name in list) {
+                    val key = CustomConfigStore.buildArtistKey(name)
+                    if (key.length < 2 || !seenInSource.add(key)) continue
+                    val prev = counts[key]
+                    counts[key] = if (prev == null) name to 1 else prev.first to (prev.second + 1)
+                }
+            }
+            if (isRu) {
+                addAll(fromYandex)
+                addAll(fromDeezer)
+            } else {
+                addAll(fromDeezer)
+                addAll(fromYandex)
+            }
+            counts.values
+                .sortedByDescending { it.second }
+                .take(limit)
+        }
+
+    /** Граф похожих артистов: консенсус Яндекса и Deezer с приоритетом подтверждённых обоими источниками. */
     private suspend fun fetchGraphSimilarArtists(
         artist: String,
         limit: Int,
         knownRuArtists: Set<String> = emptySet(),
-    ): List<String> {
-        val norm = CustomConfigStore.buildArtistKey(artist)
-        val isRu = (norm.isNotBlank() && norm in knownRuArtists) || LocalCensorshipAdvisor.isRussianTrack(artist, "")
-        return if (isRu) {
-            val fromYandex = yandexProvider.fetchSimilarArtists(artist, limit = limit)
-            if (fromYandex.isNotEmpty()) fromYandex else deezerClient.fetchRelatedArtists(artist, limit = limit)
-        } else {
-            val fromDeezer = deezerClient.fetchRelatedArtists(artist, limit = limit)
-            if (fromDeezer.isNotEmpty()) fromDeezer else yandexProvider.fetchSimilarArtists(artist, limit = limit)
-        }
-    }
+    ): List<String> = fetchConsensusSimilarArtists(artist, limit, knownRuArtists).map { it.first }
 
     /** Популярные треки артиста из Яндекса (РУ) или Deezer (зарубежка) без ключей. */
     private suspend fun fetchGraphArtistTopTracks(

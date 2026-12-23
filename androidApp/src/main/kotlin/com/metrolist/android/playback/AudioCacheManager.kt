@@ -39,6 +39,7 @@ import com.metrolist.shared.playback.canReuseCachedAudio
 import com.metrolist.shared.playback.downloadSabrAudio
 import com.metrolist.shared.playback.ffmpeg.DirectPlaybackCache
 import com.metrolist.shared.playback.ffmpeg.SabrInputStream
+import com.metrolist.shared.playback.hasIntactAudioContainer
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.storage.audioCacheBudget
 import com.metrolist.shared.youtube.playback.PlaybackResource
@@ -236,6 +237,7 @@ class AudioCacheManager(
 ) {
     private val downloadedArtwork = DownloadedArtwork(context)
     private val activeDownloads = mutableSetOf<String>()
+    private val temporaryAudioIds = AtomicLong(0L)
     private val activeAudioFiles = mutableSetOf<File>()
     private val manuallyRemovedCacheSongs = ConcurrentHashMap<String, Long>()
     private val storageLock = AudioStorageLock()
@@ -895,8 +897,11 @@ class AudioCacheManager(
                 cacheDir
             }
         tempDir.mkdirs()
-        val tempFile = File(tempDir, "$safeId.tmp")
-        val temporaryFiles = listOf(tempFile, File(tempDir, "$safeId.opus.tmp"), File(tempDir, "$safeId.m4a.tmp")).map { it.canonicalFile }
+        // Caching and downloading the same song can overlap in one directory, so each store writes its own files.
+        val tempName = "$safeId-${temporaryAudioIds.incrementAndGet()}"
+        val tempFile = File(tempDir, "$tempName.tmp")
+        val temporaryFiles =
+            listOf(tempFile, File(tempDir, "$tempName.opus.tmp"), File(tempDir, "$tempName.m4a.tmp")).map { it.canonicalFile }
         synchronized(activeAudioFiles) { activeAudioFiles.addAll(temporaryFiles) }
 
         try {
@@ -947,6 +952,12 @@ class AudioCacheManager(
                     if (tempFile.length() < MIN_AUDIO_BYTES) {
                         tempFile.delete()
                         error("Downloaded audio is too small")
+                    }
+                    if (!hasIntactAudioContainer(tempFile)) {
+                        // Drop the bytes that were rejected, or the next download attempt would copy them again.
+                        if (reuseCache && existing != null) deleteEntry(existing) else DirectPlaybackCache.discard(resource.videoId)
+                        tempFile.delete()
+                        error("Stored audio is corrupt")
                     }
                     downloadedMimeType
                 } catch (e: CancellationException) {
@@ -1742,6 +1753,7 @@ internal const val CACHED_AUDIO_PROFILE_ID = "cached-audio"
 internal fun isCorruptCachedAudioFailure(
     resource: PlaybackResource?,
     error: Throwable?,
-): Boolean =
-    resource?.profileId == CACHED_AUDIO_PROFILE_ID &&
-        generateSequence(error) { it.cause?.takeUnless { cause -> cause === it } }.any { it is ParserException }
+): Boolean = resource?.profileId == CACHED_AUDIO_PROFILE_ID && isMalformedAudioFailure(error)
+
+internal fun isMalformedAudioFailure(error: Throwable?): Boolean =
+    generateSequence(error) { it.cause?.takeUnless { cause -> cause === it } }.any { it is ParserException }

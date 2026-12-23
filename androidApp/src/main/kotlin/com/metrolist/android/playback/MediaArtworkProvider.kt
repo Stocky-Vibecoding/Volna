@@ -7,7 +7,10 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ColorSpace
 import android.net.Uri
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.net.toUri
 import coil3.disk.DiskCache
@@ -103,59 +106,51 @@ class MediaArtworkProvider : ContentProvider() {
                 ?: throw FileNotFoundException()
         val appContext = context ?: throw FileNotFoundException()
         return try {
-            runBlocking(Dispatchers.IO) {
-                withTimeout(30_000) {
-                    libraryCover(url)?.let { cover ->
-                        val file = File.createTempFile("collection-artwork-", ".webp", appContext.cacheDir)
-                        try {
-                            file.writeBytes(getDrawableResourceBytes(getSystemResourceEnvironment(), cover))
-                            return@withTimeout ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-                        } finally {
-                            file.delete()
-                        }
-                    }
-                    val retained = DownloadedArtwork(appContext).file(url)
-                    if (retained.length() > 0) {
-                        try {
-                            return@withTimeout ParcelFileDescriptor.open(retained, ParcelFileDescriptor.MODE_READ_ONLY)
-                        } catch (_: FileNotFoundException) {
-                        }
-                    }
-                    val loader = appContext.imageLoader
-                    val cache = loader.diskCache
-                    try {
-                        openMediaArtwork(cache, url)
-                    } catch (_: FileNotFoundException) {
-                        if (url.toUri().scheme != "https") throw FileNotFoundException()
-                        val result =
-                            loader.execute(
-                                ImageRequest
-                                    .Builder(appContext)
-                                    .data(url)
-                                    .size(512)
-                                    .diskCacheKey(key)
-                                    .memoryCachePolicy(CachePolicy.DISABLED)
-                                    .build(),
-                            )
-                        try {
-                            openMediaArtwork(cache, url)
-                        } catch (_: FileNotFoundException) {
-                            val image = (result as? SuccessResult)?.image ?: throw FileNotFoundException()
-                            val file = File.createTempFile("media-artwork-", ".png", appContext.cacheDir)
+            val rawDescriptor =
+                runBlocking(Dispatchers.IO) {
+                    withTimeout(30_000) {
+                        libraryCover(url)?.let { cover ->
+                            val file = File.createTempFile("collection-artwork-", ".webp", appContext.cacheDir)
                             try {
-                                file.outputStream().use { output ->
-                                    if (!image.toBitmap().compress(Bitmap.CompressFormat.PNG, 100, output)) {
-                                        throw FileNotFoundException()
-                                    }
-                                }
-                                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                                file.writeBytes(getDrawableResourceBytes(getSystemResourceEnvironment(), cover))
+                                return@withTimeout ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
                             } finally {
                                 file.delete()
                             }
                         }
+                        val retained = DownloadedArtwork(appContext).file(url)
+                        if (retained.length() > 0) {
+                            try {
+                                return@withTimeout ParcelFileDescriptor.open(retained, ParcelFileDescriptor.MODE_READ_ONLY)
+                            } catch (_: FileNotFoundException) {
+                            }
+                        }
+                        val loader = appContext.imageLoader
+                        val cache = loader.diskCache
+                        try {
+                            openMediaArtwork(cache, url)
+                        } catch (_: FileNotFoundException) {
+                            if (url.toUri().scheme != "https") throw FileNotFoundException()
+                            val result =
+                                loader.execute(
+                                    ImageRequest
+                                        .Builder(appContext)
+                                        .data(url)
+                                        .size(512)
+                                        .diskCacheKey(key)
+                                        .memoryCachePolicy(CachePolicy.DISABLED)
+                                        .build(),
+                                )
+                            try {
+                                openMediaArtwork(cache, url)
+                            } catch (_: FileNotFoundException) {
+                                val image = (result as? SuccessResult)?.image ?: throw FileNotFoundException()
+                                image.toBitmap().openAsPng(appContext)
+                            }
+                        }
                     }
                 }
-            }
+            rawDescriptor.withRepresentableColorSpace(appContext)
         } catch (error: Exception) {
             throw FileNotFoundException().apply { initCause(error) }
         }
@@ -208,4 +203,48 @@ internal fun openMediaArtwork(
         }
     }
     throw FileNotFoundException()
+}
+
+private const val ARTWORK_SAFE_TARGET_PX = 512
+
+private fun Bitmap.openAsPng(context: Context): ParcelFileDescriptor {
+    val file = File.createTempFile("media-artwork-", ".png", context.cacheDir)
+    try {
+        file.outputStream().use { output ->
+            if (!compress(Bitmap.CompressFormat.PNG, 100, output)) throw FileNotFoundException()
+        }
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    } finally {
+        file.delete()
+    }
+}
+
+private fun artworkSampleSize(
+    width: Int,
+    height: Int,
+): Int {
+    var sampleSize = 1
+    while (minOf(width, height) / (sampleSize * 2) >= ARTWORK_SAFE_TARGET_PX) sampleSize *= 2
+    return sampleSize
+}
+
+// Android has no ColorSpace for some embedded ICC profiles; System UI crashes when scaling such bitmaps.
+private fun ParcelFileDescriptor.withRepresentableColorSpace(context: Context): ParcelFileDescriptor {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return this
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFileDescriptor(fileDescriptor, null, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outColorSpace != null) return this
+    return use {
+        val options =
+            BitmapFactory.Options().apply {
+                inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight)
+                inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+            }
+        val converted = BitmapFactory.decodeFileDescriptor(fileDescriptor, null, options) ?: throw FileNotFoundException()
+        try {
+            converted.openAsPng(context)
+        } finally {
+            converted.recycle()
+        }
+    }
 }

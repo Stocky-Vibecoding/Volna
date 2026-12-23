@@ -1913,6 +1913,23 @@ object ResolverDiagnostics {
         _revision.value += 1
     }
 
+    fun recordWavePick(
+        artist: String,
+        title: String,
+        reason: String,
+    ) {
+        val label = if (artist.isNotBlank()) "$artist — $title" else title
+        val entry =
+            ResolverLogEntry(
+                timestampMs = System.currentTimeMillis(),
+                trackTitle = label,
+                qualityBadge = "Волна",
+                detail = reason,
+            )
+        _logs.value = (listOf(entry) + _logs.value).take(40)
+        _revision.value += 1
+    }
+
     fun clientNameFor(videoId: String?): String? {
         if (videoId.isNullOrBlank()) return null
         return clientByVideo[videoId]
