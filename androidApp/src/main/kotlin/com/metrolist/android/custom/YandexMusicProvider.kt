@@ -136,7 +136,7 @@ class YandexMusicProvider(
             } else {
                 mapOf("User-Agent" to CLIENT_USER_AGENT, "Accept-Language" to "ru")
             }
-        val fetched =
+        val fetched: List<YandexRotorTrack> =
             try {
                 val resp = CustomHttp.get("$API_BASE/tracks/$cleanId/similar", headers = headers, timeoutMs = 4_000)
                 if (!resp.isSuccess || resp.body.isBlank()) {
@@ -149,7 +149,7 @@ class YandexMusicProvider(
                     if (arr == null) {
                         emptyList()
                     } else {
-                        buildList {
+                        buildList<YandexRotorTrack> {
                             for (i in 0 until minOf(arr.length(), 20)) {
                                 val track = arr.optJSONObject(i) ?: continue
                                 val id = track.optString("id").trim()
@@ -158,7 +158,7 @@ class YandexMusicProvider(
                                 if (!track.optBoolean("available", true)) continue
                                 val artistsArr = track.optJSONArray("artists")
                                 val artist =
-                                    buildList {
+                                    buildList<String> {
                                         if (artistsArr != null) {
                                             for (j in 0 until artistsArr.length()) {
                                                 artistsArr.optJSONObject(j)?.optString("name")?.takeIf { it.isNotBlank() }?.let(::add)

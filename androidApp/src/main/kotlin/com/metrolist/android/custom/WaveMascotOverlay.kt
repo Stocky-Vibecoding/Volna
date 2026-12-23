@@ -25,6 +25,7 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -2146,6 +2147,21 @@ private fun ReturnToWavePillButton(
     }
 }
 
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private object MascotAgslShaderHelper {
+    fun apply(
+        tv: TextureView,
+        width: Int,
+        height: Int,
+    ) {
+        runCatching {
+            val shader = RuntimeShader(MASCOT_BLACK_KEY_AGSL)
+            shader.setFloatUniform("iResolution", width.toFloat(), height.toFloat())
+            tv.setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "content"))
+        }
+    }
+}
+
 @Composable
 private fun LiveMascotVideoLayer(
     isPlaying: Boolean,
@@ -2223,11 +2239,7 @@ private fun LiveMascotVideoLayer(
         val sizePair = w to h
         if (lastShaderSize == sizePair) return
         lastShaderSize = sizePair
-        runCatching {
-            val shader = RuntimeShader(MASCOT_BLACK_KEY_AGSL)
-            shader.setFloatUniform("iResolution", w.toFloat(), h.toFloat())
-            tv.setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "content"))
-        }
+        MascotAgslShaderHelper.apply(tv, w, h)
     }
 
     DisposableEffect(exoPlayer) {
@@ -3808,10 +3820,10 @@ fun CustomEngineSettingsContent(
             )
         }
 
-        // 1. Сервисы и ключи
+        // 1. Аккаунты и API
         if (section == CustomSettingsSection.ALL || section == CustomSettingsSection.SERVICES_AND_BACKUP) {
         Material3SettingsGroup(
-            title = "Сервисы и ключи",
+            title = "Аккаунты и API",
             items =
                 buildList {
                     add(
@@ -3930,39 +3942,39 @@ fun CustomEngineSettingsContent(
         )
         }
 
-        // 2. Волна и звук
+        // 2. Волна и звук (разложено по смысловым карточкам)
         if (section == CustomSettingsSection.ALL || section == CustomSettingsSection.WAVE_AND_AUDIO) {
         Material3SettingsGroup(
-            title = "Волна и звук",
+            title = "Аудиодвижок и антицензура",
+            items =
+                listOf(
+                    customSwitchItem(
+                        icon = MetrolistIcons.Outlined.AutoAwesome,
+                        title = "Гибридный резолвер",
+                        description = "Я.Музыка 320 • VK • YouTube Music • SoundCloud + автофолбэк при отвале VPN",
+                        checked = cfg.hybridResolverEnabled,
+                        onCheckedChange = { v -> configStore.update { it.copy(hybridResolverEnabled = v) } },
+                    ),
+                    customSwitchItem(
+                        icon = MetrolistIcons.Outlined.Security,
+                        title = "Антицензура F_ckCensor → VK",
+                        description = "Запиканные и удалённые треки Яндекса автоматически подтягиваются из VK или оригинала",
+                        checked = cfg.preferVkForExplicit,
+                        onCheckedChange = { v -> configStore.update { it.copy(preferVkForExplicit = v) } },
+                    ),
+                    customSwitchItem(
+                        icon = MetrolistIcons.Outlined.Equalizer,
+                        title = "Умная нормализация",
+                        description = "Выравнивание громкости между сервисами + антиклип",
+                        checked = smartLoudnessEnabled,
+                        onCheckedChange = { v -> SmartLoudnessController.setEnabled(context, v) },
+                    ),
+                ),
+        )
+        Material3SettingsGroup(
+            title = "Поведение «Моей волны»",
             items =
                 buildList {
-                    add(
-                        customSwitchItem(
-                            icon = MetrolistIcons.Outlined.AutoAwesome,
-                            title = "Гибридный резолвер",
-                            description = "Deezer-эталон • Я.Музыка 320 • VK • YouTube Music",
-                            checked = cfg.hybridResolverEnabled,
-                            onCheckedChange = { v -> configStore.update { it.copy(hybridResolverEnabled = v) } },
-                        ),
-                    )
-                    add(
-                        customSwitchItem(
-                            icon = MetrolistIcons.Outlined.Security,
-                            title = "Антицензура РФ → VK",
-                            description = "База F_ckCensor + проверка Яндекса: запиканные и удалённые треки идут через VK или оригинал",
-                            checked = cfg.preferVkForExplicit,
-                            onCheckedChange = { v -> configStore.update { it.copy(preferVkForExplicit = v) } },
-                        ),
-                    )
-                    add(
-                        customSwitchItem(
-                            icon = MetrolistIcons.Outlined.Equalizer,
-                            title = "Умная нормализация",
-                            description = "Выравнивание громкости между сервисами + антиклип",
-                            checked = smartLoudnessEnabled,
-                            onCheckedChange = { v -> SmartLoudnessController.setEnabled(context, v) },
-                        ),
-                    )
                     add(
                         customSwitchItem(
                             icon = MetrolistIcons.Rounded.Shuffle,
@@ -4038,55 +4050,63 @@ fun CustomEngineSettingsContent(
                             ),
                         )
                     }
-                    add(
-                        customSwitchItem(
-                            icon = MetrolistIcons.Outlined.PlayArrow,
-                            title = "Анимированный маскот",
-                            description = "Отображать маскота и реакции на экране «Волны»",
-                            checked = cfg.mascotEnabled,
-                            onCheckedChange = { v -> configStore.update { it.copy(mascotEnabled = v) } },
-                        ),
-                    )
                 },
+        )
+        Material3SettingsGroup(
+            title = "Маскот",
+            items =
+                listOf(
+                    customSwitchItem(
+                        icon = MetrolistIcons.Outlined.PlayArrow,
+                        title = "Анимированный маскот",
+                        description = "Отображать маскота и реакции на экране «Волны»",
+                        checked = cfg.mascotEnabled,
+                        onCheckedChange = { v -> configStore.update { it.copy(mascotEnabled = v) } },
+                    ),
+                ),
         )
         }
 
-        // 3. Память вкуса и диагностика (фильтры и логи)
+        // 3. Память вкуса и диагностика (открытые базы + логи и очистка)
         if (section == CustomSettingsSection.ALL || section == CustomSettingsSection.TASTE_AND_FILTERS) {
         Material3SettingsGroup(
-            title = "Память вкуса и диагностика",
+            title = "Открытые базы Volna",
+            items =
+                listOf(
+                    Material3SettingsItem(
+                        icon = MetrolistIcons.Outlined.Security,
+                        title = { Text("F_ckCensor и ИИ-блоклист") },
+                        description = {
+                            Text(
+                                if (communityStats.fkCensorTracksCount > 0 || communityStats.aiSlopArtistsCount > 0) {
+                                    "F_ckCensor: ${communityStats.fkCensorTracksCount} треков • ИИ-артистов: ${communityStats.aiSlopArtistsCount}"
+                                } else {
+                                    "Автообновление баз антицензуры и фильтра ИИ-треков"
+                                },
+                            )
+                        },
+                        trailingContent = {
+                            ValuePillBadge(if (communityStats.isRefreshing) "Обновл…" else "Обновить")
+                        },
+                        enabled = !communityStats.isRefreshing,
+                        onClick = {
+                            CommunityListsManager.refreshAsync(force = true) { st ->
+                                statusMessage =
+                                    "Базы обновлены: F_ckCensor ${st.fkCensorTracksCount}, ИИ-артистов ${st.aiSlopArtistsCount}"
+                            }
+                        },
+                    ),
+                ),
+        )
+        Material3SettingsGroup(
+            title = "Диагностика и сброс",
             items =
                 buildList {
                     add(
                         Material3SettingsItem(
-                            icon = MetrolistIcons.Outlined.Security,
-                            title = { Text("Базы F_ckCensor и ИИ-блоклист") },
-                            description = {
-                                Text(
-                                    if (communityStats.fkCensorTracksCount > 0 || communityStats.aiSlopArtistsCount > 0) {
-                                        "F_ckCensor: ${communityStats.fkCensorTracksCount} треков • ИИ-артистов: ${communityStats.aiSlopArtistsCount}"
-                                    } else {
-                                        "Автообновление баз антицензуры и фильтра ИИ-треков"
-                                    },
-                                )
-                            },
-                            trailingContent = {
-                                ValuePillBadge(if (communityStats.isRefreshing) "Обновл…" else "Обновить")
-                            },
-                            enabled = !communityStats.isRefreshing,
-                            onClick = {
-                                CommunityListsManager.refreshAsync(force = true) { st ->
-                                    statusMessage =
-                                        "Базы обновлены: F_ckCensor ${st.fkCensorTracksCount}, ИИ-артистов ${st.aiSlopArtistsCount}"
-                                }
-                            },
-                        ),
-                    )
-                    add(
-                        Material3SettingsItem(
                             icon = MetrolistIcons.Outlined.Info,
-                            title = { Text("Лог резолвера") },
-                            description = { Text("Последние треки, источники, битрейт и обход цензуры") },
+                            title = { Text("Лог резолвера и Волны") },
+                            description = { Text("Последние треки, источники, битрейт, причины подбора и обход цензуры") },
                             trailingContent = { ValuePillBadge("${resolverLogs.size}") },
                             onClick = { showLogsSheet = true },
                         ),
@@ -4109,7 +4129,7 @@ fun CustomEngineSettingsContent(
         )
         }
 
-        // 4. Синхронизация, импорт и бэкап
+        // 4. Синхронизация, импорт, бэкап и обновления
         if (section == CustomSettingsSection.ALL || section == CustomSettingsSection.SERVICES_AND_BACKUP) {
         val backupDateFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
         val isTgLinked = tgProfile != null || cfg.telegramUserId != 0L || tgAuthState is TelegramAuthUiState.Authorized
@@ -4141,7 +4161,7 @@ fun CustomEngineSettingsContent(
                 }
             }
         Material3SettingsGroup(
-            title = "Синхронизация и бэкап",
+            title = "Лайки и бэкап",
             items =
                 listOf(
                     Material3SettingsItem(
@@ -4182,6 +4202,12 @@ fun CustomEngineSettingsContent(
                         trailingContent = { ValuePillBadge("Открыть") },
                         onClick = { showLocalBackupSheet = true },
                     ),
+                ),
+        )
+        Material3SettingsGroup(
+            title = "Обновления и версия",
+            items =
+                listOf(
                     Material3SettingsItem(
                         icon = MetrolistIcons.Outlined.Info,
                         title = { Text("Обновления Volna") },

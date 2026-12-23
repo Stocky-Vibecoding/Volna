@@ -12,6 +12,7 @@ import android.graphics.ColorSpace
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import androidx.annotation.RequiresApi
 import androidx.core.net.toUri
 import coil3.disk.DiskCache
 import coil3.imageLoader
@@ -231,20 +232,30 @@ private fun artworkSampleSize(
 // Android has no ColorSpace for some embedded ICC profiles; System UI crashes when scaling such bitmaps.
 private fun ParcelFileDescriptor.withRepresentableColorSpace(context: Context): ParcelFileDescriptor {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return this
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFileDescriptor(fileDescriptor, null, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outColorSpace != null) return this
-    return use {
-        val options =
-            BitmapFactory.Options().apply {
-                inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight)
-                inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+    return ArtworkColorSpaceHelper.ensureSrgb(this, context)
+}
+
+@RequiresApi(Build.VERSION_CODES.O)
+private object ArtworkColorSpaceHelper {
+    fun ensureSrgb(
+        descriptor: ParcelFileDescriptor,
+        context: Context,
+    ): ParcelFileDescriptor {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFileDescriptor(descriptor.fileDescriptor, null, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outColorSpace != null) return descriptor
+        return descriptor.use {
+            val options =
+                BitmapFactory.Options().apply {
+                    inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight)
+                    inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+                }
+            val converted = BitmapFactory.decodeFileDescriptor(it.fileDescriptor, null, options) ?: throw FileNotFoundException()
+            try {
+                converted.openAsPng(context)
+            } finally {
+                converted.recycle()
             }
-        val converted = BitmapFactory.decodeFileDescriptor(fileDescriptor, null, options) ?: throw FileNotFoundException()
-        try {
-            converted.openAsPng(context)
-        } finally {
-            converted.recycle()
         }
     }
 }

@@ -2765,11 +2765,21 @@ class AiWaveEngine(
                     items = diversified,
                     artistKeyOf = { it.primaryArtistKey() },
                 )
-            smoothed.take(6).forEach { song ->
-                val art = song.artists.joinToString(", ") { it.name }.trim()
-                val k = CustomConfigStore.buildCanonicalTrackKey(art, song.title)
-                val reason = reasonByKey[k] ?: recallByKey[k]?.channelTag ?: "Wave 2.0"
-                ResolverDiagnostics.recordWavePick(artist = art, title = song.title, reason = reason)
+            if (smoothed.isNotEmpty()) {
+                val topReasons =
+                    smoothed
+                        .mapNotNull { song ->
+                            val art = song.artists.joinToString(", ") { it.name }.trim()
+                            val k = CustomConfigStore.buildCanonicalTrackKey(art, song.title)
+                            reasonByKey[k] ?: recallByKey[k]?.channelTag
+                        }.distinct()
+                        .take(3)
+                        .joinToString(", ")
+                ResolverDiagnostics.recordWavePick(
+                    artist = "Wave 2.0",
+                    title = "${smoothed.size} треков",
+                    reason = topReasons.ifBlank { "консенсус-граф + 3-оконный вкус" },
+                )
             }
             smoothed
         }

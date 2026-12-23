@@ -8,6 +8,7 @@ internal fun List<SettingsGroupRegistration>.prioritized(page: SettingsPageId): 
             SettingsPageId.APPEARANCE -> {
                 listOf(
                     "theme",
+                    "branding",
                     "playerAppearance",
                     "tabs",
                     "desktopLayouts",
@@ -61,6 +62,12 @@ internal fun List<SettingsGroupRegistration>.prioritized(page: SettingsPageId): 
                         "themeColor",
                         "dynamicTheme",
                         "paletteStyle",
+                        "uiEnhancements",
+                    )
+                }
+
+                SettingsPageId.APPEARANCE to "branding" -> {
+                    listOf(
                         "appIcon",
                         "volnaFallbackCover",
                         "fonts",

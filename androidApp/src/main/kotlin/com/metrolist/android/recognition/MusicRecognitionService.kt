@@ -554,13 +554,13 @@ object MusicRecognitionService : KoinComponent {
                             .searchFiltered(query, filter)
                             .items
                             .filterIsInstance<SongItem>()
-                            .firstOrNull { it.matchesRecognition(result) }
+                            .bestRecognitionMatch(result)
                             ?.let { return@withTimeoutOrNull it.id }
                     }
                     GlobalYouTubeRepository.instance
                         .search(query, recordSearchHistory = false)
                         .filterIsInstance<SongItem>()
-                        .firstOrNull { it.matchesRecognition(result) }
+                        .bestRecognitionMatch(result)
                         ?.id
                 }
             } catch (error: CancellationException) {

@@ -82,8 +82,10 @@ internal fun SettingsUiRegistryBuilder.registerAppearanceSettings(host: SharedSe
         tone = SettingsTone.ORANGE,
         subtitle = stringResource(Res.string.settings_appearance_overview),
     ) {
+        val themeExtraActions = host.appearanceExtraActions.filter { it.id != "volnaFallbackCover" }
+        val brandingExtraActions = host.appearanceExtraActions.filter { it.id == "volnaFallbackCover" }
         group("theme", stringResource(Res.string.appearance_theme)) {
-            host.appearanceExtraActions.forEach { hostAction ->
+            themeExtraActions.forEach { hostAction ->
                 action(
                     id = hostAction.id,
                     title = hostAction.title,
@@ -102,18 +104,6 @@ internal fun SettingsUiRegistryBuilder.registerAppearanceSettings(host: SharedSe
                 selectedChoiceId = selectedThemeMode.name,
             ) { id ->
                 settings.themeMode = ThemeMode.valueOf(id)
-            }
-            val appIconChoices = host.hostChoices[SettingsHostChoice.APP_ICON].orEmpty()
-            if (appIconChoices.isNotEmpty()) {
-                val selectedIconLabel = appIconChoices.firstOrNull { it.id == settings.appIcon }?.label
-                choice(
-                    id = "appIcon",
-                    title = stringResource(Res.string.appearance_app_icon),
-                    description = stringResource(Res.string.appearance_app_icon_credit),
-                    valueLabel = selectedIconLabel,
-                    choices = appIconChoices,
-                    selectedChoiceId = settings.appIcon,
-                ) { host.onHostChoiceSelected(SettingsHostChoice.APP_ICON, it) }
             }
             switch(
                 id = "materialYou",
@@ -159,13 +149,40 @@ internal fun SettingsUiRegistryBuilder.registerAppearanceSettings(host: SharedSe
                 selectedChoiceId = settings.themePaletteStyle.name,
                 description = stringResource(Res.string.settings_palette_style_summary),
             ) { settings.themePaletteStyle = ThemePaletteStyle.valueOf(it) }
-            if (SettingsPageId.FONTS in host.availablePages) {
-                navigation(
-                    id = "fonts",
-                    title = stringResource(Res.string.fonts),
-                    destination = SettingsPageId.FONTS,
-                    description = stringResource(Res.string.settings_fonts_overview),
-                )
+        }
+        val appIconChoices = host.hostChoices[SettingsHostChoice.APP_ICON].orEmpty()
+        if (appIconChoices.isNotEmpty() || brandingExtraActions.isNotEmpty() || SettingsPageId.FONTS in host.availablePages) {
+            group("branding", "Иконка, обложки и шрифт") {
+                if (appIconChoices.isNotEmpty()) {
+                    val selectedIconLabel = appIconChoices.firstOrNull { it.id == settings.appIcon }?.label
+                    choice(
+                        id = "appIcon",
+                        title = stringResource(Res.string.appearance_app_icon),
+                        description = stringResource(Res.string.appearance_app_icon_credit),
+                        valueLabel = selectedIconLabel,
+                        choices = appIconChoices,
+                        selectedChoiceId = settings.appIcon,
+                    ) { host.onHostChoiceSelected(SettingsHostChoice.APP_ICON, it) }
+                }
+                brandingExtraActions.forEach { hostAction ->
+                    action(
+                        id = hostAction.id,
+                        title = hostAction.title,
+                        description = hostAction.description,
+                        valueLabel = hostAction.valueLabel,
+                        confirmationMessage = hostAction.confirmationMessage,
+                        enabled = hostAction.enabled,
+                        onClick = hostAction.onClick,
+                    )
+                }
+                if (SettingsPageId.FONTS in host.availablePages) {
+                    navigation(
+                        id = "fonts",
+                        title = stringResource(Res.string.fonts),
+                        destination = SettingsPageId.FONTS,
+                        description = stringResource(Res.string.settings_fonts_overview),
+                    )
+                }
             }
         }
         val densityChoices =
