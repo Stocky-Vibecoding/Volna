@@ -573,6 +573,24 @@ object CustomMediaCacheManager {
         return safeKey(videoId) in cachedSafeKeys
     }
 
+    /** Возвращает локальный аудиофайл и mimeType из защищённых лайков или кэша волны (для быстрого шаринга). */
+    fun findLocalAudioFile(videoId: String): Pair<File, String?>? {
+        if (videoId.isBlank()) return null
+        val safe = safeKey(videoId)
+        for (dir in listOfNotNull(likedDownloadsDir, waveCacheDir)) {
+            val audio = File(dir, "$safe.audio")
+            if (audio.exists() && audio.length() > 16_384L) {
+                val metaFile = File(dir, "$safe.json")
+                val mime =
+                    runCatching {
+                        if (metaFile.exists()) JSONObject(metaFile.readText(Charsets.UTF_8)).optString("mimeType").takeIf { it.isNotBlank() } else null
+                    }.getOrNull()
+                return audio to mime
+            }
+        }
+        return null
+    }
+
     fun getLocalPlaybackResource(
         videoId: String,
         song: SongItem,

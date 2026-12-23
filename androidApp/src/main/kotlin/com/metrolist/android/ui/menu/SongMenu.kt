@@ -17,6 +17,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.metrolist.android.LocalPlaylistAdder
+import com.metrolist.android.custom.VolnaTrackShareHostState
+import com.metrolist.android.custom.VolnaTrackShareManager
 import com.metrolist.android.playback.PlayerConnection
 import com.metrolist.android.utils.startActivitySafely
 import com.metrolist.shared.db.MusicDatabase
@@ -148,19 +150,16 @@ fun SongMenu(
             },
             onShare =
                 onShare ?: {
-                    val intent =
-                        Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, ShareUrls.song(song.id))
-                        }
-                    val chooser = Intent.createChooser(intent, shareSongText).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                    context.startActivitySafely(chooser)
+                    VolnaTrackShareHostState.open(song)
                     Unit
                 },
             onAltShare =
                 onAltShare ?: {
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    clipboard?.setPrimaryClip(ClipData.newPlainText("Metrolist", ShareUrls.song(song.id)))
+                    VolnaTrackShareManager.copyToClipboard(
+                        context = context,
+                        label = "Ссылки на трек скопированы",
+                        text = VolnaTrackShareManager.buildMultiLinkText(song),
+                    )
                     Unit
                 },
             onSuggestToHost = {},

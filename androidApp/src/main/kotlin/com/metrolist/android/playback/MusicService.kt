@@ -753,6 +753,7 @@ class MusicService :
         val prevSong = trackedSong ?: return
         if (trackedInstanceId <= 0L || trackedCompletedRecorded || trackedFinalized) return
         trackedFinalized = true
+        if (Settings.shared.pauseListenHistory) return
 
         val engine = AiWaveEngine.sharedInstance ?: return
         if (engine.isRecentlyDisliked(prevSong.id)) return
@@ -837,7 +838,8 @@ class MusicService :
                         ?: 0L
                 val playedMs = trackedAccumulatedPlayedMs
 
-                if (!trackedHeardRecorded && playedMs >= 4_000L) {
+                val historyPaused = Settings.shared.pauseListenHistory
+                if (!historyPaused && !trackedHeardRecorded && playedMs >= 4_000L) {
                     trackedHeardRecorded = true
                     AiWaveEngine.sharedInstance?.recordTrackHeard(song)
                 }
@@ -848,7 +850,7 @@ class MusicService :
                             (effectiveDurationMs >= 20_000L && playedMs >= (effectiveDurationMs * 3L) / 4L) ||
                                 (effectiveDurationMs <= 0L && playedMs >= 90_000L)
                         )
-                if (!trackedCompletedRecorded && reachedCompletion) {
+                if (!historyPaused && !trackedCompletedRecorded && reachedCompletion) {
                     trackedCompletedRecorded = true
                     trackedFinalized = true
                     AiWaveEngine.sharedInstance?.recordTrackCompletion(song, completed = true)
@@ -860,7 +862,7 @@ class MusicService :
                             (effectiveDurationMs >= 30_000L && playedMs >= effectiveDurationMs / 2L) ||
                                 (effectiveDurationMs <= 0L && playedMs >= 45_000L)
                         )
-                if (!trackedLocalScrobbled && reachedScrobble) {
+                if (!historyPaused && !trackedLocalScrobbled && reachedScrobble) {
                     trackedLocalScrobbled = true
                     val artistStr = song.artists.joinToString(", ") { it.name }.trim()
                     if (artistStr.isNotBlank() && song.title.isNotBlank()) {

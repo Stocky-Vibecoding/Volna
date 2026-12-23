@@ -56,6 +56,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.metrolist.android.LocalPlaylistAdder
+import com.metrolist.android.custom.VolnaTrackShareHostState
+import com.metrolist.android.custom.VolnaTrackShareManager
 import com.metrolist.android.playback.AudioCacheManager
 import com.metrolist.android.playback.LocalPlayerConnection
 import com.metrolist.android.playback.SongDownloadManager
@@ -378,8 +380,20 @@ fun PlayerMenu(
                                                     onDismiss()
                                                 }
                                             },
-                                            onShare = playerViewModel::shareSong,
-                                            onAltShare = { playerViewModel.copySongLink() },
+                                            onShare = {
+                                                currentSong?.toSongItem()?.let { song ->
+                                                    VolnaTrackShareHostState.open(song)
+                                                } ?: playerViewModel.shareSong()
+                                            },
+                                            onAltShare = {
+                                                currentSong?.toSongItem()?.let { song ->
+                                                    VolnaTrackShareManager.copyToClipboard(
+                                                        context = context,
+                                                        label = "Ссылки на трек скопированы",
+                                                        text = VolnaTrackShareManager.buildMultiLinkText(song),
+                                                    )
+                                                } ?: playerViewModel.copySongLink()
+                                            },
                                         ),
                                 )
                             }

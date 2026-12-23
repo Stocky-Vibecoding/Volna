@@ -12,6 +12,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.metrolist.android.LocalMiniPlayerBottomInset
+import com.metrolist.android.custom.VolnaStatsScreen
 import com.metrolist.android.playback.LocalPlayerConnection
 import com.metrolist.android.ui.menu.AlbumMenu
 import com.metrolist.android.ui.menu.ArtistMenu
@@ -54,48 +55,12 @@ import org.koin.androidx.compose.koinViewModel
 @Composable
 fun StatsScreen(
     onNavigateBack: () -> Unit,
-    onOpenDetail: (detail: String, period: String, dateRange: StatisticsDateRange?, mode: StatisticsPeriodMode) -> Unit,
-    viewModel: StatsViewModel = koinViewModel(),
+    @Suppress("UNUSED_PARAMETER") onOpenDetail: (detail: String, period: String, dateRange: StatisticsDateRange?, mode: StatisticsPeriodMode) -> Unit,
+    @Suppress("UNUSED_PARAMETER") viewModel: StatsViewModel = koinViewModel(),
 ) {
-    val context = LocalContext.current
-    val shareLabel = stringResource(Res.string.share)
-    val uiState by viewModel.uiState.collectAsState()
-    val playItem = rememberStatisticsPlaybackAction()
-    val openItemMenu = rememberStatisticsItemMenu(uiState, viewModel)
-    StatisticsScreen(
-        exportLabel = shareLabel,
-        onExport = { shareImage(context, it, shareLabel) },
-        state =
-            StatisticsUiState(
-                period = uiState.period,
-                mode = uiState.mode,
-                dateRange = uiState.dateRange,
-                totalPlays = uiState.totalScrobbles,
-                totalTimeMs = uiState.totalTimeMs,
-                artistCount = uiState.artistCount,
-                albumCount = uiState.albumCount,
-                dailyStats = uiState.dailyStats,
-                hourlyStats = uiState.hourlyStats,
-                tracks = uiState.topSongs.mapIndexed { index, item -> item.toStatisticsItem(index) },
-                albums = uiState.topAlbums.mapIndexed { index, item -> item.toStatisticsItem(index) },
-                artists = uiState.topArtists.mapIndexed { index, item -> item.toStatisticsItem(index) },
-                isLoading = uiState.isLoading,
-                hasLoaded = uiState.hasLoaded,
-                errorMessage = if (uiState.loadFailed) stringResource(Res.string.statistics_load_failed) else null,
-            ),
-        onPeriodSelected = { viewModel.setPeriod(it) },
-        onDateRangeSelected = { viewModel.setPeriod(uiState.period, it) },
-        onRefresh = viewModel::refreshStats,
-        onModeSelected = viewModel::setMode,
-        onPlayAll = rememberStatisticsQueuePlayback(viewModel),
-        onOpenDetail = { detail ->
-            onOpenDetail(detail.name, uiState.period.name, uiState.dateRange, uiState.mode)
-        },
-        onItemClick = statisticsItemClick(playItem, openItemMenu),
-        onPlayItem = playItem,
-        onItemMenu = openItemMenu,
+    VolnaStatsScreen(
         onNavigateBack = onNavigateBack,
-        bottomContentPadding = LocalMiniPlayerBottomInset.current,
+        bottomPadding = LocalMiniPlayerBottomInset.current,
     )
 }
 

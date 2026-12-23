@@ -855,6 +855,32 @@ class CustomConfigStore(
         }
     }
 
+    /** Сбрасывает накопленный вес конкретного артиста в профиле вкуса Wave 2.0. */
+    fun resetArtistTasteWeight(artistKey: String) {
+        val norm = buildArtistKey(artistKey)
+        if (norm.isBlank()) return
+        update { cfg ->
+            if (norm !in cfg.localArtistStats && norm !in cfg.artistReputation) {
+                cfg
+            } else {
+                cfg.copy(
+                    localArtistStats = cfg.localArtistStats - norm,
+                    artistReputation = cfg.artistReputation - norm,
+                )
+            }
+        }
+    }
+
+    /** Полная очистка локальной статистики прослушиваний и весов вкуса (приватность). */
+    fun clearLocalTasteStats() {
+        update { cfg ->
+            cfg.copy(
+                localArtistStats = emptyMap(),
+                playedTrackTimestamps = emptyMap(),
+            )
+        }
+    }
+
     fun isTrackInRecentCooldown(
         artist: String,
         title: String,

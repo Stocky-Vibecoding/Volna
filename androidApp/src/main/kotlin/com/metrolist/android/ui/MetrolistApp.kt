@@ -166,6 +166,7 @@ import com.metrolist.android.custom.CustomMediaCacheManager
 import com.metrolist.android.custom.GeminiClient
 import com.metrolist.android.custom.TelegramSyncManager
 import com.metrolist.android.custom.VkMusicProvider
+import com.metrolist.android.custom.VolnaGlobalShareHost
 import com.metrolist.android.custom.VolnaGlobalUpdateHost
 import com.metrolist.android.custom.WaveHomeScreen
 import com.metrolist.android.custom.YandexMusicProvider
@@ -1743,6 +1744,7 @@ fun MetrolistApp(
 
                     BottomSheetMenu(state = menuState)
                     VolnaGlobalUpdateHost()
+                    VolnaGlobalShareHost()
 
                     if (isInPipMode) {
                         Box(
