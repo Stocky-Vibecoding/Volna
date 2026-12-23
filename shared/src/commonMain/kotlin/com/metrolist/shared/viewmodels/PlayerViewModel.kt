@@ -119,7 +119,17 @@ interface PlayerPlatformServices {
 
     fun shareText(text: String)
 
+    fun shareSong(song: SongItem) {
+        shareText(ShareUrls.song(song.id))
+    }
+
     fun copyText(text: String) {}
+
+    fun copySongLink(song: SongItem): String {
+        val url = ShareUrls.song(song.id)
+        copyText(url)
+        return url
+    }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -616,25 +626,19 @@ class PlayerViewModel(
 
     fun shareSong() {
         val song = _uiState.value.currentSong ?: return
-        platform.shareText(ShareUrls.song(song.id))
+        platform.shareSong(song.toSongItem())
     }
 
     fun shareSong(song: SongItem) {
-        platform.shareText(ShareUrls.song(song.id))
+        platform.shareSong(song)
     }
 
     fun copySongLink(): String? {
         val song = _uiState.value.currentSong ?: return null
-        return copySongLink(song.id)
+        return platform.copySongLink(song.toSongItem())
     }
 
-    fun copySongLink(song: SongItem): String = copySongLink(song.id)
-
-    private fun copySongLink(songId: String): String {
-        val url = ShareUrls.song(songId)
-        platform.copyText(url)
-        return url
-    }
+    fun copySongLink(song: SongItem): String = platform.copySongLink(song)
 
     fun toggleShuffle() {
         playerConnection.toggleShuffle()

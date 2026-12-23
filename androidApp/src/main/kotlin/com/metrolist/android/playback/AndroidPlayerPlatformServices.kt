@@ -7,8 +7,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import coil3.ImageLoader
+import com.metrolist.android.custom.VolnaTrackShareHostState
+import com.metrolist.android.custom.VolnaTrackShareManager
 import com.metrolist.android.ui.theme.PlayerColorExtractor
 import com.metrolist.android.utils.artworkUiVisible
+import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.ui.theme.DefaultThemeColor
 import com.metrolist.shared.viewmodels.PlayerArtworkColors
 import com.metrolist.shared.viewmodels.PlayerPlatformServices
@@ -50,8 +53,22 @@ class AndroidPlayerPlatformServices(
         context.startActivity(Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
+    override fun shareSong(song: SongItem) {
+        VolnaTrackShareHostState.open(song)
+    }
+
     override fun copyText(text: String) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         clipboard.setPrimaryClip(ClipData.newPlainText("Volna", text))
+    }
+
+    override fun copySongLink(song: SongItem): String {
+        val text = VolnaTrackShareManager.buildMultiLinkText(song)
+        VolnaTrackShareManager.copyToClipboard(
+            context = context,
+            label = "Ссылки на трек скопированы",
+            text = text,
+        )
+        return text
     }
 }

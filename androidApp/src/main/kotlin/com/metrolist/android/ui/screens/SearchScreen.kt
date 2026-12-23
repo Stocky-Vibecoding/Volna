@@ -803,23 +803,7 @@ fun SearchScreen(
             onPlayNext = { playerConnection?.addToQueue(song, playNext = true) },
             onAddToQueue = { playerConnection?.addToQueue(song) },
             onLike = { SongLikeState.toggleLike(song) },
-            onShare = {
-                val shareText =
-                    if (song.id.startsWith("ym_") || song.id.startsWith("vk_") || song.id.startsWith("dz_")) {
-                        val artist = song.artists.joinToString(", ") { it.name }.trim()
-                        if (artist.isNotBlank()) "$artist — ${song.title}" else song.title
-                    } else {
-                        ShareUrls.song(song.id)
-                    }
-                val shareIntent =
-                    Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, shareText)
-                    }
-                val chooser = Intent.createChooser(shareIntent, shareSongText)
-                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivitySafely(chooser)
-            },
+            onShare = { com.metrolist.android.custom.VolnaTrackShareHostState.open(song) },
             onGoToAlbum = song.album?.id?.let { albumId -> { navigator.navigate(Screen.Album(albumId)) } },
             onGoToArtist = { navigator.navigate(Screen.Artist(it)) },
         )

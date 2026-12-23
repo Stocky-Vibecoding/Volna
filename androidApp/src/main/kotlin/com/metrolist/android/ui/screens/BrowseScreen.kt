@@ -203,18 +203,7 @@ fun BrowseScreen(
             onPlayNext = { playerConnection?.addToQueue(song, playNext = true) },
             onAddToQueue = { playerConnection?.addToQueue(song) },
             onLike = { SongLikeState.toggleLike(song) },
-            onShare = {
-                val chooser =
-                    Intent
-                        .createChooser(
-                            Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, ShareUrls.song(song.id))
-                            },
-                            shareSongText,
-                        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                context.startActivitySafely(chooser)
-            },
+            onShare = { com.metrolist.android.custom.VolnaTrackShareHostState.open(song) },
             onGoToAlbum = { song.album?.id?.let(onNavigateToAlbum) },
             onGoToArtist = onNavigateToArtist,
         )

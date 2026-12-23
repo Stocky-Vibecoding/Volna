@@ -140,12 +140,7 @@ internal fun HomeItemMenu(
                     onPlayNext = { playerConnection?.addToQueue(song, playNext = true) },
                     onAddToQueue = { playerConnection?.addToQueue(song) },
                     onLike = { SongLikeState.toggleLike(song) },
-                    onShare = {
-                        share(
-                            ShareUrls.song(song.id),
-                            shareSongText,
-                        )
-                    },
+                    onShare = { com.metrolist.android.custom.VolnaTrackShareHostState.open(song) },
                     onGoToAlbum =
                         if (item is EpisodeItem) {
                             item.podcastId?.let { podcastId -> { onNavigateToPodcast(podcastId) } }
