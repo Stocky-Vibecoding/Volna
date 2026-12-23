@@ -1046,7 +1046,7 @@ fun WaveHomeScreen(
         // Если трек уже играет — не обрываем его: даём спокойно доиграть, а следующий трек сразу будет с новой волны.
         // Если плеер на паузе/пустой — подкидываем 1–2 подходящих трека мгновенно (только для нашей ИИ-волны).
         val instantSeed =
-            if (cfg.waveSource == WaveSource.GEMINI) {
+            if (cfg.effectiveWaveSource == WaveSource.GEMINI) {
                 aiWaveEngine.buildFilterMatchedStarter(excludeIds = excludeCurrent, limit = 2)
             } else {
                 emptyList()
@@ -1344,7 +1344,7 @@ fun WaveHomeScreen(
             return
         }
         val starter = aiWaveEngine.buildInstantStarterDetailed(excludeIds = excludeCurrent, limit = 40)
-        if (starter.songs.isEmpty() || (cfg.waveSource != WaveSource.GEMINI && !starter.isFromSavedWave)) {
+        if (starter.songs.isEmpty() || (cfg.effectiveWaveSource != WaveSource.GEMINI && !starter.isFromSavedWave)) {
             regenerateWave()
             return
         }
@@ -1803,7 +1803,60 @@ fun WaveHomeScreen(
 }
 
 @Composable
-private fun AppUpdateSheetContent(
+fun VolnaGlobalUpdateHost() {
+    val context = LocalContext.current
+    val availableUpdate by AppUpdateManager.availableUpdate.collectAsState()
+    val downloadProgress by AppUpdateManager.downloadProgress.collectAsState()
+    val downloadState by AppUpdateManager.downloadState.collectAsState()
+    val statusError by AppUpdateManager.statusError.collectAsState()
+    var showAutoSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(availableUpdate?.versionName) {
+        val upd = availableUpdate
+        if (upd != null && AppUpdateManager.shouldAutoPrompt(context, upd)) {
+            AppUpdateManager.markAutoPrompted(context, upd)
+            showAutoSheet = true
+        }
+    }
+
+    val upd = availableUpdate
+    if (showAutoSheet && upd != null) {
+        val sheetState =
+            rememberModalSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            )
+        AdaptiveModalBottomSheet(
+            onDismissRequest = { showAutoSheet = false },
+            sheetState = sheetState,
+        ) {
+            AppUpdateSheetContent(
+                update = upd,
+                downloadProgress = downloadProgress,
+                downloadState = downloadState,
+                statusError = statusError,
+                isApkReady = AppUpdateManager.isApkReady(context, upd),
+                onDownloadAndInstall = {
+                    AppUpdateManager.downloadAndInstallUpdate(context, upd) { err ->
+                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                    }
+                },
+                onCancelDownload = { AppUpdateManager.cancelDownload() },
+                onDownloadInBrowser = {
+                    showAutoSheet = false
+                    AppUpdateManager.openReleasePage(context, upd.apkDownloadUrl ?: upd.releaseUrl)
+                },
+                onOpenGitHub = {
+                    showAutoSheet = false
+                    AppUpdateManager.openReleasePage(context, upd.releaseUrl)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun AppUpdateSheetContent(
     update: AppUpdateInfo,
     downloadProgress: Float?,
     downloadState: AppUpdateDownloadState? = null,
@@ -2970,19 +3023,24 @@ private fun WaveFilterSheetContent(
     onCancelWarmup: () -> Unit,
 ) {
     fun waveStateSnapshot(c: CustomAppConfig): List<Any> =
-        when (c.waveSource) {
+        when (c.effectiveWaveSource) {
             WaveSource.GEMINI ->
-                listOf(c.waveSource, c.waveCharacter, c.waveEra, c.waveLanguage, c.waveMood)
+                listOf(c.effectiveWaveSource, c.waveCharacter, c.waveEra, c.waveLanguage, c.waveMood)
             WaveSource.YANDEX ->
-                listOf(c.waveSource, c.waveCharacter, WaveEra.ANY, c.waveLanguage, c.waveMood.toYandexMood())
+                listOf(c.effectiveWaveSource, c.waveCharacter, WaveEra.ANY, c.waveLanguage, c.waveMood.toYandexMood())
             WaveSource.VK, WaveSource.YOUTUBE ->
-                listOf(c.waveSource, WaveCharacter.DEFAULT, WaveEra.ANY, WaveLanguage.ANY, WaveMood.ANY)
+                listOf(c.effectiveWaveSource, WaveCharacter.DEFAULT, WaveEra.ANY, WaveLanguage.ANY, WaveMood.ANY)
         }
 
+    val activeSource = config.effectiveWaveSource
+    val visibleSources =
+        remember(config.geminiApiKey) {
+            WaveSource.entries.filter { it != WaveSource.GEMINI || config.geminiApiKey.isNotBlank() }
+        }
     val initialSnapshot = remember { waveStateSnapshot(config) }
     val hasChanges = waveStateSnapshot(config) != initialSnapshot
     val hasActiveFilters =
-        when (config.waveSource) {
+        when (activeSource) {
             WaveSource.GEMINI ->
                 config.waveCharacter != WaveCharacter.DEFAULT ||
                     config.waveEra != WaveEra.ANY ||
@@ -2996,19 +3054,19 @@ private fun WaveFilterSheetContent(
         }
 
     val sourceHint =
-        when (config.waveSource) {
+        when (activeSource) {
             WaveSource.GEMINI -> null
             WaveSource.YANDEX ->
                 when {
                     config.yandexToken.isBlank() ->
-                        "Без аккаунта Яндекса — волна строится по каталогу и графу Яндекса от твоих лайков, звук идёт через VK/YouTube"
+                        "Без аккаунта Яндекса — волна строится по каталогу и графу Яндекса от твоих лайков, звук идёт через VK/YouTube/SoundCloud"
                     yandexPlusStatus == YandexPlusStatus.NO_PLUS ->
                         "Аккаунт Яндекса без Плюса — рекомендации Яндекса + твои лайки, звук идёт через VK/YouTube"
                     else ->
-                        "Нативная волна Яндекса (сессионный ротор + твои локальные лайки) без цензуры и ИИ-треков"
+                        "Нативная волна Яндекса (сессионный ротор + твои локальные лайки) без цензуры F_ckCensor и ИИ-треков"
                 }
             WaveSource.VK -> "Рекомендации ВКонтакте по твоим свежим лайкам — без ИИ-треков и лишних подмешиваний"
-            WaveSource.YOUTUBE -> "Радио YouTube Music по твоим свежим лайкам — без ИИ-треков и лишних подмешиваний"
+            WaveSource.YOUTUBE -> "Радио YouTube Music по твоим свежим лайкам — при потере VPN автоматически подхватывает Яндекс/VK"
         }
 
     val eraHint =
@@ -3042,12 +3100,12 @@ private fun WaveFilterSheetContent(
 
         FilterGroupTitle("Источник волны")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            WaveSource.entries.forEach { source ->
+            visibleSources.forEach { source ->
                 FilterChip(
-                    selected = config.waveSource == source,
+                    selected = activeSource == source,
                     onClick = {
                         onUpdate { prev ->
-                            val sourceChanged = prev.waveSource != source
+                            val sourceChanged = prev.effectiveWaveSource != source
                             prev.copy(
                                 waveSource = source,
                                 waveMood = if (source == WaveSource.YANDEX) prev.waveMood.toYandexMood() else prev.waveMood,
@@ -3067,7 +3125,7 @@ private fun WaveFilterSheetContent(
             )
         }
 
-        if (config.waveSource == WaveSource.GEMINI || config.waveSource == WaveSource.YANDEX) {
+        if (activeSource == WaveSource.GEMINI || activeSource == WaveSource.YANDEX) {
             FilterGroupTitle("Характер")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 WaveCharacter.entries.forEach { item ->
@@ -3080,7 +3138,7 @@ private fun WaveFilterSheetContent(
             }
         }
 
-        if (config.waveSource == WaveSource.GEMINI) {
+        if (activeSource == WaveSource.GEMINI) {
             FilterGroupTitle("Эпоха")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 WaveEra.entries.forEach { item ->
@@ -3100,7 +3158,7 @@ private fun WaveFilterSheetContent(
             }
         }
 
-        if (config.waveSource == WaveSource.GEMINI || config.waveSource == WaveSource.YANDEX) {
+        if (activeSource == WaveSource.GEMINI || activeSource == WaveSource.YANDEX) {
             FilterGroupTitle("Язык")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 WaveLanguage.entries.forEach { item ->
@@ -3113,7 +3171,7 @@ private fun WaveFilterSheetContent(
             }
 
             FilterGroupTitle("Настроение")
-            val isYandexWave = config.waveSource == WaveSource.YANDEX
+            val isYandexWave = activeSource == WaveSource.YANDEX
             val moodItems = if (isYandexWave) WaveMood.YANDEX_MOODS else WaveMood.entries
             val activeMood = if (isYandexWave) config.waveMood.toYandexMood() else config.waveMood
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -3439,6 +3497,7 @@ fun CustomEngineSettingsContent(
     val updateDownloadProgress by AppUpdateManager.downloadProgress.collectAsState()
     val updateDownloadState by AppUpdateManager.downloadState.collectAsState()
     val updateStatusError by AppUpdateManager.statusError.collectAsState()
+    val communityStats by CommunityListsManager.stats.collectAsState()
     val catalogProvider = remember(configStore) { CustomCatalogProvider(configStore) }
 
     var autoBackups by remember { mutableStateOf<List<AutoBackupInfo>>(emptyList()) }
@@ -3890,7 +3949,7 @@ fun CustomEngineSettingsContent(
                         customSwitchItem(
                             icon = MetrolistIcons.Outlined.Security,
                             title = "Антицензура РФ → VK",
-                            description = "Удалённые, обрезанные и запиканные треки подтягиваются из VK",
+                            description = "База F_ckCensor + проверка Яндекса: запиканные и удалённые треки идут через VK или оригинал",
                             checked = cfg.preferVkForExplicit,
                             onCheckedChange = { v -> configStore.update { it.copy(preferVkForExplicit = v) } },
                         ),
@@ -3963,20 +4022,22 @@ fun CustomEngineSettingsContent(
                             },
                         ),
                     )
-                    add(
-                        Material3SettingsItem(
-                            icon = MetrolistIcons.Outlined.MusicNote,
-                            title = { Text("Размер ИИ-плейлиста") },
-                            description = { Text("Нажми, чтобы сменить объём подборок из поиска") },
-                            trailingContent = { ValuePillBadge("${cfg.aiPlaylistSize} треков") },
-                            onClick = {
-                                val sizes = listOf(10, 25, 50, 100)
-                                val idx = sizes.indexOf(cfg.aiPlaylistSize)
-                                val next = sizes[(idx + 1) % sizes.size]
-                                configStore.update { it.copy(aiPlaylistSize = next) }
-                            },
-                        ),
-                    )
+                    if (cfg.geminiApiKey.isNotBlank()) {
+                        add(
+                            Material3SettingsItem(
+                                icon = MetrolistIcons.Outlined.MusicNote,
+                                title = { Text("Размер ИИ-плейлиста") },
+                                description = { Text("Нажми, чтобы сменить объём подборок из поиска") },
+                                trailingContent = { ValuePillBadge("${cfg.aiPlaylistSize} треков") },
+                                onClick = {
+                                    val sizes = listOf(10, 25, 50, 100)
+                                    val idx = sizes.indexOf(cfg.aiPlaylistSize)
+                                    val next = sizes[(idx + 1) % sizes.size]
+                                    configStore.update { it.copy(aiPlaylistSize = next) }
+                                },
+                            ),
+                        )
+                    }
                     add(
                         customSwitchItem(
                             icon = MetrolistIcons.Outlined.PlayArrow,
@@ -3996,6 +4057,31 @@ fun CustomEngineSettingsContent(
             title = "Память вкуса и диагностика",
             items =
                 buildList {
+                    add(
+                        Material3SettingsItem(
+                            icon = MetrolistIcons.Outlined.Security,
+                            title = { Text("Базы F_ckCensor и ИИ-блоклист") },
+                            description = {
+                                Text(
+                                    if (communityStats.fkCensorTracksCount > 0 || communityStats.aiSlopArtistsCount > 0) {
+                                        "F_ckCensor: ${communityStats.fkCensorTracksCount} треков • ИИ-артистов: ${communityStats.aiSlopArtistsCount}"
+                                    } else {
+                                        "Автообновление баз антицензуры и фильтра ИИ-треков"
+                                    },
+                                )
+                            },
+                            trailingContent = {
+                                ValuePillBadge(if (communityStats.isRefreshing) "Обновл…" else "Обновить")
+                            },
+                            enabled = !communityStats.isRefreshing,
+                            onClick = {
+                                CommunityListsManager.refreshAsync(force = true) { st ->
+                                    statusMessage =
+                                        "Базы обновлены: F_ckCensor ${st.fkCensorTracksCount}, ИИ-артистов ${st.aiSlopArtistsCount}"
+                                }
+                            },
+                        ),
+                    )
                     add(
                         Material3SettingsItem(
                             icon = MetrolistIcons.Outlined.Info,

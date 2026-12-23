@@ -971,7 +971,13 @@ class YandexMusicProvider(
             )
         }
 
-        val censorshipReason = detectCensorshipReason(best, reference)
+        val fkCensored = !skipHeuristicCensorship && CommunityListsManager.isTrackCensored(best.id, best.artist, best.title)
+        val censorshipReason =
+            if (fkCensored) {
+                "F_ckCensor → VK/оригинал"
+            } else {
+                detectCensorshipReason(best, reference)
+            }
         if (censorshipReason != null && !skipHeuristicCensorship) {
             Log.d(TAG, "Yandex track flagged censored ($censorshipReason): ${best.artist} - ${best.title}")
             return YandexResolveOutcome(
@@ -1451,6 +1457,98 @@ class YandexMusicProvider(
             null
         }
 
+    /**
+     * Загружает синхронизированный текст (LRC, при отсутствии — обычный TEXT) из Яндекс.Музыки
+     * через официальный подписанный эндпоинт `/tracks/{id}/lyrics` (HMAC-SHA256).
+     */
+    suspend fun fetchLyrics(
+        trackId: String?,
+        artist: String,
+        title: String,
+    ): String? {
+        val token = sanitizeToken(configStore.current.yandexToken)
+        if (token.isBlank()) return null
+
+        val resolvedId =
+            trackId
+                ?.trim()
+                ?.removePrefix("ym_")
+                ?.substringBefore(':')
+                ?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+                ?: run {
+                    val cleanArtist = TrackMatcher.cleanSearchTerm(artist)
+                    val cleanTitle = TrackMatcher.cleanSearchTerm(title)
+                    val q = listOf(cleanArtist, cleanTitle).filter { it.isNotBlank() }.joinToString(" ").trim()
+                    if (q.length < 2) return null
+                    val found = searchTracks(token, q, timeoutMs = 4_000)
+                    val ref =
+                        TrackReference(
+                            title = cleanTitle,
+                            artist = cleanArtist,
+                            durationSec = null,
+                            isExplicit = false,
+                            fromDeezer = false,
+                        )
+                    pickBestMatch(found, ref)?.id
+                }
+                ?: return null
+
+        for (format in listOf("LRC", "TEXT")) {
+            val text = fetchLyricsByTrackId(token, resolvedId, format)
+            if (!text.isNullOrBlank()) return text
+        }
+        return null
+    }
+
+    private suspend fun fetchLyricsByTrackId(
+        token: String,
+        trackId: String,
+        format: String,
+    ): String? =
+        try {
+            val timestamp = System.currentTimeMillis() / 1_000L
+            val sign = computeLyricsSign(trackId, timestamp)
+            val url =
+                "$API_BASE/tracks/$trackId/lyrics?format=$format&timeStamp=$timestamp&sign=${CustomHttp.urlEncode(sign)}"
+            val resp = CustomHttp.get(url, headers = authHeaders(token), timeoutMs = 5_000)
+            if (!resp.isSuccess || resp.body.isBlank()) {
+                null
+            } else {
+                val downloadUrl =
+                    JSONObject(resp.body)
+                        .optJSONObject("result")
+                        ?.optString("downloadUrl")
+                        ?.trim()
+                        .orEmpty()
+                if (downloadUrl.isBlank()) {
+                    null
+                } else {
+                    val lrcResp =
+                        CustomHttp.get(
+                            url = downloadUrl,
+                            headers = mapOf("User-Agent" to CLIENT_USER_AGENT),
+                            timeoutMs = 5_000,
+                        )
+                    lrcResp.body.takeIf { lrcResp.isSuccess && it.trim().length >= 16 }?.trim()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Exception) {
+            Log.d(TAG, "Yandex lyrics ($format) failed for $trackId: ${err.message}")
+            null
+        }
+
+    private fun computeLyricsSign(
+        trackId: String,
+        timestampSec: Long,
+    ): String {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(LYRICS_SIGN_KEY.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        val digest = mac.doFinal("$trackId$timestampSec".toByteArray(Charsets.UTF_8))
+        return android.util.Base64.encodeToString(digest, android.util.Base64.NO_WRAP)
+    }
+
     private fun parseDownloadMeta(body: String): DownloadMeta? {
         val trimmed = body.trim()
         if (trimmed.startsWith("{")) {
@@ -1503,6 +1601,7 @@ class YandexMusicProvider(
         private const val TAG = "YandexProvider"
         private const val API_BASE = "https://api.music.yandex.net"
         private const val SIGN_SALT = "XGRlBW9FXlekgbPrRHuSiA"
+        private const val LYRICS_SIGN_KEY = "p93jhgh689SBReK6ghtw62"
         private const val CLIENT_USER_AGENT = "Yandex-Music-API"
         private const val CENSORED_DURATION_CUT_SEC = 4L
 

@@ -59,7 +59,9 @@ object AppUpdateManager {
     private const val REPO_WEB_LATEST_URL = "https://github.com/Stocky-Vibecoding/Volna/releases/latest"
     private const val REPO_DOWNLOAD_PREFIX = "https://github.com/Stocky-Vibecoding/Volna/releases/download/"
     const val REPO_RELEASES_PAGE_URL = "https://github.com/Stocky-Vibecoding/Volna/releases"
-    private const val AUTO_CHECK_INTERVAL_MS = 2L * 60L * 60L * 1_000L
+    private const val AUTO_CHECK_INTERVAL_MS = 45L * 60L * 1_000L
+    private const val UPDATE_PREFS_NAME = "volna_app_update_prefs"
+    private const val KEY_LAST_PROMPTED_VERSION = "last_prompted_version"
     private const val MAX_DOWNLOAD_ATTEMPTS = 4
     private const val MIN_VALID_APK_BYTES = 1_000_000L
 
@@ -155,6 +157,30 @@ object AppUpdateManager {
                 _isChecking.value = false
             }
         }
+    }
+
+    fun shouldAutoPrompt(
+        context: Context,
+        update: AppUpdateInfo,
+    ): Boolean {
+        val version = normalizeVersion(update.versionName)
+        if (version.isBlank()) return false
+        val prefs = context.applicationContext.getSharedPreferences(UPDATE_PREFS_NAME, Context.MODE_PRIVATE)
+        val prompted = prefs.getString(KEY_LAST_PROMPTED_VERSION, null).orEmpty()
+        return prompted != version
+    }
+
+    fun markAutoPrompted(
+        context: Context,
+        update: AppUpdateInfo,
+    ) {
+        val version = normalizeVersion(update.versionName)
+        if (version.isBlank()) return
+        context.applicationContext
+            .getSharedPreferences(UPDATE_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LAST_PROMPTED_VERSION, version)
+            .apply()
     }
 
     fun openReleasePage(

@@ -34,7 +34,7 @@ fun rememberMetrolistSettingsRegistry(
         builder.customPage(
             id = SettingsPageId.VOLNA_SERVICES,
             title = "Сервисы и бэкап",
-            subtitle = "Яндекс.Музыка, VK, Gemini, Telegram-синк, .json и импорт лайков",
+            subtitle = "Яндекс.Музыка, VK, Gemini, Telegram-синк, .json и обновления",
             icon = MetrolistIcons.Outlined.CloudUpload,
             tone = SettingsTone.PURPLE,
             searchTerms =
@@ -51,6 +51,7 @@ fun rememberMetrolistSettingsRegistry(
                     "Импорт",
                     "Токен",
                     "Синхронизация",
+                    "Обновления",
                 ),
         )
     }
@@ -59,7 +60,7 @@ fun rememberMetrolistSettingsRegistry(
         builder.customPage(
             id = SettingsPageId.VOLNA_WAVE_AUDIO,
             title = "Движок Волны и звук",
-            subtitle = "Гибридный резолвер, антицензура РФ → VK, кроссфейд, нормализация и маскот",
+            subtitle = "Гибридный резолвер, антицензура F_ckCensor/VK, кроссфейд, нормализация и маскот",
             icon = MetrolistIcons.Outlined.AutoAwesome,
             tone = SettingsTone.BLUE,
             searchTerms =
@@ -67,6 +68,7 @@ fun rememberMetrolistSettingsRegistry(
                     "Волна",
                     "Резолвер",
                     "Антицензура",
+                    "F_ckCensor",
                     "Нормализация",
                     "Кроссфейд",
                     "Маскот",
@@ -80,7 +82,7 @@ fun rememberMetrolistSettingsRegistry(
         builder.customPage(
             id = SettingsPageId.VOLNA_TASTE_FILTERS,
             title = "Память вкуса и диагностика",
-            subtitle = "Лог резолвера, дизлайки, ЧС VK, скрытые артисты и ручные источники",
+            subtitle = "Базы F_ckCensor и ИИ-блоклист, лог резолвера, дизлайки и ЧС",
             icon = MetrolistIcons.Outlined.Block,
             tone = SettingsTone.CYAN,
             searchTerms =
@@ -92,6 +94,8 @@ fun rememberMetrolistSettingsRegistry(
                     "Источники",
                     "Вкус",
                     "Диагностика",
+                    "F_ckCensor",
+                    "ИИ",
                 ),
         )
     }

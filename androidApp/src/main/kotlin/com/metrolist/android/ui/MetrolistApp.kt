@@ -158,11 +158,15 @@ import com.metrolist.android.LocalPlaylistAdder
 import com.metrolist.android.LocalStartupPresentation
 import com.metrolist.android.MainActivity
 import com.metrolist.android.custom.AiWaveEngine
+import com.metrolist.android.custom.AppUpdateManager
+import com.metrolist.android.custom.CommunityListsManager
 import com.metrolist.android.custom.CustomConfigStore
+import com.metrolist.android.custom.CustomHttp
 import com.metrolist.android.custom.CustomMediaCacheManager
 import com.metrolist.android.custom.GeminiClient
 import com.metrolist.android.custom.TelegramSyncManager
 import com.metrolist.android.custom.VkMusicProvider
+import com.metrolist.android.custom.VolnaGlobalUpdateHost
 import com.metrolist.android.custom.WaveHomeScreen
 import com.metrolist.android.custom.YandexMusicProvider
 import com.metrolist.android.extensions.findActivity
@@ -228,6 +232,7 @@ import com.metrolist.shared.constants.ModernMiniPlayerBottomSpacing
 import com.metrolist.shared.constants.WideNavigationRailCollapsedWidth
 import com.metrolist.shared.constants.modernMiniPlayerHeight
 import com.metrolist.shared.db.MusicDatabase
+import com.metrolist.shared.db.entities.KIND_CACHE
 import com.metrolist.shared.db.entities.KIND_DOWNLOAD
 import com.metrolist.shared.db.entities.toSongItem
 import com.metrolist.shared.db.isHistoryPlaylistId
@@ -342,6 +347,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -416,8 +422,24 @@ fun MetrolistApp(
                 runCatching { UploadNotificationState.refreshOnAppOpen(GlobalYouTubeRepository.instance) }
             }
         }
-        kotlinx.coroutines.delay(3_500L)
-        com.metrolist.android.custom.AppUpdateManager.checkForUpdates(force = false)
+        delay(2_500L)
+        AppUpdateManager.checkForUpdates(force = false)
+    }
+
+    LifecycleResumeEffect(Unit) {
+        AppUpdateManager.checkForUpdates(force = false)
+        CommunityListsManager.refreshAsync(force = false)
+        onPauseOrDispose { }
+    }
+
+    LaunchedEffect(playbackNetworkState.connected, playbackNetworkState.scope) {
+        if (playbackNetworkState.connected) {
+            // При смене сети (вкл/выкл VPN или Wi-Fi <-> мобилка) сбрасываем паузу зарубежных хостов и проверяем обновления
+            CustomHttp.resetHostCooldowns()
+            delay(1_500L)
+            AppUpdateManager.checkForUpdates(force = false)
+            CommunityListsManager.refreshAsync(force = false)
+        }
     }
 
     val systemJvmLocale = AppLocale.systemLocale(context)
@@ -544,7 +566,7 @@ fun MetrolistApp(
         val database: MusicDatabase = koinInject()
 
         LaunchedEffect(database) {
-            database.dao().mostPlayedSongs(0L, limit = 30).collectLatest { entities ->
+            database.dao().mostPlayedSongs(0L, limit = 100).collectLatest { entities ->
                 val played = BlockedContent.filterSongs(entities.map { it.toSongItem() })
                 val resolved =
                     played.ifEmpty {
@@ -554,20 +576,36 @@ fun MetrolistApp(
                                 .events()
                                 .first()
                                 .distinctBy { it.song.id }
-                                .take(30)
+                                .take(100)
                                 .map { it.song.toSongItem() }
                         BlockedContent.filterSongs(recent)
                     }
                 CustomLibraryPreviewBridge.topSongs = resolved
             }
         }
-        LaunchedEffect(Unit) {
-            CustomMediaCacheManager.stats.collect {
-                val songs =
+        LaunchedEffect(database) {
+            combine(
+                database.dao().cachedAudioByKind(KIND_CACHE),
+                CustomMediaCacheManager.stats,
+            ) { roomCached, _ -> roomCached }.collectLatest { roomCached ->
+                val merged =
                     withContext(Dispatchers.IO) {
-                        BlockedContent.filterSongs(CustomMediaCacheManager.getOfflineCachedSongs(limit = 30))
+                        val storedById =
+                            if (roomCached.isNotEmpty()) {
+                                database.dao().getSongsByIds(roomCached.map { it.songId }).associateBy { it.id }
+                            } else {
+                                emptyMap()
+                            }
+                        val roomSongs =
+                            BlockedContent.filterSongs(
+                                roomCached.map { entry -> entry.toSongItem(storedById[entry.songId]) },
+                            )
+                        val customSongs =
+                            BlockedContent.filterSongs(CustomMediaCacheManager.getOfflineCachedSongs(limit = 500))
+                        val seenIds = roomSongs.mapTo(HashSet()) { it.id }
+                        roomSongs + customSongs.filter { seenIds.add(it.id) }
                     }
-                CustomLibraryPreviewBridge.cachedSongs = songs
+                CustomLibraryPreviewBridge.cachedSongs = merged
             }
         }
 
@@ -1704,6 +1742,7 @@ fun MetrolistApp(
                     }
 
                     BottomSheetMenu(state = menuState)
+                    VolnaGlobalUpdateHost()
 
                     if (isInPipMode) {
                         Box(

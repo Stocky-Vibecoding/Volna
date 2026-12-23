@@ -11,6 +11,7 @@ import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.isLive
 import com.metrolist.shared.model.isPodcast
 import com.metrolist.shared.playback.PlaybackFailureCategory
+import com.metrolist.shared.settings.AiSlopBlocklist
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.youtube.playback.PlaybackNetworkState
 import com.metrolist.shared.youtube.playback.PlaybackResource
@@ -1591,84 +1592,6 @@ object LocalCensorshipAdvisor {
         )
 
     /**
-     * Известные ИИ-артисты / нейро-проекты и маркеры сгенерированных нейросетью треков,
-     * чтобы отсеивать ИИ-дичь из «Моей волны», каталогов и рекомендаций полностью офлайн.
-     */
-    private val aiSlopArtists =
-        setOf(
-            "the velvet sundown",
-            "velvet sundown",
-            "breaking rust",
-            "aventhis",
-            "xania monet",
-            "solomon ray",
-            "havoc ai",
-            "vadim t",
-            "suno ai",
-            "udio ai",
-            "ai music",
-            "нейросеть",
-            "нейрокавер",
-            "нейрошансон",
-            "нейрофонк",
-            "нейрорэп",
-            "нейророк",
-            "нейропоп",
-            "нейромузыка",
-            "нейрозвук",
-            "нейрохит",
-            "нейротрек",
-            "ии музыка",
-            "ии кавер",
-            "ии трек",
-            "кавер нейросети",
-            "neural music",
-            "neural cover",
-        )
-
-    private val aiSlopSubstrings =
-        listOf(
-            "нейросеть",
-            "нейросети",
-            "нейрокавер",
-            "нейрошансон",
-            "нейрофонк",
-            "нейрорэп",
-            "нейророк",
-            "нейропоп",
-            "нейромузыка",
-            "нейрохит",
-            "нейротрек",
-            "нейрозвук",
-            "ии кавер",
-            "ии-кавер",
-            "ии музыка",
-            "ии-музыка",
-            "ии трек",
-            "ии-трек",
-            "искусственный интеллект",
-            "ai cover",
-            "ai-cover",
-            "ai generated",
-            "ai-generated",
-            "ai music",
-            "ai song",
-            "ai remix",
-            "ai version",
-            "ai voice",
-            "suno ai",
-            "suno.com",
-            "made with suno",
-            "udio ai",
-            "udio.com",
-            "made with udio",
-            "chatgpt",
-        )
-
-    private val aiSlopTagRegex =
-        Regex("""[\(\[\{]\s*(ai|ии|suno|udio|нейро)\s*[\)\]\}]|(?<![a-zа-яё0-9])(suno|udio)(?![a-zа-яё0-9])""")
-
-    /**
      * Русскоязычные артисты с латинским написанием (чтобы не улетали в зарубежный YTM-каскад,
      * а сначала искались в Я.Музыке 320 kbps).
      */
@@ -1924,13 +1847,7 @@ object LocalCensorshipAdvisor {
     fun isAiSlopTrack(
         artist: String,
         title: String,
-    ): Boolean {
-        if (artist.isNotBlank() && matchesArtistSet(artist, aiSlopArtists)) return true
-        val combined = "$artist $title".lowercase()
-        if (combined.isBlank()) return false
-        if (aiSlopSubstrings.any { combined.contains(it) }) return true
-        return aiSlopTagRegex.containsMatchIn(combined)
-    }
+    ): Boolean = AiSlopBlocklist.isTrackAiSlop(artist, title)
 }
 
 object ResolverDiagnostics {
@@ -2026,9 +1943,10 @@ object ResolverDiagnostics {
             qualityByVideo[videoId]?.let { cached ->
                 if (clientName == "yandex" && cached.startsWith("Я.Музыка")) return cached
                 if (clientName == "vk" && cached.startsWith("VK")) return cached
+                if (clientName == "fkcensor" && cached.startsWith("FC")) return cached
                 if (clientName == "soundcloud" && cached.startsWith("SC")) return cached
                 if (clientName == "telegram" && cached.startsWith("TG")) return cached
-                if (clientName != "yandex" && clientName != "vk" && clientName != "soundcloud" && clientName != "telegram" && cached.startsWith("YTM")) return cached
+                if (clientName != "yandex" && clientName != "vk" && clientName != "fkcensor" && clientName != "soundcloud" && clientName != "telegram" && cached.startsWith("YTM")) return cached
             }
         }
         return formatQualityBadge(clientName = clientName, bitrate = bitrate, mimeType = mimeType)
@@ -2049,6 +1967,7 @@ object ResolverDiagnostics {
                 val base = if (isHls || mimeType?.contains("mpegURL", ignoreCase = true) == true) "VK • HLS" else "VK • MP3"
                 if (!variantTag.isNullOrBlank()) "$base $variantTag" else base
             }
+            "fkcensor" -> "FC • MP3"
             "soundcloud" -> {
                 val base = if (isHls || mimeType?.contains("mpegURL", ignoreCase = true) == true) "SC • HLS" else "SC • MP3"
                 if (!variantTag.isNullOrBlank()) "$base $variantTag" else base
@@ -2290,10 +2209,14 @@ class HybridStreamResolver(
                 TrackSourcePreference.AUTO
             }
 
+        val foreignNetworkDown =
+            CustomHttp.isForeignNetworkDegraded() &&
+                (cfg.yandexToken.isNotBlank() || cfg.vkToken.isNotBlank())
         val isForeignAuto =
             song != null &&
                 manualPref == TrackSourcePreference.AUTO &&
                 cfg.hybridResolverEnabled &&
+                !foreignNetworkDown &&
                 !videoId.startsWith("ym_") &&
                 !videoId.startsWith("vk_") &&
                 !LocalCensorshipAdvisor.isRussianTrack(artist, title) &&
@@ -2793,17 +2716,29 @@ class HybridStreamResolver(
         }
 
         val diskBinding = TrackBindingCache.get(videoId, artist, title)
+        val knownYandexId =
+            videoId.takeIf { it.startsWith("ym_") && !it.startsWith("ym_alb_") }?.removePrefix("ym_")
+                ?: diskBinding?.yandexId
         val isManualCustom = manualPref == TrackSourcePreference.YANDEX || manualPref == TrackSourcePreference.VK
         val isRuTrack = LocalCensorshipAdvisor.isRussianTrack(artist, title)
         val cachedCensored = configStore.getCachedCensorship(artist, title) == true
+        val fkCensorHit =
+            manualPref == TrackSourcePreference.AUTO &&
+                cfg.preferVkForExplicit &&
+                CommunityListsManager.isTrackCensored(knownYandexId, artist, title)
         val alreadyKnownCensored =
             manualPref == TrackSourcePreference.AUTO &&
                 cfg.preferVkForExplicit &&
-                cfg.vkToken.isNotBlank() &&
                 (
-                    cachedCensored ||
-                        configStore.isArtistLearnedCensored(artist) ||
-                        LocalCensorshipAdvisor.isLikelyCensoredOnYandex(artist, title)
+                    fkCensorHit ||
+                        (
+                            cfg.vkToken.isNotBlank() &&
+                                (
+                                    cachedCensored ||
+                                        configStore.isArtistLearnedCensored(artist) ||
+                                        LocalCensorshipAdvisor.isLikelyCensoredOnYandex(artist, title)
+                                )
+                        )
                 )
 
         // Пропускаем блокирующий Deezer, только если реальный эталон Deezer уже кэширован или проверка цензуры не требуется
@@ -2901,7 +2836,13 @@ class HybridStreamResolver(
                 forcedOrder != null -> forcedOrder to (forcedReason ?: "каскад")
                 manualPref == TrackSourcePreference.YANDEX -> listOf("yandex") to "ручной выбор"
                 manualPref == TrackSourcePreference.VK -> listOf("vk") to "ручной выбор"
-                localCensored -> listOf("vk", "yandex") to "антицензура РФ → VK"
+                fkCensorHit ->
+                    if (cfg.vkToken.isNotBlank()) {
+                        listOf("vk", "fkcensor", "yandex") to "F_ckCensor → VK/оригинал"
+                    } else {
+                        listOf("fkcensor", "yandex") to "F_ckCensor оригинал"
+                    }
+                localCensored -> listOf("vk", "fkcensor", "yandex") to "антицензура РФ → VK"
                 videoId.startsWith("vk_") && isRuTrack && cfg.yandexToken.isNotBlank() ->
                     listOf("yandex", "vk") to "приоритет Я.Музыка"
                 videoId.startsWith("vk_") -> listOf("vk", "yandex") to "каталог VK"
@@ -2936,7 +2877,9 @@ class HybridStreamResolver(
                         val directYmId =
                             videoId.takeIf { it.startsWith("ym_") && !it.startsWith("ym_alb_") }?.removePrefix("ym_")
                                 ?: diskBinding?.yandexId
-                        val allowCensored = isManualCustom || yandexCensorshipDetected || cfg.vkToken.isBlank() || !cfg.preferVkForExplicit
+                        val hasAnyAntiCensorTarget =
+                            cfg.vkToken.isNotBlank() || CommunityListsManager.stats.value.fkCensorAudioCount > 0
+                        val allowCensored = isManualCustom || yandexCensorshipDetected || !cfg.preferVkForExplicit || !hasAnyAntiCensorTarget
                         if (directYmId != null && allowCensored && !localCensored && !isManualCustom && !yandexCensorshipDetected && !cachedCensored) {
                             resolved =
                                 yandexProvider.resolveDirectById(
@@ -2952,13 +2895,17 @@ class HybridStreamResolver(
                                     directTrackId = directYmId,
                                     allowSuspectedCensored = allowCensored,
                                 )
-                            if (outcome.censorshipDetected && !allowCensored && cfg.vkToken.isNotBlank()) {
+                            if (outcome.censorshipDetected && !allowCensored) {
                                 yandexCensorshipDetected = true
                                 deferredYandexTrackId = outcome.trackId
                                 configStore.putCachedCensorship(artist, title, true)
-                                currentReason = outcome.censorshipReason ?: "цензура в Я.Музыке → VK"
-                                if ("vk" !in orderQueue.subList(idx, orderQueue.size)) {
-                                    orderQueue.add(idx, "vk")
+                                currentReason = outcome.censorshipReason ?: "цензура в Я.Музыке → VK/оригинал"
+                                var insertPos = idx
+                                if (cfg.vkToken.isNotBlank() && "vk" !in orderQueue.subList(idx, orderQueue.size)) {
+                                    orderQueue.add(insertPos++, "vk")
+                                }
+                                if ("fkcensor" !in orderQueue.subList(idx, orderQueue.size)) {
+                                    orderQueue.add(insertPos++, "fkcensor")
                                 }
                                 if ("yandex" !in orderQueue.subList(idx, orderQueue.size)) {
                                     orderQueue.add("yandex")
@@ -2966,6 +2913,28 @@ class HybridStreamResolver(
                                 break
                             }
                             resolved = outcome.stream
+                        }
+                    }
+
+                    "fkcensor" -> {
+                        val candidateYmId = deferredYandexTrackId ?: knownYandexId
+                        val urls = CommunityListsManager.getDirectAudioUrls(candidateYmId, artist, title)
+                        for (directUrl in urls) {
+                            if (CustomHttp.headOk(directUrl, timeoutMs = 4_500)) {
+                                resolved =
+                                    ResolvedCustomStream(
+                                        url = directUrl,
+                                        headers = emptyMap(),
+                                        mimeType = "audio/mpeg",
+                                        bitrate = 320_000,
+                                        durationSec = reference.durationSec ?: song.duration,
+                                        clientName = "fkcensor",
+                                        isHls = false,
+                                        sourceTrackId = candidateYmId,
+                                        coverUrl = diskBinding?.hdCoverUrl ?: reference.coverXlUrl,
+                                    )
+                                break
+                            }
                         }
                     }
 

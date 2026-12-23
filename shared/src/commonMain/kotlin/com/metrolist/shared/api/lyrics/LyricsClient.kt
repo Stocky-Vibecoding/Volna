@@ -36,6 +36,18 @@ interface LyricsFetcher {
     ): List<LyricsWithProvider> = listOfNotNull(getLyrics(title, artist, duration, album, videoId, provider, isVideoContext))
 }
 
+/**
+ * Мост для платформенных источников текстов Volna (нецензурные `.lrc` из F_ckCensor
+ * и синхронизированные тексты Яндекс.Музыки).
+ */
+object ExternalLyricsBridge {
+    @kotlin.concurrent.Volatile
+    var primaryFetcher: (suspend (title: String, artist: String, duration: Long?, videoId: String?) -> LyricsWithProvider?)? = null
+
+    @kotlin.concurrent.Volatile
+    var fallbackFetcher: (suspend (title: String, artist: String, duration: Long?, videoId: String?) -> LyricsWithProvider?)? = null
+}
+
 class LyricsClient(
     httpClient: HttpClient,
     youtubeLyricsApi: YouTubeLyricsApi,
@@ -123,6 +135,21 @@ class LyricsClient(
             LyricsProvider.AUTO -> {
                 var failure: Exception? = null
                 var lyrics: LyricsWithProvider? = null
+
+                // 1) Приоритетный мост Volna: нецензурные .lrc из F_ckCensor и Яндекс.Музыка для РУ-треков
+                try {
+                    ExternalLyricsBridge.primaryFetcher?.invoke(title, artist, duration, videoId)?.let { ext ->
+                        val parsed = LyricsUtils.parseLyrics(ext.lyrics)
+                        if (usableProviderLyrics(parsed)) {
+                            lyrics = ext
+                            if (LyricsUtils.hasPlaybackTiming(parsed)) return ext
+                        }
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                }
+
                 val providers =
                     LyricsProvider.preferredProvidersForFetch(
                         LyricsProvider.parseUserOrderFromStoredCsv(Settings.shared.lyricsProviderOrder),
@@ -139,6 +166,19 @@ class LyricsClient(
                         throw error
                     } catch (error: Exception) {
                         failure = error
+                    }
+                }
+                if (lyrics == null || !LyricsUtils.hasPlaybackTiming(LyricsUtils.parseLyrics(lyrics.lyrics))) {
+                    try {
+                        ExternalLyricsBridge.fallbackFetcher?.invoke(title, artist, duration, videoId)?.let { ext ->
+                            val parsed = LyricsUtils.parseLyrics(ext.lyrics)
+                            if (usableProviderLyrics(parsed) && (lyrics == null || LyricsUtils.hasPlaybackTiming(parsed))) {
+                                lyrics = ext
+                            }
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
                     }
                 }
                 if (lyrics == null) failure?.let { throw it }

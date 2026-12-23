@@ -22,6 +22,7 @@ object AiSlopBlocklist {
             "xania monet",
             "solomon ray",
             "havoc ai",
+            "vadim t",
             "suno ai",
             "udio ai",
             "ai music",
@@ -88,6 +89,25 @@ object AiSlopBlocklist {
 
     private var extraEntries: Set<String> = emptySet()
 
+    @kotlin.concurrent.Volatile
+    private var communityArtistNames: Set<String> = emptySet()
+
+    fun updateCommunityArtists(names: Set<String>) {
+        communityArtistNames = names
+    }
+
+    fun isTrackAiSlop(
+        artist: String?,
+        title: String?,
+    ): Boolean {
+        if (matchesText(title)) return true
+        val rawArtist = artist?.trim().orEmpty()
+        if (rawArtist.isEmpty()) return false
+        if (matchesArtist(null, rawArtist)) return true
+        val parts = rawArtist.split(",", "&", "feat.", "ft.", "×", " x ")
+        return parts.size > 1 && parts.any { matchesArtist(null, it) }
+    }
+
     suspend fun refresh(@Suppress("UNUSED_PARAMETER") force: Boolean = false) = Unit
 
     fun matches(item: YTItem): Boolean {
@@ -122,7 +142,7 @@ object AiSlopBlocklist {
         if (cid.isNotEmpty() && cid in extras) return true
         val clean = name?.trim()?.lowercase().orEmpty()
         if (clean.isEmpty()) return false
-        if (clean in localAiSlopArtists || "@$clean" in extras) return true
+        if (clean in localAiSlopArtists || clean in communityArtistNames || "@$clean" in extras) return true
         return matchesText(clean)
     }
 

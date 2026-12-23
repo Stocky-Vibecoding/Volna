@@ -595,7 +595,7 @@ class AiWaveEngine(
                     consecutiveQuickSkips = 0
                 }
                 onRequestReactiveTailRefresh?.invoke(true)
-            } else if (cfgNow.waveSource == WaveSource.YANDEX && consecutiveQuickSkips == 2) {
+            } else if (cfgNow.effectiveWaveSource == WaveSource.YANDEX && consecutiveQuickSkips == 2) {
                 onRequestReactiveTailRefresh?.invoke(true)
             }
         }
@@ -687,7 +687,7 @@ class AiWaveEngine(
         configStore.recordArtistReaction(artist = artist, reaction = TrackReactionType.DISLIKE)
         sendYandexRotorFeedback(song.id, type = "dislike")
         recordSessionSkip(song, isQuickSkip = false)
-        if (configStore.current.waveSource == WaveSource.YANDEX) {
+        if (configStore.current.effectiveWaveSource == WaveSource.YANDEX) {
             onRequestReactiveTailRefresh?.invoke(false)
         }
     }
@@ -706,7 +706,7 @@ class AiWaveEngine(
         configStore.recordArtistReaction(artist = artist, reaction = TrackReactionType.DISLIKE)
         sendYandexRotorFeedback(song.id, type = "dislike")
         recordSessionSkip(song, isQuickSkip = false)
-        if (configStore.current.waveSource == WaveSource.YANDEX) {
+        if (configStore.current.effectiveWaveSource == WaveSource.YANDEX) {
             onRequestReactiveTailRefresh?.invoke(false)
         }
     }
@@ -920,7 +920,7 @@ class AiWaveEngine(
             val showUiProgress = !backgroundLabel || pivotVibe
             _isWaveRequestInFlight.value = true
             if (showUiProgress) {
-                val activeSource = configStore.current.waveSource
+                val activeSource = configStore.current.effectiveWaveSource
                 _isGeneratingWave.value = true
                 _statusText.value =
                     when {
@@ -974,11 +974,23 @@ class AiWaveEngine(
                         emptyList()
                     }
 
-                // Если выбран внешний источник волны (Яндекс / VK / YouTube), берём рекомендации напрямую оттуда
-                if (seedSong == null && cfg.waveSource != WaveSource.GEMINI) {
-                    val externalResult =
+                // Если выбран внешний источник волны (Яндекс / VK / YouTube) или Gemini недоступен без VPN —
+                // берём рекомендации напрямую (с автофолбэком на Яндекс/VK при отвале зарубежной сети).
+                val activeWaveSource =
+                    if (cfg.effectiveWaveSource == WaveSource.GEMINI &&
+                        CustomHttp.isForeignNetworkDegraded() &&
+                        (cfg.yandexToken.isNotBlank() || cfg.vkToken.isNotBlank())
+                    ) {
+                        if (cfg.yandexToken.isNotBlank()) WaveSource.YANDEX else WaveSource.VK
+                    } else {
+                        cfg.effectiveWaveSource
+                    }
+                if (seedSong == null && activeWaveSource != WaveSource.GEMINI) {
+                    val effectiveCfg =
+                        if (activeWaveSource != cfg.waveSource) cfg.copy(waveSource = activeWaveSource) else cfg
+                    var externalResult =
                         generateExternalSourceWaveSongs(
-                            cfg = cfg,
+                            cfg = effectiveCfg,
                             targetCount = targetCount,
                             pivotVibe = pivotVibe,
                             softNudge = softNudge,
@@ -988,6 +1000,28 @@ class AiWaveEngine(
                             showUiProgress = showUiProgress,
                             onEarlyBatchReady = onEarlyBatchReady,
                         )
+                    // Автопереход на Яндекс/VK, если YouTube отвалился (например, пропал VPN)
+                    if (externalResult.getOrNull().isNullOrEmpty() && activeWaveSource == WaveSource.YOUTUBE) {
+                        val ruFallbackSource = if (cfg.yandexToken.isNotBlank()) WaveSource.YANDEX else if (cfg.vkToken.isNotBlank()) WaveSource.VK else WaveSource.YANDEX
+                        val ruResult =
+                            generateExternalSourceWaveSongs(
+                                cfg = cfg.copy(waveSource = ruFallbackSource),
+                                targetCount = targetCount,
+                                pivotVibe = pivotVibe,
+                                softNudge = softNudge,
+                                vibeCluster = vibeCluster,
+                                excludeIds = excludeIds,
+                                excludeTrackKeys = excludeTrackKeys,
+                                showUiProgress = showUiProgress,
+                                onEarlyBatchReady = onEarlyBatchReady,
+                            )
+                        if (!ruResult.getOrNull().isNullOrEmpty()) {
+                            externalResult = ruResult
+                            if (!backgroundLabel) {
+                                _statusText.value = "Нет связи с YouTube — переключил на ${ruFallbackSource.shortLabel}"
+                            }
+                        }
+                    }
                     val externalSongs = externalResult.getOrNull().orEmpty()
                     if (externalSongs.isNotEmpty()) {
                         if (pivotVibe) {
@@ -1016,7 +1050,7 @@ class AiWaveEngine(
                     } else {
                         val err =
                             externalResult.exceptionOrNull()
-                                ?: IllegalStateException("Источник «${cfg.waveSource.label}» не вернул треки")
+                                ?: IllegalStateException("Источник «${activeWaveSource.label}» не вернул треки")
                         val isAuthOrConfigError =
                             err is IllegalStateException &&
                                 (
@@ -1356,6 +1390,35 @@ class AiWaveEngine(
                     when {
                         resolvedOnline.isNotEmpty() -> resolvedOnline
                         else -> {
+                            // Если Gemini отвалился (например, пропал VPN) — сразу подхватываем Яндекс/VK волну, чтобы музыка не замолчала
+                            val ruWaveFallback =
+                                if (seedSong == null && PlaybackNetworkStateStore.current.connected) {
+                                    val fallbackSrc =
+                                        if (cfg.yandexToken.isNotBlank()) WaveSource.YANDEX
+                                        else if (cfg.vkToken.isNotBlank()) WaveSource.VK
+                                        else WaveSource.YANDEX
+                                    withTimeoutOrNull(7_000L) {
+                                        generateExternalSourceWaveSongs(
+                                            cfg = cfg.copy(waveSource = fallbackSrc),
+                                            targetCount = targetCount,
+                                            pivotVibe = pivotVibe,
+                                            softNudge = softNudge,
+                                            vibeCluster = vibeCluster,
+                                            excludeIds = excludeIds,
+                                            excludeTrackKeys = excludeTrackKeys,
+                                            showUiProgress = false,
+                                            onEarlyBatchReady = null,
+                                        ).getOrNull()
+                                    }.orEmpty()
+                                } else {
+                                    emptyList()
+                                }
+                            if (ruWaveFallback.isNotEmpty()) {
+                                if (!backgroundLabel) {
+                                    _statusText.value = "Gemini недоступен — подхватил волну Яндекса/VK"
+                                }
+                                ruWaveFallback
+                            } else {
                             val canTryGraphFallback =
                                 PlaybackNetworkStateStore.current.connected &&
                                     !CustomMediaCacheManager.isNetworkUnstable()
@@ -1400,6 +1463,7 @@ class AiWaveEngine(
                                     }
                                     offlineSongs
                                 }
+                            }
                             }
                         }
                     }
@@ -2025,7 +2089,7 @@ class AiWaveEngine(
         @Suppress("UNUSED_PARAMETER") showUiProgress: Boolean,
         @Suppress("UNUSED_PARAMETER") onEarlyBatchReady: ((List<SongItem>) -> Unit)?,
     ): Result<List<SongItem>> =
-        when (cfg.waveSource) {
+        when (cfg.effectiveWaveSource) {
             WaveSource.YANDEX -> {
                 val effectiveMood = cfg.waveMood.toYandexMood()
                 val settingsKey = "${cfg.waveCharacter.name}|${cfg.waveLanguage.name}|${effectiveMood.name}|${cfg.likeSyncMode.name}"
@@ -3313,7 +3377,7 @@ class AiWaveEngine(
     ): SessionVibeCluster? =
         withContext(Dispatchers.IO) {
             val settingsKey =
-                "${cfg.waveSource.name}|${cfg.waveCharacter.name}|${cfg.waveMood.name}|${cfg.waveLanguage.name}|${cfg.waveEra.name}"
+                "${cfg.effectiveWaveSource.name}|${cfg.waveCharacter.name}|${cfg.waveMood.name}|${cfg.waveLanguage.name}|${cfg.waveEra.name}"
             synchronized(vibeLock) {
                 if (lastClusterSettingsKey != settingsKey) {
                     activeVibeCluster = null

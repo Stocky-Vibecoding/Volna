@@ -21,6 +21,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.edit
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import com.metrolist.android.custom.CommunityListsManager
 import com.metrolist.android.custom.CustomAuthWebViewHelper
 import com.metrolist.android.custom.CustomAutoBackupManager
 import com.metrolist.android.custom.CustomCatalogProvider
@@ -28,7 +29,12 @@ import com.metrolist.android.custom.CustomConfigStore
 import com.metrolist.android.custom.CustomMediaCacheManager
 import com.metrolist.android.custom.ExternalCatalogTrack
 import com.metrolist.android.custom.GeminiUsageTracker
+import com.metrolist.android.custom.LocalCensorshipAdvisor
 import com.metrolist.android.custom.TelegramSyncManager
+import com.metrolist.android.custom.TrackBindingCache
+import com.metrolist.android.custom.YandexMusicProvider
+import com.metrolist.shared.api.lyrics.ExternalLyricsBridge
+import com.metrolist.shared.model.LyricsWithProvider
 import com.metrolist.android.di.appModule
 import com.metrolist.android.locale.AppLocale
 import com.metrolist.android.onboarding.OnboardingManager
@@ -206,6 +212,32 @@ class App :
         CustomCatalogProvider.initDiskCache(applicationContext)
         CustomAuthWebViewHelper.registerContext(applicationContext)
         GeminiUsageTracker.init(applicationContext)
+        CommunityListsManager.init(applicationContext)
+        ExternalLyricsBridge.primaryFetcher = { title, artist, _, videoId ->
+            val binding = TrackBindingCache.get(videoId.orEmpty(), artist, title)
+            val ymId =
+                videoId?.takeIf { it.startsWith("ym_") && !it.startsWith("ym_alb_") }?.removePrefix("ym_")
+                    ?: binding?.yandexId
+            val fkLyrics = CommunityListsManager.fetchUncensoredLyrics(ymId, artist, title)
+            if (!fkLyrics.isNullOrBlank()) {
+                LyricsWithProvider(fkLyrics, "F_ckCensor")
+            } else if (LocalCensorshipAdvisor.isRussianTrack(artist, title) || !ymId.isNullOrBlank()) {
+                get<YandexMusicProvider>()
+                    .fetchLyrics(trackId = ymId, artist = artist, title = title)
+                    ?.let { LyricsWithProvider(it, "Яндекс.Музыка") }
+            } else {
+                null
+            }
+        }
+        ExternalLyricsBridge.fallbackFetcher = { title, artist, _, videoId ->
+            val binding = TrackBindingCache.get(videoId.orEmpty(), artist, title)
+            val ymId =
+                videoId?.takeIf { it.startsWith("ym_") && !it.startsWith("ym_alb_") }?.removePrefix("ym_")
+                    ?: binding?.yandexId
+            get<YandexMusicProvider>()
+                .fetchLyrics(trackId = ymId, artist = artist, title = title)
+                ?.let { LyricsWithProvider(it, "Яндекс.Музыка") }
+        }
         CustomCatalogProvider.externalYouTubeLikesFetcher = {
             if (Settings.shared.innerTubeCookie.isBlank()) {
                 emptyList()

@@ -35,6 +35,78 @@ object CustomHttp {
         "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     private val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded; charset=utf-8".toMediaType()
+    private const val FOREIGN_HOST_COOLDOWN_MS = 3L * 60L * 1_000L
+    private const val FOREIGN_FAIL_THRESHOLD = 2
+
+    private val hostFailStreak = ConcurrentHashMap<String, Int>()
+    private val hostCooldownUntilMs = ConcurrentHashMap<String, Long>()
+
+    private fun isRussianDirectHost(host: String): Boolean {
+        val h = host.lowercase()
+        return h.endsWith(".yandex.net") ||
+            h.endsWith(".yandex.ru") ||
+            h.endsWith(".vk.com") ||
+            h.endsWith(".vk.ru") ||
+            h.endsWith(".userapi.com") ||
+            h.endsWith(".vkuseraudio.net") ||
+            h.endsWith(".vkuser.net") ||
+            h.endsWith(".mycdn.me") ||
+            h == "yandex.ru" ||
+            h == "vk.com"
+    }
+
+    private fun extractHost(url: String): String =
+        runCatching { java.net.URI(url).host.orEmpty().lowercase() }.getOrDefault("")
+
+    fun isHostInCooldown(urlOrHost: String): Boolean {
+        val host = if (urlOrHost.contains("://")) extractHost(urlOrHost) else urlOrHost.lowercase()
+        if (host.isBlank() || isRussianDirectHost(host)) return false
+        val until = hostCooldownUntilMs[host] ?: return false
+        val now = System.currentTimeMillis()
+        if (now >= until) {
+            hostCooldownUntilMs.remove(host)
+            hostFailStreak.remove(host)
+            return false
+        }
+        return true
+    }
+
+    fun isForeignNetworkDegraded(): Boolean {
+        val now = System.currentTimeMillis()
+        var degradedCount = 0
+        val it = hostCooldownUntilMs.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (now >= e.value) {
+                it.remove()
+                hostFailStreak.remove(e.key)
+            } else {
+                degradedCount++
+            }
+        }
+        return degradedCount > 0
+    }
+
+    fun resetHostCooldowns() {
+        hostFailStreak.clear()
+        hostCooldownUntilMs.clear()
+    }
+
+    private fun recordHostSuccess(host: String) {
+        if (host.isBlank() || isRussianDirectHost(host)) return
+        hostFailStreak.remove(host)
+        hostCooldownUntilMs.remove(host)
+    }
+
+    private fun recordHostTransportFailure(host: String) {
+        if (host.isBlank() || isRussianDirectHost(host)) return
+        val next = (hostFailStreak[host] ?: 0) + 1
+        hostFailStreak[host] = next
+        if (next >= FOREIGN_FAIL_THRESHOLD) {
+            hostCooldownUntilMs[host] = System.currentTimeMillis() + FOREIGN_HOST_COOLDOWN_MS
+            Log.w("CustomHttp", "Foreign host $host placed in 3m cooldown after $next transport errors")
+        }
+    }
 
     private fun clientFor(timeoutMs: Int): OkHttpClient {
         val ms = timeoutMs.toLong().coerceAtLeast(1_000L)
@@ -59,11 +131,53 @@ object CustomHttp {
     private fun executeRequest(
         request: Request,
         timeoutMs: Int,
-    ): HttpResult =
-        clientFor(timeoutMs).newCall(request).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()
-            HttpResult(code = response.code, body = text, retryAfterSeconds = retryAfter)
+        respectCooldown: Boolean = true,
+    ): HttpResult {
+        val host = request.url.host.lowercase()
+        if (respectCooldown && isHostInCooldown(host)) {
+            return HttpResult(code = 599, body = "")
+        }
+        return try {
+            clientFor(timeoutMs).newCall(request).execute().use { response ->
+                recordHostSuccess(host)
+                val text = response.body?.string().orEmpty()
+                val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()
+                HttpResult(code = response.code, body = text, retryAfterSeconds = retryAfter)
+            }
+        } catch (e: java.io.IOException) {
+            recordHostTransportFailure(host)
+            throw e
+        }
+    }
+
+    suspend fun headOk(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Int = 4_500,
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            val host = extractHost(url)
+            if (isHostInCooldown(host)) return@withContext false
+            try {
+                val request =
+                    Request
+                        .Builder()
+                        .url(url)
+                        .head()
+                        .applyHeaders(headers)
+                        .build()
+                clientFor(timeoutMs).newCall(request).execute().use { resp ->
+                    recordHostSuccess(host)
+                    resp.isSuccessful
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: java.io.IOException) {
+                recordHostTransportFailure(host)
+                false
+            } catch (_: Exception) {
+                false
+            }
         }
 
     suspend fun get(

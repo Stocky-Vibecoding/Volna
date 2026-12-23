@@ -396,7 +396,6 @@ data class CustomAppConfig(
     val preferVkForExplicit: Boolean = true,
     val cacheWaveAndDownloadLikes: Boolean = true,
     val hqCacheCompressionEnabled: Boolean = false,
-    val aiCensorshipCheckEnabled: Boolean = false,
     val yandexToken: String = "",
     val vkToken: String = "",
     val geminiApiKey: String = "",
@@ -415,7 +414,6 @@ data class CustomAppConfig(
     val lastTelegramBackupMs: Long = 0L,
     val useWaveAsHome: Boolean = true,
     val mascotEnabled: Boolean = true,
-    val mascotFolderUri: String = "",
     val fallbackCoverStyle: FallbackCoverStyle = FallbackCoverStyle.VOLNA,
     val waveCrossfadeEnabled: Boolean = true,
     val waveCrossfadeDurationSec: Int = 3,
@@ -423,7 +421,7 @@ data class CustomAppConfig(
     val minWaveTrackDurationSec: Int = 60,
     val likeSyncMode: LikeSyncMode = LikeSyncMode.OFF,
     val neonColorMode: NeonColorMode = NeonColorMode.AUTO,
-    val waveSource: WaveSource = WaveSource.GEMINI,
+    val waveSource: WaveSource = WaveSource.YANDEX,
     val waveCharacter: WaveCharacter = WaveCharacter.DEFAULT,
     val waveEra: WaveEra = WaveEra.ANY,
     val waveLanguage: WaveLanguage = WaveLanguage.ANY,
@@ -441,16 +439,25 @@ data class CustomAppConfig(
     val learnedCensoredArtists: Map<String, Int> = emptyMap(),
     val lastTasteScanMs: Long = 0L,
 ) {
+    /**
+     * Эффективный источник волны: если Gemini API ключ не указан, по умолчанию используется Яндекс.Музыка
+     * (даже если ранее в конфиге стоял GEMINI).
+     */
+    val effectiveWaveSource: WaveSource
+        get() = if (waveSource == WaveSource.GEMINI && geminiApiKey.isBlank()) WaveSource.YANDEX else waveSource
+
     fun waveFilterSummary(): String {
+        val activeSource = effectiveWaveSource
+        val defaultSource = if (geminiApiKey.isNotBlank()) WaveSource.GEMINI else WaveSource.YANDEX
         val parts =
             buildList {
-                if (waveSource != WaveSource.GEMINI) add(waveSource.shortLabel)
-                if (waveSource == WaveSource.GEMINI || waveSource == WaveSource.YANDEX) {
+                if (activeSource != defaultSource) add(activeSource.shortLabel)
+                if (activeSource == WaveSource.GEMINI || activeSource == WaveSource.YANDEX) {
                     if (waveCharacter != WaveCharacter.DEFAULT) add(waveCharacter.label)
-                    if (waveSource == WaveSource.GEMINI && waveEra != WaveEra.ANY) add(waveEra.label)
+                    if (activeSource == WaveSource.GEMINI && waveEra != WaveEra.ANY) add(waveEra.label)
                     if (waveLanguage != WaveLanguage.ANY) add(waveLanguage.label)
                     if (waveMood != WaveMood.ANY) {
-                        add(if (waveSource == WaveSource.YANDEX) waveMood.yandexLabel() else waveMood.label)
+                        add(if (activeSource == WaveSource.YANDEX) waveMood.yandexLabel() else waveMood.label)
                     }
                 }
             }
@@ -1274,7 +1281,6 @@ class CustomConfigStore(
             put("preferVkForExplicit", cfg.preferVkForExplicit)
             put("cacheWaveAndDownloadLikes", cfg.cacheWaveAndDownloadLikes)
             put("hqCacheCompressionEnabled", cfg.hqCacheCompressionEnabled)
-            put("aiCensorshipCheckEnabled", cfg.aiCensorshipCheckEnabled)
             put("yandexToken", if (includeSecrets) cfg.yandexToken else "")
             put("vkToken", if (includeSecrets) cfg.vkToken else "")
             put("geminiApiKey", if (includeSecrets) cfg.geminiApiKey else "")
@@ -1293,7 +1299,6 @@ class CustomConfigStore(
             put("lastTelegramBackupMs", cfg.lastTelegramBackupMs)
             put("useWaveAsHome", cfg.useWaveAsHome)
             put("mascotEnabled", cfg.mascotEnabled)
-            put("mascotFolderUri", cfg.mascotFolderUri)
             put("fallbackCoverStyle", cfg.fallbackCoverStyle.name)
             put("waveCrossfadeEnabled", cfg.waveCrossfadeEnabled)
             put("waveCrossfadeDurationSec", cfg.waveCrossfadeDurationSec)
@@ -1567,7 +1572,6 @@ class CustomConfigStore(
             preferVkForExplicit = obj.optBoolean("preferVkForExplicit", defaults.preferVkForExplicit),
             cacheWaveAndDownloadLikes = obj.optBoolean("cacheWaveAndDownloadLikes", defaults.cacheWaveAndDownloadLikes),
             hqCacheCompressionEnabled = obj.optBoolean("hqCacheCompressionEnabled", defaults.hqCacheCompressionEnabled),
-            aiCensorshipCheckEnabled = obj.optBoolean("aiCensorshipCheckEnabled", defaults.aiCensorshipCheckEnabled),
             yandexToken = obj.optString("yandexToken", defaults.yandexToken),
             vkToken = obj.optString("vkToken", defaults.vkToken),
             geminiApiKey = obj.optString("geminiApiKey", defaults.geminiApiKey),
@@ -1587,7 +1591,6 @@ class CustomConfigStore(
             lastTelegramBackupMs = obj.optLong("lastTelegramBackupMs", 0L).coerceAtLeast(0L),
             useWaveAsHome = obj.optBoolean("useWaveAsHome", defaults.useWaveAsHome),
             mascotEnabled = obj.optBoolean("mascotEnabled", defaults.mascotEnabled),
-            mascotFolderUri = obj.optString("mascotFolderUri", defaults.mascotFolderUri),
             fallbackCoverStyle = enumByName(obj.optString("fallbackCoverStyle"), defaults.fallbackCoverStyle),
             waveCrossfadeEnabled = obj.optBoolean("waveCrossfadeEnabled", defaults.waveCrossfadeEnabled),
             waveCrossfadeDurationSec = obj.optInt("waveCrossfadeDurationSec", defaults.waveCrossfadeDurationSec).coerceIn(2, 4),
