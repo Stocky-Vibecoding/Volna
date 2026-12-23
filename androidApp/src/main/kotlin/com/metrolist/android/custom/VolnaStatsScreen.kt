@@ -859,6 +859,7 @@ private suspend fun computeStatsSnapshot(
                             title = title,
                             thumbnail = song.song.thumbnailUrl,
                             artists = song.artists.map { ArtistTiny(id = it.id, name = it.name) },
+                            album = null,
                             duration = song.song.duration.takeIf { it > 0 }?.toLong(),
                         )
                     roomSongsByKey[trackKey] = item
@@ -989,6 +990,7 @@ private suspend fun computeStatsSnapshot(
                                     .splitArtistNames(acc.artist)
                                     .map { ArtistTiny(id = null, name = it) }
                                     .ifEmpty { listOf(ArtistTiny(id = null, name = acc.artist)) },
+                            album = null,
                             duration = (acc.totalSec / acc.plays.coerceAtLeast(1)).takeIf { it > 0L },
                         )
                 VolnaTopTrackStat(
