@@ -3473,9 +3473,211 @@ private fun ValuePillBadge(text: String) {
 
 enum class CustomSettingsSection {
     ALL,
+    SERVICES_AND_API,
+    BACKUP_AND_SYNC,
     SERVICES_AND_BACKUP,
     WAVE_AND_AUDIO,
     TASTE_AND_FILTERS,
+}
+
+/**
+ * Отдельная страница настроек «Версия и обновления» (в самом низу главного экрана Настроек).
+ */
+@Composable
+fun VolnaUpdatesAndAboutSettingsContent(
+    bottomPadding: Dp = 0.dp,
+) {
+    val context = LocalContext.current
+    val availableUpdate by AppUpdateManager.availableUpdate.collectAsState()
+    val isCheckingUpdates by AppUpdateManager.isChecking.collectAsState()
+    val downloadProgress by AppUpdateManager.downloadProgress.collectAsState()
+    val downloadState by AppUpdateManager.downloadState.collectAsState()
+    val statusError by AppUpdateManager.statusError.collectAsState()
+    var showUpdateSheet by remember { mutableStateOf(false) }
+
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(top = 8.dp, bottom = 24.dp + bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        // Карточка бренда Volna и текущей версии
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Image(
+                    painter = painterResource(com.metrolist.android.R.drawable.volna_track_cover),
+                    contentDescription = "Volna",
+                    contentScale = ContentScale.Crop,
+                    modifier =
+                        Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(18.dp)),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Volna",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        ValuePillBadge("v${com.metrolist.android.BuildConfig.VERSION_NAME}")
+                    }
+                    Text(
+                        text = "Автономный музыкальный плеер • Android 7.0 – 17",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // Обновления
+        Material3SettingsGroup(
+            title = "Обновления",
+            items =
+                buildList {
+                    val upd = availableUpdate
+                    add(
+                        Material3SettingsItem(
+                            icon = if (upd != null) MetrolistIcons.Outlined.Download else MetrolistIcons.Outlined.Info,
+                            title = {
+                                Text(
+                                    if (upd != null) {
+                                        "Доступна Volna v${upd.versionName}"
+                                    } else {
+                                        "Проверить обновления"
+                                    },
+                                )
+                            },
+                            description = {
+                                Text(
+                                    when {
+                                        downloadState != null -> downloadState?.statusText.orEmpty().ifBlank { "Загрузка обновления…" }
+                                        upd != null -> "Нажми, чтобы скачать и установить поверх текущей версии"
+                                        isCheckingUpdates -> "Проверяю новые релизы на GitHub…"
+                                        !statusError.isNullOrBlank() -> statusError.orEmpty()
+                                        else -> "Установлена актуальная версия • автопроверка включена"
+                                    },
+                                )
+                            },
+                            trailingContent = {
+                                ValuePillBadge(
+                                    when {
+                                        downloadProgress != null -> "Загрузка…"
+                                        upd != null -> "Установить"
+                                        isCheckingUpdates -> "Поиск…"
+                                        else -> "Проверить"
+                                    },
+                                )
+                            },
+                            enabled = !isCheckingUpdates,
+                            onClick = {
+                                if (upd != null) {
+                                    showUpdateSheet = true
+                                } else {
+                                    AppUpdateManager.checkForUpdates(force = true) { found, err ->
+                                        when {
+                                            found != null -> {
+                                                Toast.makeText(context, "Найдено обновление v${found.versionName}", Toast.LENGTH_SHORT).show()
+                                                showUpdateSheet = true
+                                            }
+                                            !err.isNullOrBlank() -> {
+                                                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                            }
+                                            else -> {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Установлена актуальная версия v${com.metrolist.android.BuildConfig.VERSION_NAME}",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        ),
+                    )
+                    add(
+                        Material3SettingsItem(
+                            icon = MetrolistIcons.Outlined.Language,
+                            title = { Text("Список релизов на GitHub") },
+                            description = { Text("История изменений и прямая загрузка APK") },
+                            trailingContent = { ValuePillBadge("Открыть") },
+                            onClick = {
+                                AppUpdateManager.openReleasePage(context, AppUpdateManager.REPO_RELEASES_PAGE_URL)
+                            },
+                        ),
+                    )
+                },
+        )
+
+        // О проекте и благодарности
+        Material3SettingsGroup(
+            title = "О приложении",
+            items =
+                listOf(
+                    Material3SettingsItem(
+                        icon = MetrolistIcons.Outlined.AutoAwesome,
+                        title = { Text("Открытый код и базы") },
+                        description = { Text("Основано на Metrolist (GPL-3.0) • антицензура F_ckCensor • ИИ-блоклист spotify-ai-blocker") },
+                        onClick = {
+                            AppUpdateManager.openReleasePage(context, "https://github.com/Stocky-Vibecoding/Volna")
+                        },
+                    ),
+                ),
+        )
+    }
+
+    val upd = availableUpdate
+    if (showUpdateSheet && upd != null) {
+        val sheetState =
+            rememberModalSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            )
+        AdaptiveModalBottomSheet(
+            onDismissRequest = { showUpdateSheet = false },
+            sheetState = sheetState,
+        ) {
+            AppUpdateSheetContent(
+                update = upd,
+                downloadProgress = downloadProgress,
+                downloadState = downloadState,
+                statusError = statusError,
+                isApkReady = AppUpdateManager.isApkReady(context, upd),
+                onDownloadAndInstall = {
+                    AppUpdateManager.downloadAndInstallUpdate(context, upd) { err ->
+                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                    }
+                },
+                onCancelDownload = { AppUpdateManager.cancelDownload() },
+                onDownloadInBrowser = {
+                    showUpdateSheet = false
+                    AppUpdateManager.openReleasePage(context, upd.apkDownloadUrl ?: upd.releaseUrl)
+                },
+                onOpenGitHub = {
+                    showUpdateSheet = false
+                    AppUpdateManager.openReleasePage(context, upd.releaseUrl)
+                },
+            )
+        }
+    }
 }
 
 @Composable
@@ -3821,7 +4023,10 @@ fun CustomEngineSettingsContent(
         }
 
         // 1. Аккаунты и API
-        if (section == CustomSettingsSection.ALL || section == CustomSettingsSection.SERVICES_AND_BACKUP) {
+        if (section == CustomSettingsSection.ALL ||
+            section == CustomSettingsSection.SERVICES_AND_API ||
+            section == CustomSettingsSection.SERVICES_AND_BACKUP
+        ) {
         Material3SettingsGroup(
             title = "Аккаунты и API",
             items =
@@ -4129,8 +4334,11 @@ fun CustomEngineSettingsContent(
         )
         }
 
-        // 4. Синхронизация, импорт, бэкап и обновления
-        if (section == CustomSettingsSection.ALL || section == CustomSettingsSection.SERVICES_AND_BACKUP) {
+        // 4. Синхронизация, импорт и бэкап
+        if (section == CustomSettingsSection.ALL ||
+            section == CustomSettingsSection.BACKUP_AND_SYNC ||
+            section == CustomSettingsSection.SERVICES_AND_BACKUP
+        ) {
         val backupDateFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()) }
         val isTgLinked = tgProfile != null || cfg.telegramUserId != 0L || tgAuthState is TelegramAuthUiState.Authorized
         val tgDisplayName =
@@ -4201,50 +4409,6 @@ fun CustomEngineSettingsContent(
                         description = { Text(localBackupDesc) },
                         trailingContent = { ValuePillBadge("Открыть") },
                         onClick = { showLocalBackupSheet = true },
-                    ),
-                ),
-        )
-        Material3SettingsGroup(
-            title = "Обновления и версия",
-            items =
-                listOf(
-                    Material3SettingsItem(
-                        icon = MetrolistIcons.Outlined.Info,
-                        title = { Text("Обновления Volna") },
-                        description = {
-                            Text(
-                                availableUpdate?.let { "Доступна версия v${it.versionName} • нажми, чтобы установить" }
-                                    ?: "Текущая версия: v${com.metrolist.android.BuildConfig.VERSION_NAME}",
-                            )
-                        },
-                        trailingContent = {
-                            ValuePillBadge(
-                                when {
-                                    availableUpdate != null -> "v${availableUpdate!!.versionName}"
-                                    isCheckingUpdates -> "Поиск…"
-                                    else -> "Проверить"
-                                },
-                            )
-                        },
-                        onClick = {
-                            if (availableUpdate != null) {
-                                showSettingsUpdateSheet = true
-                            } else {
-                                AppUpdateManager.checkForUpdates(force = true) { upd, err ->
-                                    if (upd != null) {
-                                        statusMessage = "Найдено обновление v${upd.versionName}"
-                                        showSettingsUpdateSheet = true
-                                    } else {
-                                        statusMessage =
-                                            if (!err.isNullOrBlank()) {
-                                                err
-                                            } else {
-                                                "Установлена актуальная версия v${com.metrolist.android.BuildConfig.VERSION_NAME}"
-                                            }
-                                    }
-                                }
-                            }
-                        },
                     ),
                 ),
         )

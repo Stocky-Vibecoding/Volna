@@ -34,8 +34,10 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreProvider
 import coil3.imageLoader
+import com.metrolist.android.BuildConfig
 import com.metrolist.android.LocalMiniPlayerBottomInset
 import com.metrolist.android.R
+import com.metrolist.android.custom.AppUpdateManager
 import com.metrolist.android.custom.CustomConfigStore
 import com.metrolist.android.custom.CustomEngineSettingsContent
 import com.metrolist.android.custom.CustomMediaCacheManager
@@ -44,6 +46,7 @@ import com.metrolist.android.custom.GeminiClient
 import com.metrolist.android.custom.VkMusicProvider
 import com.metrolist.android.custom.VolnaFallbackCoverModalSheet
 import com.metrolist.android.custom.VolnaThemePresetModalSheet
+import com.metrolist.android.custom.VolnaUpdatesAndAboutSettingsContent
 import com.metrolist.android.custom.YandexMusicProvider
 import com.metrolist.android.extensions.findActivity
 import com.metrolist.android.locale.AppLocale
@@ -135,6 +138,8 @@ fun SettingsScreen(
     val vkProvider: VkMusicProvider = koinInject()
     val geminiClient: GeminiClient = koinInject()
     val customCfg by customConfigStore.config.collectAsState()
+    val availableUpdate by AppUpdateManager.availableUpdate.collectAsState()
+    val isCheckingUpdates by AppUpdateManager.isChecking.collectAsState()
     val homeViewModel: HomeViewModel = koinViewModel()
     val homeState by homeViewModel.shared.uiState.collectAsState()
     val searchViewModel: SearchViewModel = koinViewModel()
@@ -341,8 +346,10 @@ fun SettingsScreen(
     val availablePages =
         buildSet {
             add(SettingsPageId.VOLNA_SERVICES)
+            add(SettingsPageId.BACKUP_RESTORE)
             add(SettingsPageId.VOLNA_WAVE_AUDIO)
             add(SettingsPageId.VOLNA_TASTE_FILTERS)
+            add(SettingsPageId.UPDATES)
             add(SettingsPageId.FONTS)
             add(SettingsPageId.PLAYER_STYLE)
             add(SettingsPageId.MINI_PLAYER_STYLE)
@@ -384,7 +391,16 @@ fun SettingsScreen(
                                 formatFileSize(freeStorageSize),
                             )
                         },
-                    updateSummary = "",
+                    updateSummary =
+                        when {
+                            availableUpdate != null ->
+                                "Доступна Volna v${availableUpdate!!.versionName} • нажми, чтобы обновить"
+                            isCheckingUpdates ->
+                                "Volna v${BuildConfig.VERSION_NAME} • проверка обновлений…"
+                            else ->
+                                "Volna v${BuildConfig.VERSION_NAME} • обновления и о приложении"
+                        },
+                    updateBadge = availableUpdate?.let { "v${it.versionName}" },
                     availablePages = availablePages,
                     initialPage = initialPage,
                     externalPages = emptySet(),
@@ -512,7 +528,27 @@ fun SettingsScreen(
                                         onOpenYouTubeLogin = { navigator?.navigate(Screen.Login) },
                                         bottomPadding = LocalSettingsPageBottomPadding.current,
                                         showTitleHeader = false,
-                                        section = CustomSettingsSection.SERVICES_AND_BACKUP,
+                                        section = CustomSettingsSection.SERVICES_AND_API,
+                                    )
+                                }
+
+                                SettingsPageId.BACKUP_RESTORE -> {
+                                    CustomEngineSettingsContent(
+                                        configStore = customConfigStore,
+                                        yandexProvider = yandexProvider,
+                                        vkProvider = vkProvider,
+                                        geminiClient = geminiClient,
+                                        isYouTubeLoggedIn = authManager.isLoggedIn,
+                                        onOpenYouTubeLogin = { navigator?.navigate(Screen.Login) },
+                                        bottomPadding = LocalSettingsPageBottomPadding.current,
+                                        showTitleHeader = false,
+                                        section = CustomSettingsSection.BACKUP_AND_SYNC,
+                                    )
+                                }
+
+                                SettingsPageId.UPDATES -> {
+                                    VolnaUpdatesAndAboutSettingsContent(
+                                        bottomPadding = LocalSettingsPageBottomPadding.current,
                                     )
                                 }
 

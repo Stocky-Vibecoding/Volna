@@ -1124,6 +1124,19 @@ private fun SettingsPageList(
 }
 
 @Composable
+private fun settingsToneAccent(tone: SettingsTone): Color =
+    when (tone) {
+        SettingsTone.PURPLE -> Color(0xFFB388FF)
+        SettingsTone.BLUE -> Color(0xFF64B5F6)
+        SettingsTone.CYAN -> Color(0xFF4DD0E1)
+        SettingsTone.GREEN -> Color(0xFF81C784)
+        SettingsTone.GOLD -> Color(0xFFFFD54F)
+        SettingsTone.ORANGE -> Color(0xFFFFB74D)
+        SettingsTone.ROSE -> Color(0xFFF48FB1)
+        SettingsTone.NEUTRAL -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+@Composable
 private fun SettingsRootGroup(
     title: String,
     pages: List<SettingsPageId>,
@@ -1145,11 +1158,55 @@ private fun SettingsRootGroup(
         ) {
             pages.forEachIndexed { index, pageId ->
                 registry[pageId]?.let { page ->
+                    val accent = settingsToneAccent(page.tone)
+                    val customIconRenderer = customPageIcons[pageId]
                     SettingsNavigationRow(
                         title = page.title,
                         subtitle = page.subtitle,
                         icon = page.icon,
-                        customIcon = customPageIcons[pageId],
+                        iconTint = accent,
+                        customIcon = { tint ->
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(tint.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (customIconRenderer != null) {
+                                    customIconRenderer(tint)
+                                } else {
+                                    Icon(page.icon, null, tint = tint, modifier = Modifier.size(22.dp))
+                                }
+                            }
+                        },
+                        trailingContent = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                page.badge?.takeIf { it.isNotBlank() }?.let { badgeText ->
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    ) {
+                                        Text(
+                                            text = badgeText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    MetrolistIcons.Outlined.ChevronRight,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
                         first = index == 0,
                         last = index == pages.lastIndex,
                         onClick = { onPageSelected(pageId) },
@@ -1200,7 +1257,7 @@ internal fun SettingsNavigationRow(
     ) {
         val resolvedIconTint = iconTint ?: MaterialTheme.colorScheme.onSurfaceVariant
         Box(
-            modifier = Modifier.size(iconSize + 8.dp),
+            modifier = Modifier.size(if (customIcon != null) 40.dp else iconSize + 8.dp),
             contentAlignment = Alignment.Center,
         ) {
             if (customIcon != null) {
@@ -1522,15 +1579,23 @@ private fun NavigationPaneItem(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(modifier = Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+        val accent = settingsToneAccent(page.tone)
+        Box(
+            modifier =
+                Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(accent.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
             Icon(
                 imageVector = page.icon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(24.dp),
+                tint = accent,
+                modifier = Modifier.size(21.dp),
             )
         }
-        Spacer(Modifier.width(16.dp))
+        Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 page.title,
@@ -1542,6 +1607,21 @@ private fun NavigationPaneItem(
                     it,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        page.badge?.takeIf { it.isNotBlank() }?.let { badgeText ->
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                 )
             }
         }

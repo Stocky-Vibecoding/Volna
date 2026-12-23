@@ -33,9 +33,9 @@ fun rememberMetrolistSettingsRegistry(
     if (SettingsPageId.VOLNA_SERVICES in host.availablePages) {
         builder.customPage(
             id = SettingsPageId.VOLNA_SERVICES,
-            title = "Сервисы и бэкап",
-            subtitle = "Яндекс.Музыка, VK, Gemini, Telegram-синк, .json и обновления",
-            icon = MetrolistIcons.Outlined.CloudUpload,
+            title = "Сервисы и API",
+            subtitle = "Яндекс.Музыка, VK, YouTube Music, Gemini и ручные токены",
+            icon = MetrolistIcons.Outlined.Language,
             tone = SettingsTone.PURPLE,
             searchTerms =
                 listOf(
@@ -44,14 +44,31 @@ fun rememberMetrolistSettingsRegistry(
                     "ВК",
                     "YouTube",
                     "Deezer",
+                    "Gemini",
+                    "Токен",
+                    "API",
+                    "Аккаунт",
+                ),
+        )
+    }
+
+    if (SettingsPageId.BACKUP_RESTORE in host.availablePages) {
+        builder.customPage(
+            id = SettingsPageId.BACKUP_RESTORE,
+            title = "Лайки и бэкап",
+            subtitle = "Синхронизация лайков, импорт, Telegram-синк и локальный .json",
+            icon = MetrolistIcons.Outlined.CloudUpload,
+            tone = SettingsTone.GREEN,
+            searchTerms =
+                listOf(
+                    "Лайки",
+                    "Импорт",
+                    "Синхронизация",
                     "Telegram",
                     "Телеграм",
-                    "Gemini",
                     "Бэкап",
-                    "Импорт",
-                    "Токен",
-                    "Синхронизация",
-                    "Обновления",
+                    "Избранное",
+                    "JSON",
                 ),
         )
     }
@@ -60,7 +77,7 @@ fun rememberMetrolistSettingsRegistry(
         builder.customPage(
             id = SettingsPageId.VOLNA_WAVE_AUDIO,
             title = "Движок Волны и звук",
-            subtitle = "Гибридный резолвер, антицензура F_ckCensor/VK, кроссфейд, нормализация и маскот",
+            subtitle = "Резолвер, антицензура F_ckCensor/VK, кроссфейд, нормализация и маскот",
             icon = MetrolistIcons.Outlined.AutoAwesome,
             tone = SettingsTone.BLUE,
             searchTerms =
@@ -81,8 +98,8 @@ fun rememberMetrolistSettingsRegistry(
     if (SettingsPageId.VOLNA_TASTE_FILTERS in host.availablePages) {
         builder.customPage(
             id = SettingsPageId.VOLNA_TASTE_FILTERS,
-            title = "Память вкуса и диагностика",
-            subtitle = "Базы F_ckCensor и ИИ-блоклист, лог резолвера, дизлайки и ЧС",
+            title = "Память вкуса и базы",
+            subtitle = "F_ckCensor, ИИ-блоклист 13k+, лог резолвера, дизлайки и ЧС",
             icon = MetrolistIcons.Outlined.Block,
             tone = SettingsTone.CYAN,
             searchTerms =
@@ -97,6 +114,27 @@ fun rememberMetrolistSettingsRegistry(
                     "F_ckCensor",
                     "ИИ",
                 ),
+        )
+    }
+
+    if (SettingsPageId.UPDATES in host.availablePages) {
+        builder.customPage(
+            id = SettingsPageId.UPDATES,
+            title = "Версия и обновления",
+            subtitle = host.updateSummary?.takeIf { it.isNotBlank() } ?: "Проверка обновлений Volna и о приложении",
+            icon = MetrolistIcons.Outlined.Info,
+            tone = SettingsTone.PURPLE,
+            searchTerms =
+                listOf(
+                    "Версия",
+                    "Обновления",
+                    "Обновить",
+                    "О приложении",
+                    "Volna",
+                    "GitHub",
+                    "APK",
+                ),
+            badge = host.updateBadge,
         )
     }
 
@@ -182,13 +220,17 @@ fun rememberMetrolistSettingsRegistry(
         SettingsTone.GOLD,
     )
 
-    // 5 цельных разделов Volna
-    if (SettingsPageId.VOLNA_SERVICES in host.availablePages) {
-        builder.rootGroup(
-            "Сервисы и бэкап",
-            SettingsPageId.VOLNA_SERVICES,
-        )
+    // 4 сбалансированные группы настроек Volna
+    val accountsAndData =
+        buildList {
+            if (SettingsPageId.VOLNA_SERVICES in host.availablePages) add(SettingsPageId.VOLNA_SERVICES)
+            if (SettingsPageId.BACKUP_RESTORE in host.availablePages) add(SettingsPageId.BACKUP_RESTORE)
+            if (SettingsPageId.STORAGE in host.availablePages) add(SettingsPageId.STORAGE)
+        }
+    if (accountsAndData.isNotEmpty()) {
+        builder.rootGroup("Аккаунты и данные", *accountsAndData.toTypedArray())
     }
+
     builder.rootGroup(
         "Волна и звук",
         *buildList {
@@ -197,23 +239,20 @@ fun rememberMetrolistSettingsRegistry(
             if (SettingsPageId.ANDROID_AUTO in host.availablePages) add(SettingsPageId.ANDROID_AUTO)
         }.toTypedArray(),
     )
+
     builder.rootGroup(
-        "Внешний вид",
-        SettingsPageId.APPEARANCE,
-        SettingsPageId.CONTENT,
-    )
-    if (SettingsPageId.STORAGE in host.availablePages) {
-        builder.rootGroup(
-            "Хранилище и офлайн",
-            SettingsPageId.STORAGE,
-        )
-    }
-    builder.rootGroup(
-        "Приватность и фильтры",
+        "Интерфейс и фильтры",
         *buildList {
+            add(SettingsPageId.APPEARANCE)
+            add(SettingsPageId.CONTENT)
             if (SettingsPageId.VOLNA_TASTE_FILTERS in host.availablePages) add(SettingsPageId.VOLNA_TASTE_FILTERS)
             add(SettingsPageId.PRIVACY)
         }.toTypedArray(),
     )
+
+    if (SettingsPageId.UPDATES in host.availablePages) {
+        builder.rootGroup("О приложении", SettingsPageId.UPDATES)
+    }
+
     return organizeSettingsRegistry(builder.build())
 }

@@ -111,6 +111,7 @@ data class SharedSettingsHost(
     val bottomContentPadding: Dp = 0.dp,
     val storageSummary: String? = null,
     val updateSummary: String? = null,
+    val updateBadge: String? = null,
     val availablePages: Set<SettingsPageId> = emptySet(),
     val externalPages: Set<SettingsPageId> = emptySet(),
     val initialPage: SettingsPageId? = null,
@@ -213,6 +214,7 @@ data class SettingsPageRegistration(
     val groups: List<SettingsGroupRegistration>,
     val custom: Boolean = false,
     val searchTerms: List<String> = emptyList(),
+    val badge: String? = null,
 )
 
 data class SettingsRootGroupRegistration(
@@ -485,8 +487,9 @@ internal class SettingsUiRegistryBuilder {
         icon: ImageVector,
         tone: SettingsTone,
         searchTerms: List<String> = emptyList(),
+        badge: String? = null,
     ) {
-        pages += SettingsPageRegistration(id, title, subtitle, icon, tone, emptyList(), custom = true, searchTerms = searchTerms)
+        pages += SettingsPageRegistration(id, title, subtitle, icon, tone, emptyList(), custom = true, searchTerms = searchTerms, badge = badge)
     }
 
     fun rootGroup(
