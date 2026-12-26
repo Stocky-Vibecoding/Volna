@@ -418,11 +418,26 @@ object TelegramSyncManager {
             }
         }
 
+    private const val MAX_BACKUP_DECODED_BYTES = 16 * 1024 * 1024
+
     fun decodeBackupBytes(bytes: ByteArray): String {
         val isGzip = bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()
         return if (isGzip) {
-            GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes().toString(Charsets.UTF_8) }
+            val out = ByteArrayOutputStream()
+            GZIPInputStream(ByteArrayInputStream(bytes)).use { input ->
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    require(total <= MAX_BACKUP_DECODED_BYTES) { "Файл бэкапа слишком большой (>16 МБ)" }
+                    out.write(buf, 0, n)
+                }
+            }
+            out.toString(Charsets.UTF_8.name())
         } else {
+            require(bytes.size <= MAX_BACKUP_DECODED_BYTES) { "Файл бэкапа слишком большой (>16 МБ)" }
             bytes.toString(Charsets.UTF_8)
         }
     }

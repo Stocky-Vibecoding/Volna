@@ -211,7 +211,7 @@ object AppUpdateManager {
     fun isApkReady(
         context: Context,
         update: AppUpdateInfo,
-    ): Boolean = isValidApkFile(apkTargetFile(context.applicationContext, update), update.apkSizeBytes, update.apkSha256)
+    ): Boolean = isValidApkFile(apkTargetFile(context.applicationContext, update), update.apkSizeBytes, expectedSha256 = null)
 
     fun downloadAndInstallUpdate(
         context: Context,
@@ -229,25 +229,15 @@ object AppUpdateManager {
         _statusError.value = null
 
         val targetFile = apkTargetFile(appContext, update)
-        if (isValidApkFile(targetFile, update.apkSizeBytes, update.apkSha256)) {
-            val sigError = verifyApkSignatureMatchesCurrentApp(appContext, targetFile)
-            if (sigError != null) {
-                runCatching { targetFile.delete() }
-                _statusError.value = sigError
-                onError(sigError)
-                return
-            }
-            launchApkInstallerOrRequestPermission(appContext, targetFile, onError)
-            return
-        }
+        val hasCachedCandidate = isValidApkFile(targetFile, update.apkSizeBytes, expectedSha256 = null)
 
-        _downloadProgress.value = 0f
+        _downloadProgress.value = if (hasCachedCandidate) 1f else 0f
         _downloadState.value =
             AppUpdateDownloadState(
-                progress = null,
-                downloadedBytes = 0L,
+                progress = if (hasCachedCandidate) 1f else null,
+                downloadedBytes = if (hasCachedCandidate) targetFile.length() else 0L,
                 totalBytes = update.apkSizeBytes,
-                statusText = "Подключение к GitHub…",
+                statusText = if (hasCachedCandidate) "Проверяю подпись и SHA-256…" else "Подключение к GitHub…",
             )
 
         downloadJob =
@@ -256,21 +246,29 @@ object AppUpdateManager {
                     val apkDir = targetFile.parentFile ?: File(appContext.cacheDir, "shared_apks")
                     apkDir.mkdirs()
 
-                    apkDir.listFiles()?.forEach { old ->
-                        if (old.name != targetFile.name && old.name != "${targetFile.name}.part") {
-                            runCatching { old.delete() }
+                    val cachedVerified =
+                        hasCachedCandidate && isValidApkFile(targetFile, update.apkSizeBytes, update.apkSha256)
+
+                    if (!cachedVerified) {
+                        if (hasCachedCandidate) {
+                            runCatching { targetFile.delete() }
                         }
-                    }
+                        apkDir.listFiles()?.forEach { old ->
+                            if (old.name != targetFile.name && old.name != "${targetFile.name}.part") {
+                                runCatching { old.delete() }
+                            }
+                        }
 
-                    downloadFileWithResume(
-                        urlStr = apkUrl,
-                        targetFile = targetFile,
-                        expectedSize = update.apkSizeBytes,
-                    )
+                        downloadFileWithResume(
+                            urlStr = apkUrl,
+                            targetFile = targetFile,
+                            expectedSize = update.apkSizeBytes,
+                        )
 
-                    if (!isValidApkFile(targetFile, update.apkSizeBytes, update.apkSha256)) {
-                        runCatching { targetFile.delete() }
-                        throw IllegalStateException("Скачанный файл не прошёл проверку целостности APK (SHA-256)")
+                        if (!isValidApkFile(targetFile, update.apkSizeBytes, update.apkSha256)) {
+                            runCatching { targetFile.delete() }
+                            throw IllegalStateException("Скачанный файл не прошёл проверку целостности APK (SHA-256)")
+                        }
                     }
 
                     val sigError = verifyApkSignatureMatchesCurrentApp(appContext, targetFile)

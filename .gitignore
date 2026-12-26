@@ -23,7 +23,9 @@ local.properties
 .externalNativeBuild
 .cxx
 *.keystore
+*.jks
 !debug.keystore
+promo/
 
 # Desktop
 *.dll

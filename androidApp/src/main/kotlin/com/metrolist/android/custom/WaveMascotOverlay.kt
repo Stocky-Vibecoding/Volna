@@ -325,8 +325,8 @@ private fun isAllowedOAuthUrl(
     if (!uri.scheme.equals("https", ignoreCase = true)) return false
     val allowed =
         when (provider) {
-            OAuthProvider.YANDEX -> listOf("yandex.ru", "yandex.com", "yandex.by", "yandex.kz", "ya.ru", "yastatic.net")
-            OAuthProvider.VK -> listOf("vk.com", "vk.ru", "vk.me", "userapi.com", "vk-cdn.net", "mail.ru")
+            OAuthProvider.YANDEX -> listOf("yandex.ru", "yandex.com", "yandex.by", "yandex.kz", "yandex.net", "ya.ru", "yastatic.net")
+            OAuthProvider.VK -> listOf("vk.com", "vk.ru", "vk.me", "vk.id", "userapi.com", "vk-cdn.net", "mail.ru")
         }
     return isHostAllowed(uri.host, allowed)
 }
