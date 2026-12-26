@@ -313,7 +313,7 @@ android {
             manifestPlaceholders["appLabel"] = "Volna"
             isDebuggable = false
             ndk.debugSymbolLevel = "NONE"
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) signingConfigs["release"] else signingConfigs.getByName("debug")
             matchingFallbacks += "release"
         }
         debug {

@@ -140,7 +140,7 @@ object CustomHttp {
         return try {
             clientFor(timeoutMs).newCall(request).execute().use { response ->
                 recordHostSuccess(host)
-                val text = response.body?.string().orEmpty()
+                val text = readBodyCapped(response.body, DEFAULT_MAX_BODY_BYTES)
                 val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()
                 HttpResult(code = response.code, body = text, retryAfterSeconds = retryAfter)
             }
@@ -148,6 +148,35 @@ object CustomHttp {
             recordHostTransportFailure(host)
             throw e
         }
+    }
+
+    private const val DEFAULT_MAX_BODY_BYTES = 12 * 1024 * 1024
+
+    private fun readBodyCapped(
+        body: okhttp3.ResponseBody?,
+        maxBytes: Int,
+    ): String {
+        if (body == null) return ""
+        val contentLen = body.contentLength()
+        if (contentLen > maxBytes.toLong()) {
+            throw java.io.IOException("Ответ сервера слишком большой (${contentLen / (1024 * 1024)} МБ)")
+        }
+        val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+        val out = java.io.ByteArrayOutputStream()
+        body.byteStream().use { input ->
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw java.io.IOException("Ответ сервера превысил лимит (${maxBytes / (1024 * 1024)} МБ)")
+                }
+                out.write(buf, 0, n)
+            }
+        }
+        return out.toString(charset.name())
     }
 
     suspend fun headOk(

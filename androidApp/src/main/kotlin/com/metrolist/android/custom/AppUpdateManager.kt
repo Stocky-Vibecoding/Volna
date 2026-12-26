@@ -2,10 +2,13 @@ package com.metrolist.android.custom
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings as AndroidSettings
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import com.metrolist.android.BuildConfig
 import com.metrolist.shared.network.sharedOkHttpClient
@@ -28,6 +31,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
@@ -41,6 +45,7 @@ data class AppUpdateInfo(
     val apkSizeBytes: Long,
     val releaseNotes: String,
     val publishedAt: String,
+    val apkSha256: String? = null,
 )
 
 data class AppUpdateDownloadState(
@@ -187,9 +192,10 @@ object AppUpdateManager {
         context: Context,
         url: String = _availableUpdate.value?.releaseUrl ?: REPO_RELEASES_PAGE_URL,
     ) {
+        val safeUrl = if (isTrustedGitHubRepoUrl(url)) url else REPO_RELEASES_PAGE_URL
         runCatching {
             val intent =
-                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
         }
@@ -205,7 +211,7 @@ object AppUpdateManager {
     fun isApkReady(
         context: Context,
         update: AppUpdateInfo,
-    ): Boolean = isValidApkFile(apkTargetFile(context.applicationContext, update), update.apkSizeBytes)
+    ): Boolean = isValidApkFile(apkTargetFile(context.applicationContext, update), update.apkSizeBytes, update.apkSha256)
 
     fun downloadAndInstallUpdate(
         context: Context,
@@ -213,7 +219,7 @@ object AppUpdateManager {
         onError: (String) -> Unit = {},
     ) {
         val apkUrl = update.apkDownloadUrl
-        if (apkUrl.isNullOrBlank()) {
+        if (apkUrl.isNullOrBlank() || !isTrustedApkDownloadUrl(apkUrl)) {
             openReleasePage(context, update.releaseUrl)
             return
         }
@@ -223,7 +229,14 @@ object AppUpdateManager {
         _statusError.value = null
 
         val targetFile = apkTargetFile(appContext, update)
-        if (isValidApkFile(targetFile, update.apkSizeBytes)) {
+        if (isValidApkFile(targetFile, update.apkSizeBytes, update.apkSha256)) {
+            val sigError = verifyApkSignatureMatchesCurrentApp(appContext, targetFile)
+            if (sigError != null) {
+                runCatching { targetFile.delete() }
+                _statusError.value = sigError
+                onError(sigError)
+                return
+            }
             launchApkInstallerOrRequestPermission(appContext, targetFile, onError)
             return
         }
@@ -255,9 +268,15 @@ object AppUpdateManager {
                         expectedSize = update.apkSizeBytes,
                     )
 
-                    if (!isValidApkFile(targetFile, update.apkSizeBytes)) {
+                    if (!isValidApkFile(targetFile, update.apkSizeBytes, update.apkSha256)) {
                         runCatching { targetFile.delete() }
-                        throw IllegalStateException("Скачанный файл не является APK (возможно, вмешался провайдер)")
+                        throw IllegalStateException("Скачанный файл не прошёл проверку целостности APK (SHA-256)")
+                    }
+
+                    val sigError = verifyApkSignatureMatchesCurrentApp(appContext, targetFile)
+                    if (sigError != null) {
+                        runCatching { targetFile.delete() }
+                        throw IllegalStateException(sigError)
                     }
 
                     withContext(Dispatchers.Main) {
@@ -290,9 +309,30 @@ object AppUpdateManager {
         return File(apkDir, "Volna-$safeTag.apk")
     }
 
+    private fun isTrustedGitHubRepoUrl(url: String): Boolean {
+        val uri = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase(Locale.US)
+        val host = uri.host?.lowercase(Locale.US)
+        val path = uri.encodedPath.orEmpty()
+        return scheme == "https" &&
+            host == "github.com" &&
+            path.startsWith("/Stocky-Vibecoding/Volna/", ignoreCase = true)
+    }
+
+    private fun isTrustedApkDownloadUrl(url: String): Boolean {
+        val uri = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase(Locale.US)
+        val host = uri.host?.lowercase(Locale.US)
+        val path = uri.encodedPath.orEmpty()
+        return scheme == "https" &&
+            host == "github.com" &&
+            path.startsWith("/Stocky-Vibecoding/Volna/releases/download/", ignoreCase = true)
+    }
+
     private fun isValidApkFile(
         file: File,
         expectedSize: Long,
+        expectedSha256: String? = null,
     ): Boolean {
         if (!file.exists() || !file.isFile) return false
         val len = file.length()
@@ -300,17 +340,102 @@ object AppUpdateManager {
         if (expectedSize > MIN_VALID_APK_BYTES && kotlin.math.abs(len - expectedSize) > 65_536L) {
             return false
         }
-        return runCatching {
-            val magic = ByteArray(4)
-            FileInputStream(file).use { input ->
-                input.read(magic) == 4 &&
-                    magic[0] == 0x50.toByte() &&
-                    magic[1] == 0x4B.toByte() &&
-                    magic[2] == 0x03.toByte() &&
-                    magic[3] == 0x04.toByte()
+        val magicOk =
+            runCatching {
+                val magic = ByteArray(4)
+                FileInputStream(file).use { input ->
+                    input.read(magic) == 4 &&
+                        magic[0] == 0x50.toByte() &&
+                        magic[1] == 0x4B.toByte() &&
+                        magic[2] == 0x03.toByte() &&
+                        magic[3] == 0x04.toByte()
+                }
+            }.getOrDefault(false)
+        if (!magicOk) return false
+        if (!expectedSha256.isNullOrBlank()) {
+            val actual = computeFileSha256(file) ?: return false
+            if (!actual.equals(expectedSha256, ignoreCase = true)) {
+                Log.w(TAG, "APK SHA-256 mismatch: expected=$expectedSha256 actual=$actual")
+                return false
             }
-        }.getOrDefault(false)
+        }
+        return true
     }
+
+    private fun computeFileSha256(file: File): String? =
+        runCatching {
+            val md = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { input ->
+                val buf = ByteArray(32 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        }.getOrNull()
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private object Api28SignatureHelper {
+        fun getInstalledSigners(
+            pm: PackageManager,
+            packageName: String,
+        ): Set<String> {
+            val info = pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signers = info.signingInfo?.apkContentsSigners ?: return emptySet()
+            return signers.map { sha256Hex(it.toByteArray()) }.toSet()
+        }
+
+        fun getArchivePackageAndSigners(
+            pm: PackageManager,
+            apkPath: String,
+        ): Pair<String?, Set<String>>? {
+            val info = pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNING_CERTIFICATES) ?: return null
+            val signers = info.signingInfo?.apkContentsSigners?.map { sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+            return info.packageName to signers
+        }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun verifyApkSignatureMatchesCurrentApp(
+        context: Context,
+        apkFile: File,
+    ): String? =
+        runCatching {
+            val pm = context.packageManager
+            val installedSigners: Set<String>
+            val archivePkg: String?
+            val archiveSigners: Set<String>
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                installedSigners = Api28SignatureHelper.getInstalledSigners(pm, context.packageName)
+                val pair = Api28SignatureHelper.getArchivePackageAndSigners(pm, apkFile.absolutePath)
+                    ?: return@runCatching "Не удалось прочитать пакет APK"
+                archivePkg = pair.first
+                archiveSigners = pair.second
+            } else {
+                @Suppress("DEPRECATION")
+                val instInfo: PackageInfo = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+                @Suppress("DEPRECATION")
+                installedSigners = instInfo.signatures?.map { sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+                @Suppress("DEPRECATION")
+                val archInfo: PackageInfo =
+                    pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+                        ?: return@runCatching "Не удалось прочитать пакет APK"
+                archivePkg = archInfo.packageName
+                @Suppress("DEPRECATION")
+                archiveSigners = archInfo.signatures?.map { sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+            }
+            if (archivePkg != context.packageName) {
+                return@runCatching "APK принадлежит другому пакету ($archivePkg)"
+            }
+            if (installedSigners.isNotEmpty() && archiveSigners.isNotEmpty() && installedSigners.none { it in archiveSigners }) {
+                return@runCatching "Подпись обновления отличается от установленной версии. Удали старую Volna и установи APK с GitHub Releases."
+            }
+            null
+        }.getOrNull()
 
     private fun launchApkInstallerOrRequestPermission(
         context: Context,
@@ -487,16 +612,24 @@ object AppUpdateManager {
         var apkUrl: String? = null
         var apkName: String? = null
         var apkSize = 0L
+        var apkSha256: String? = null
         val assets = obj.optJSONArray("assets")
         if (assets != null) {
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
                 val name = asset.optString("name").trim()
                 val dlUrl = asset.optString("browser_download_url").trim()
-                if (name.endsWith(".apk", ignoreCase = true) && dlUrl.isNotBlank()) {
+                if (name.endsWith(".apk", ignoreCase = true) && dlUrl.isNotBlank() && isTrustedApkDownloadUrl(dlUrl)) {
                     apkUrl = dlUrl
                     apkName = name
                     apkSize = asset.optLong("size", 0L)
+                    val rawDigest = asset.optString("digest").trim()
+                    if (rawDigest.startsWith("sha256:", ignoreCase = true)) {
+                        val hex = rawDigest.substringAfter(':').trim().lowercase(Locale.US)
+                        if (hex.length == 64 && hex.all { it in '0'..'9' || it in 'a'..'f' }) {
+                            apkSha256 = hex
+                        }
+                    }
                     break
                 }
             }
@@ -511,6 +644,7 @@ object AppUpdateManager {
             apkSizeBytes = apkSize,
             releaseNotes = body,
             publishedAt = publishedAt,
+            apkSha256 = apkSha256,
         )
     }
 
@@ -560,6 +694,9 @@ object AppUpdateManager {
                 }
 
                 downloadHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.request.url.isHttps) {
+                        throw IOException("Небезопасный HTTP-редирект при загрузке APK")
+                    }
                     val code = resp.code
                     if (code == 416 && resumeFrom > MIN_VALID_APK_BYTES) {
                         // Файл уже докачан целиком

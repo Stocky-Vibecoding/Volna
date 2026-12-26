@@ -126,6 +126,7 @@ object VolnaTrackShareManager {
     private const val SHARED_AUDIO_DIR = "shared_audio"
     private const val SHARED_IMAGES_DIR = "images"
     private const val CLEANUP_MAX_AGE_MS = 60L * 60L * 1_000L
+    private const val MAX_SHARE_AUDIO_BYTES = 45L * 1024L * 1024L
 
     private val downloadClient by lazy {
         sharedOkHttpClient
@@ -317,8 +318,20 @@ object VolnaTrackShareManager {
                         downloadClient.newCall(reqBuilder.build()).execute().use { resp ->
                             check(resp.isSuccessful) { "Ошибка загрузки трека (HTTP ${resp.code})" }
                             val body = resp.body ?: error("Пустой ответ при загрузке трека")
+                            val contentLen = body.contentLength()
+                            check(contentLen <= MAX_SHARE_AUDIO_BYTES) { "Файл слишком большой для отправки (>45 МБ)" }
                             FileOutputStream(tmpRaw).use { out ->
-                                body.byteStream().copyTo(out)
+                                val buf = ByteArray(32 * 1024)
+                                var written = 0L
+                                body.byteStream().use { input ->
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n <= 0) break
+                                        written += n
+                                        check(written <= MAX_SHARE_AUDIO_BYTES) { "Файл слишком большой для отправки (>45 МБ)" }
+                                        out.write(buf, 0, n)
+                                    }
+                                }
                             }
                         }
                         check(tmpRaw.length() > 16_384L) { "Файл трека оказался пустым" }
@@ -333,11 +346,14 @@ object VolnaTrackShareManager {
                     withContext(Dispatchers.IO) {
                         val dir = File(appCtx.cacheDir, SHARED_AUDIO_DIR).apply { mkdirs() }
                         cleanupOldFiles(dir)
-                        val bytes = rawFile.readBytes()
-                        val isMp3 = isMp3Data(bytes, detectedMime)
+                        check(rawFile.length() <= MAX_SHARE_AUDIO_BYTES) { "Файл слишком большой для отправки (>45 МБ)" }
+                        val headerProbe = ByteArray(16)
+                        val probeLen = rawFile.inputStream().use { it.read(headerProbe) }.coerceAtLeast(0)
+                        val isMp3 = isMp3Data(headerProbe.copyOf(probeLen), detectedMime)
                         val safeBaseName = sanitizeFileName("$artist - $title")
                         val (outFile, shareMime) =
                             if (isMp3) {
+                                val bytes = rawFile.readBytes()
                                 val coverJpeg = coverBmp?.let { encodeCoverJpeg(it) }
                                 val stripped = stripExistingId3Tags(bytes)
                                 val id3Header = buildCleanId3v23Tag(title = title, artist = artist, album = album, coverJpeg = coverJpeg)
@@ -358,7 +374,11 @@ object VolnaTrackShareManager {
                                         else -> "m4a"
                                     }
                                 val target = File(dir, "$safeBaseName.$ext")
-                                FileOutputStream(target).use { fos -> fos.write(bytes) }
+                                rawFile.inputStream().use { input ->
+                                    FileOutputStream(target).use { fos ->
+                                        input.copyTo(fos)
+                                    }
+                                }
                                 target to (detectedMime?.substringBefore(';')?.takeIf { it.startsWith("audio/") } ?: "audio/*")
                             }
                         val uri = FileProvider.getUriForFile(appCtx, "${appCtx.packageName}.fileprovider", outFile)

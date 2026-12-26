@@ -2314,9 +2314,10 @@ class AiWaveEngine(
             WaveSource.YOUTUBE -> {
                 runCatching {
                     val repo = GlobalYouTubeRepository.instance
+                    val continuationToken = lastYouTubeRadioContinuation
                     val page =
-                        if (!pivotVibe && !lastYouTubeRadioContinuation.isNullOrBlank()) {
-                            runCatching { repo.continueRadioQueue(lastYouTubeRadioContinuation!!) }.getOrNull()
+                        if (!pivotVibe && !continuationToken.isNullOrBlank()) {
+                            runCatching { repo.continueRadioQueue(continuationToken) }.getOrNull()
                         } else {
                             null
                         } ?: run {
@@ -4416,12 +4417,15 @@ class AiWaveEngine(
                         deezerTrack != null &&
                         datesMs.isEmpty()
 
+                val ymProvider = yandex
+                val dzProvider = deezer
+                val dzTrack = deezerTrack
                 if (needYandexCrossLookup || needDeezerDateLookup) {
                     val ymLookupTask =
-                        if (needYandexCrossLookup) {
+                        if (needYandexCrossLookup && ymProvider != null) {
                             async(Dispatchers.IO) {
                                 try {
-                                    withTimeoutOrNull(2_200L) { yandex!!.lookupTrackReleaseInfo(artist, title) }
+                                    withTimeoutOrNull(2_200L) { ymProvider.lookupTrackReleaseInfo(artist, title) }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (_: Exception) {
@@ -4432,10 +4436,10 @@ class AiWaveEngine(
                             null
                         }
                     val dzDateTask =
-                        if (needDeezerDateLookup) {
+                        if (needDeezerDateLookup && dzProvider != null && dzTrack != null) {
                             async(Dispatchers.IO) {
                                 try {
-                                    withTimeoutOrNull(1_800L) { deezer!!.fetchTrackReleaseDateMs(deezerTrack!!.externalId) }
+                                    withTimeoutOrNull(1_800L) { dzProvider.fetchTrackReleaseDateMs(dzTrack.externalId) }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (_: Exception) {

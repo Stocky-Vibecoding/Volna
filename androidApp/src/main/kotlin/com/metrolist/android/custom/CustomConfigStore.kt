@@ -4,8 +4,13 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import coil3.SingletonImageLoader
 import java.io.File
+import java.security.KeyStore
 import com.metrolist.shared.ui.components.LocalProfileBridge
 import com.metrolist.shared.ui.screens.CustomHomeShelvesBridge
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +26,12 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.BadPaddingException
+import javax.crypto.Cipher
+import javax.crypto.IllegalBlockSizeException
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 enum class FallbackCoverStyle(
     val label: String,
@@ -469,12 +480,113 @@ data class CustomAppConfig(
     }
 }
 
+private class VolnaSecretVault(
+    context: Context,
+) {
+    private val prefs = context.applicationContext.getSharedPreferences(VAULT_PREFS_NAME, Context.MODE_PRIVATE)
+
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
+    fun get(name: String): String? {
+        val raw = prefs.getString(name, null) ?: return null
+        return decrypt(name, raw)
+    }
+
+    fun put(
+        name: String,
+        value: String,
+    ): Boolean {
+        if (value.isBlank()) {
+            prefs.edit().remove(name).apply()
+            return true
+        }
+        return runCatching {
+            val encrypted = withKey { encrypt(name, value, it) }
+            prefs.edit().putString(name, encrypted).apply()
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun encrypt(
+        name: String,
+        value: String,
+        secretKey: SecretKey,
+    ): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+        cipher.updateAAD(name.encodeToByteArray())
+        val encrypted = cipher.doFinal(value.encodeToByteArray())
+        return Base64.encodeToString(cipher.iv + encrypted, Base64.NO_WRAP)
+    }
+
+    private fun decrypt(
+        name: String,
+        encoded: String,
+    ): String? =
+        runCatching {
+            val payload = Base64.decode(encoded, Base64.NO_WRAP)
+            require(payload.size > GCM_NONCE_BYTES)
+            withKey { secretKey ->
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, payload, 0, GCM_NONCE_BYTES))
+                cipher.updateAAD(name.encodeToByteArray())
+                cipher.doFinal(payload, GCM_NONCE_BYTES, payload.size - GCM_NONCE_BYTES).decodeToString()
+            }
+        }.getOrElse { err ->
+            if (err is IllegalArgumentException || err is BadPaddingException || err is IllegalBlockSizeException) {
+                prefs.edit().remove(name).apply()
+            }
+            null
+        }
+
+    @Synchronized
+    private fun <T> withKey(block: (SecretKey) -> T): T {
+        val key = cachedKey ?: loadOrCreateKey().also { cachedKey = it }
+        return try {
+            block(key)
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            runCatching { KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }.deleteEntry(KEY_ALIAS) }
+            cachedKey = null
+            val fresh = loadOrCreateKey().also { cachedKey = it }
+            block(fresh)
+        }
+    }
+
+    private fun loadOrCreateKey(): SecretKey {
+        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        return KeyGenerator
+            .getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+            .apply {
+                init(
+                    KeyGenParameterSpec
+                        .Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setRandomizedEncryptionRequired(true)
+                        .build(),
+                )
+            }.generateKey()
+    }
+
+    companion object {
+        const val VAULT_PREFS_NAME = "volna_secret_vault"
+        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+        private const val KEY_ALIAS = "volna.custom.secrets.v1"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_NONCE_BYTES = 12
+        private const val GCM_TAG_BITS = 128
+    }
+}
+
 class CustomConfigStore(
     context: Context,
 ) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val censorshipPrefs = appContext.getSharedPreferences(CENSORSHIP_PREFS_NAME, Context.MODE_PRIVATE)
+    private val secretVault = VolnaSecretVault(appContext)
     private val stateLock = Any()
     private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val persistChannel = Channel<CustomAppConfig>(Channel.CONFLATED)
@@ -515,7 +627,11 @@ class CustomConfigStore(
                     latest = newer
                 }
                 runCatching {
-                    prefs.edit().putString(KEY_CONFIG_JSON, toJson(latest).toString()).apply()
+                    val vaultOk =
+                        secretVault.put(SECRET_YANDEX_TOKEN, latest.yandexToken) &&
+                            secretVault.put(SECRET_VK_TOKEN, latest.vkToken) &&
+                            secretVault.put(SECRET_GEMINI_API_KEY, latest.geminiApiKey)
+                    prefs.edit().putString(KEY_CONFIG_JSON, toJson(latest, includeSecrets = !vaultOk).toString()).apply()
                 }
             }
         }
@@ -1282,8 +1398,38 @@ class CustomConfigStore(
     }
 
     private fun loadInitial(): CustomAppConfig {
-        val raw = prefs.getString(KEY_CONFIG_JSON, null) ?: return CustomAppConfig()
-        return runCatching { fromJson(JSONObject(raw)) }.getOrDefault(CustomAppConfig())
+        val raw = prefs.getString(KEY_CONFIG_JSON, null)
+        val parsed =
+            if (raw != null) {
+                runCatching { fromJson(JSONObject(raw)) }.getOrDefault(CustomAppConfig())
+            } else {
+                CustomAppConfig()
+            }
+        val vaultYandex = secretVault.get(SECRET_YANDEX_TOKEN).orEmpty()
+        val vaultVk = secretVault.get(SECRET_VK_TOKEN).orEmpty()
+        val vaultGemini = secretVault.get(SECRET_GEMINI_API_KEY).orEmpty()
+        val merged =
+            parsed.copy(
+                yandexToken = vaultYandex.ifBlank { parsed.yandexToken },
+                vkToken = vaultVk.ifBlank { parsed.vkToken },
+                geminiApiKey = vaultGemini.ifBlank { parsed.geminiApiKey },
+            )
+        val hadPlaintextSecrets =
+            parsed.yandexToken.isNotBlank() ||
+                parsed.vkToken.isNotBlank() ||
+                parsed.geminiApiKey.isNotBlank()
+        if (hadPlaintextSecrets) {
+            val migrated =
+                secretVault.put(SECRET_YANDEX_TOKEN, merged.yandexToken) &&
+                    secretVault.put(SECRET_VK_TOKEN, merged.vkToken) &&
+                    secretVault.put(SECRET_GEMINI_API_KEY, merged.geminiApiKey)
+            if (migrated) {
+                runCatching {
+                    prefs.edit().putString(KEY_CONFIG_JSON, toJson(merged, includeSecrets = false).toString()).apply()
+                }
+            }
+        }
+        return merged
     }
 
     fun applyRuntimeIntegrations(
@@ -1661,6 +1807,9 @@ class CustomConfigStore(
         private const val PREFS_NAME = "stocky_custom_engine_prefs"
         private const val CENSORSHIP_PREFS_NAME = "stocky_censorship_cache_prefs_v2"
         private const val KEY_CONFIG_JSON = "custom_config_v2"
+        private const val SECRET_YANDEX_TOKEN = "yandex_token"
+        private const val SECRET_VK_TOKEN = "vk_token"
+        private const val SECRET_GEMINI_API_KEY = "gemini_api_key"
         private const val MAX_LIKED_BACKUP = 5_000
         private const val MAX_EXTERNAL_TASTE = 1_500
         private const val MAX_LOCAL_ARTISTS = 400

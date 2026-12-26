@@ -303,8 +303,51 @@ private fun extractIntentFallbackUrl(intentUri: String): String? {
     val encoded = intentUri.substring(idx + marker.length).substringBefore(';').trim()
     if (encoded.isBlank()) return null
     return runCatching { URLDecoder.decode(encoded, "UTF-8") }.getOrNull()?.takeIf {
-        it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+        it.startsWith("https://", ignoreCase = true)
     }
+}
+
+private fun isHostAllowed(
+    host: String?,
+    allowedSuffixes: List<String>,
+): Boolean {
+    val clean = host?.trim()?.lowercase(java.util.Locale.US)?.trimEnd('.') ?: return false
+    if (clean.isBlank()) return false
+    return allowedSuffixes.any { suffix -> clean == suffix || clean.endsWith(".$suffix") }
+}
+
+private fun isAllowedOAuthUrl(
+    provider: OAuthProvider,
+    rawUrl: String?,
+): Boolean {
+    if (rawUrl.isNullOrBlank()) return false
+    val uri = runCatching { android.net.Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
+    if (!uri.scheme.equals("https", ignoreCase = true)) return false
+    val allowed =
+        when (provider) {
+            OAuthProvider.YANDEX -> listOf("yandex.ru", "yandex.com", "yandex.by", "yandex.kz", "ya.ru", "yastatic.net")
+            OAuthProvider.VK -> listOf("vk.com", "vk.ru", "vk.me", "userapi.com", "vk-cdn.net", "mail.ru")
+        }
+    return isHostAllowed(uri.host, allowed)
+}
+
+private fun isAllowedGeminiStudioUrl(rawUrl: String?): Boolean {
+    if (rawUrl.isNullOrBlank()) return false
+    val uri = runCatching { android.net.Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
+    if (!uri.scheme.equals("https", ignoreCase = true)) return false
+    return isHostAllowed(
+        uri.host,
+        listOf(
+            "aistudio.google.com",
+            "accounts.google.com",
+            "google.com",
+            "googleapis.com",
+            "gstatic.com",
+            "googleusercontent.com",
+            "accounts.youtube.com",
+            "withgoogle.com",
+        ),
+    )
 }
 
 object CustomAuthWebViewHelper {
@@ -609,6 +652,7 @@ private fun ServiceOAuthWebViewDialog(
                                     ): Boolean {
                                         val parentView = view ?: return false
                                         val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                        var popupDestroyed = false
                                         val popup =
                                             WebView(parentView.context).apply {
                                                 webViewClient =
@@ -620,12 +664,12 @@ private fun ServiceOAuthWebViewDialog(
                                                             val rawUrl = req?.url?.toString().orEmpty()
                                                             val popupScheme = req?.url?.scheme?.lowercase().orEmpty()
                                                             when {
-                                                                popupScheme == "http" || popupScheme == "https" -> {
+                                                                popupScheme == "https" && isAllowedOAuthUrl(provider, rawUrl) -> {
                                                                     parentView.loadUrl(rawUrl)
                                                                 }
                                                                 popupScheme == "intent" -> {
                                                                     val fb = extractIntentFallbackUrl(rawUrl)
-                                                                    if (fb != null) {
+                                                                    if (fb != null && isAllowedOAuthUrl(provider, fb)) {
                                                                         parentView.loadUrl(fb)
                                                                     } else if (provider == OAuthProvider.VK) {
                                                                         parentView.loadUrl(VK_WEB_LOGIN_URL)
@@ -635,11 +679,29 @@ private fun ServiceOAuthWebViewDialog(
                                                                     parentView.loadUrl(VK_WEB_LOGIN_URL)
                                                                 }
                                                             }
-                                                            runCatching { popupView?.destroy() }
+                                                            if (!popupDestroyed) {
+                                                                popupDestroyed = true
+                                                                runCatching {
+                                                                    popupView?.stopLoading()
+                                                                    popupView?.destroy()
+                                                                }
+                                                            }
                                                             return true
                                                         }
                                                     }
                                             }
+                                        popup.postDelayed(
+                                            {
+                                                if (!popupDestroyed) {
+                                                    popupDestroyed = true
+                                                    runCatching {
+                                                        popup.stopLoading()
+                                                        popup.destroy()
+                                                    }
+                                                }
+                                            },
+                                            5_000L,
+                                        )
                                         transport.webView = popup
                                         resultMsg.sendToTarget()
                                         return true
@@ -676,14 +738,14 @@ private fun ServiceOAuthWebViewDialog(
                                         val scheme = request.url?.scheme?.lowercase().orEmpty()
                                         if (scheme == "intent") {
                                             val fallback = extractIntentFallbackUrl(u)
-                                            if (fallback != null) {
+                                            if (fallback != null && isAllowedOAuthUrl(provider, fallback)) {
                                                 view?.loadUrl(fallback)
                                             } else if (provider == OAuthProvider.VK) {
                                                 view?.loadUrl(VK_WEB_LOGIN_URL)
                                             }
                                             return true
                                         }
-                                        if (scheme != "http" && scheme != "https") {
+                                        if (scheme != "https") {
                                             if (provider == OAuthProvider.VK &&
                                                 (scheme == "vk" || scheme == "vkauth" || scheme == "vkid" || scheme == "vkontakte")
                                             ) {
@@ -691,7 +753,7 @@ private fun ServiceOAuthWebViewDialog(
                                             }
                                             return true
                                         }
-                                        return false
+                                        return !isAllowedOAuthUrl(provider, u)
                                     }
 
                                     override fun doUpdateVisitedHistory(
@@ -1706,8 +1768,9 @@ fun WaveHomeScreen(
         }
     }
 
-    if (showSourcePickerSheet && currentSong != null) {
-        val song = currentSong!!
+    val pickerSong = currentSong
+    if (showSourcePickerSheet && pickerSong != null) {
+        val song = pickerSong
         val artist = song.artists.joinToString(", ") { it.name }.trim()
         val currentOverride = configStore.getTrackSourceOverride(song.id, artist, song.title)
         val sheetState =
@@ -1767,8 +1830,9 @@ fun WaveHomeScreen(
         }
     }
 
-    if (showUpdateSheet && availableUpdate != null) {
-        val upd = availableUpdate!!
+    val updateInfo = availableUpdate
+    if (showUpdateSheet && updateInfo != null) {
+        val upd = updateInfo
         val sheetState =
             rememberModalSheetState(
                 initialValue = SheetValue.Hidden,
@@ -4498,8 +4562,9 @@ fun CustomEngineSettingsContent(
         }
     }
 
-    if (showSettingsUpdateSheet && availableUpdate != null) {
-        val upd = availableUpdate!!
+    val settingsUpdateInfo = availableUpdate
+    if (showSettingsUpdateSheet && settingsUpdateInfo != null) {
+        val upd = settingsUpdateInfo
         val sheetState =
             rememberModalSheetState(
                 initialValue = SheetValue.Hidden,
@@ -5955,9 +6020,10 @@ fun VolnaFallbackCoverModalSheet(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                     ) {
-                        if (customCoverPreview != null) {
+                        val previewBitmap = customCoverPreview
+                        if (previewBitmap != null) {
                             Image(
-                                bitmap = customCoverPreview!!,
+                                bitmap = previewBitmap,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
@@ -6701,6 +6767,14 @@ private fun GeminiApiKeyWebViewDialog(
                                 }
                             webViewClient =
                                 object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                    ): Boolean {
+                                        val u = request?.url?.toString() ?: return true
+                                        return !isAllowedGeminiStudioUrl(u)
+                                    }
+
                                     override fun onPageFinished(
                                         view: WebView?,
                                         url: String?,
@@ -6898,13 +6972,14 @@ fun SearchAiPlaylistCard(
                 }
 
                 result != null -> {
-                    val songs = result!!.songs
+                    val readyResult = result
+                    val songs = readyResult.songs
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Button(
-                            onClick = { onPlaySongs(songs, 0, result!!.query) },
+                            onClick = { onPlaySongs(songs, 0, readyResult.query) },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         ) {
                             Icon(MetrolistIcons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -6919,7 +6994,7 @@ fun SearchAiPlaylistCard(
                         }
                         if (onSaveToLibrary != null) {
                             OutlinedButton(
-                                onClick = { onSaveToLibrary(result!!.query, songs) },
+                                onClick = { onSaveToLibrary(readyResult.query, songs) },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             ) {
                                 Text("В плейлисты")
@@ -6954,7 +7029,7 @@ fun SearchAiPlaylistCard(
                                     Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
-                                        .clickable { onPlaySongs(songs, index, result!!.query) }
+                                        .clickable { onPlaySongs(songs, index, readyResult.query) }
                                         .padding(vertical = 4.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {

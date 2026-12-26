@@ -139,7 +139,7 @@ object CustomAutoBackupManager {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(now))
             val target = File(dir, "$FILE_PREFIX$stamp$FILE_SUFFIX")
             val tmp = File(dir, "$FILE_PREFIX$stamp.tmp")
-            val payload = configStore.exportToJson(extraLikedIds = extraLikedIds)
+            val payload = configStore.exportToJson(extraLikedIds = extraLikedIds, includeSecrets = false)
             tmp.writeText(payload, Charsets.UTF_8)
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
