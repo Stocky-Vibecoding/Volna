@@ -2,8 +2,10 @@ package com.metrolist.android.playback
 
 import androidx.media3.common.Player
 import com.metrolist.shared.playback.PlaybackProgressWatchdog
+import com.metrolist.shared.playback.PlaybackStallAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -47,10 +49,10 @@ class PlaybackPollingPolicyTest {
             shouldMonitorPlaybackProgress(true, Player.PLAYBACK_SUPPRESSION_REASON_NONE, state, false, true),
             time,
         )
-        assertFalse(sample(66_000L, Player.STATE_READY, 0L))
-        assertFalse(sample(66_927L, Player.STATE_BUFFERING, 1_000L))
-        assertFalse(sample(66_927L, Player.STATE_READY, 1_165L))
-        assertFalse(sample(67_869L, Player.STATE_READY, 2_761L))
+        assertNull(sample(66_000L, Player.STATE_READY, 0L))
+        assertNull(sample(66_927L, Player.STATE_BUFFERING, 1_000L))
+        assertNull(sample(66_927L, Player.STATE_READY, 1_165L))
+        assertNull(sample(67_869L, Player.STATE_READY, 2_761L))
     }
 
     @Test
@@ -60,10 +62,10 @@ class PlaybackPollingPolicyTest {
             val expectProgress =
                 shouldMonitorPlaybackProgress(true, Player.PLAYBACK_SUPPRESSION_REASON_NONE, Player.STATE_READY, false, offload)
             for (elapsed in 0L until 12_000L step interval(position = 70_000, duration = 219_000)) {
-                assertFalse(watchdog.observe(1L, 70_000L, 219_000L, expectProgress, elapsed))
+                assertNull(watchdog.observe(1L, 70_000L, 219_000L, expectProgress, elapsed))
             }
-            assertTrue(watchdog.observe(1L, 70_000L, 219_000L, expectProgress, 12_000L))
-            assertFalse(watchdog.observe(1L, 70_000L, 219_000L, expectProgress, 13_000L))
+            assertEquals(PlaybackStallAction.RECOVER, watchdog.observe(1L, 70_000L, 219_000L, expectProgress, 12_000L))
+            assertNull(watchdog.observe(1L, 70_000L, 219_000L, expectProgress, 13_000L))
         }
     }
 
@@ -74,11 +76,9 @@ class PlaybackPollingPolicyTest {
         watchdog.observe(1L, 59_000L, 60_000L, true, 1_000L)
         tracker.onSleepingForOffload(nowMs = 1_000L, outputPosition = 10L)
 
-        assertFalse(watchdog.observe(1L, 59_000L, 60_000L, true, 2_999L))
-        assertEquals(0L, watchdog.stalledForMs(2_999L))
+        assertNull(watchdog.observe(1L, 59_000L, 60_000L, true, 2_999L))
         assertFalse(tracker.shouldDisableOffload(outputPosition = 10L, expectProgress = true, nowMs = 2_999L))
-        assertFalse(watchdog.observe(1L, 59_000L, 60_000L, true, 3_000L))
-        assertEquals(0L, watchdog.stalledForMs(3_000L))
+        assertNull(watchdog.observe(1L, 59_000L, 60_000L, true, 3_000L))
         assertTrue(tracker.shouldDisableOffload(outputPosition = 10L, expectProgress = true, nowMs = 3_000L))
     }
 
@@ -98,12 +98,13 @@ class PlaybackPollingPolicyTest {
             val tracker = OffloadSleepStallTracker()
             val watchdog = PlaybackProgressWatchdog()
             tracker.onSleepingForOffload(nowMs = 1_000L, outputPosition = initialOutputPosition)
-            assertFalse(watchdog.observe(1L, 70_000L, 219_000L, true, 1_000L))
+            assertNull(watchdog.observe(1L, 70_000L, 219_000L, true, 1_000L))
 
             assertFalse(tracker.shouldDisableOffload(outputPosition = null, expectProgress = true, nowMs = 1_500L))
             assertFalse(tracker.shouldDisableOffload(outputPosition = null, expectProgress = true, nowMs = 3_000L))
+            assertNull(watchdog.observe(1L, 70_000L, 219_000L, true, 7_000L))
             assertFalse(tracker.shouldDisableOffload(outputPosition = null, expectProgress = true, nowMs = 13_000L))
-            assertTrue(watchdog.observe(1L, 70_000L, 219_000L, true, 13_000L))
+            assertEquals(PlaybackStallAction.RECOVER, watchdog.observe(1L, 70_000L, 219_000L, true, 13_000L))
         }
     }
 
@@ -152,12 +153,13 @@ class PlaybackPollingPolicyTest {
             expectProgress = shouldMonitorPlaybackProgress(true, Player.PLAYBACK_SUPPRESSION_REASON_NONE, state, false, false),
             nowMs = time,
         )
-        assertFalse(sample(Player.STATE_READY, 0L))
-        assertFalse(sample(Player.STATE_BUFFERING, 11_000L))
-        assertFalse(sample(Player.STATE_BUFFERING, 60_000L))
-        assertFalse(sample(Player.STATE_READY, 61_000L))
-        assertFalse(sample(Player.STATE_READY, 72_000L))
-        assertTrue(sample(Player.STATE_READY, 73_000L))
+        assertNull(sample(Player.STATE_READY, 0L))
+        assertNull(sample(Player.STATE_BUFFERING, 11_000L))
+        assertNull(sample(Player.STATE_BUFFERING, 60_000L))
+        assertNull(sample(Player.STATE_READY, 61_000L))
+        assertNull(sample(Player.STATE_READY, 66_000L))
+        assertNull(sample(Player.STATE_READY, 72_000L))
+        assertEquals(PlaybackStallAction.RECOVER, sample(Player.STATE_READY, 73_000L))
         assertTrue(shouldMonitorPlaybackProgress(true, Player.PLAYBACK_SUPPRESSION_REASON_NONE, Player.STATE_BUFFERING, false, true))
     }
 

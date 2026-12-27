@@ -226,10 +226,10 @@ fun HomeScreen(
         CustomHomeShelvesBridge.requestLoad(force = false)
     }
 
-    // Если на диске лежал старый снимок без артистов/новинок — разово подгружаем свежий
+    // Если на диске лежал пустой/битый снимок без чарта — разово подгружаем свежий (не дублируя уже идущую загрузку)
     LaunchedEffect(snapshot.updatedAtMs, isOffline) {
         if (!isOffline && !refreshedLegacySnapshot && snapshot.updatedAtMs > 0L &&
-            (snapshot.yandexNewReleases.isEmpty() || snapshot.yandexArtists.isEmpty())
+            snapshot.yandexChart.isEmpty() && !CustomHomeShelvesBridge.isLoading
         ) {
             refreshedLegacySnapshot = true
             CustomHomeShelvesBridge.requestLoad(force = true)

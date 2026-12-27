@@ -162,58 +162,184 @@ class CustomCatalogProvider(
     private fun deezerClient(): DeezerReferenceClient =
         HybridStreamResolver.getDeezerClient() ?: fallbackDeezerClient
 
-    suspend fun loadHomeSnapshot(): HomeCatalogSnapshot =
+    suspend fun loadHomeSnapshot(
+        onPartialUpdate: (suspend (HomeCatalogSnapshot) -> Unit)? = null,
+    ): HomeCatalogSnapshot =
         coroutineScope {
-            val yandexChartTask = async { fetchYandexChartWithArtists(24) }
-            val yandexNewTask = async { fetchYandexNewReleases(24) }
-            val yandexPersonalTask = async { fetchYandexPersonalMixes() }
-            val vkBundleTask = async { fetchVkHomeBundle() }
-            val deezerChartTask = async { deezerClient().fetchChart(24) }
-            val deezerArtistsTask = async { deezerClient().fetchChartArtists(18) }
-            val deezerNewTask = async { deezerClient().fetchNewReleaseTracks(20) }
+            val prev = _homeSnapshot.value
+            val updateLock = Mutex()
+            var working = prev
 
-            val yandexNew = yandexNewTask.await().distinctBy { it.externalId }
-            val radarTask = async { fetchReleaseRadar(limit = 20, preloadedYandexNew = yandexNew) }
+            suspend fun publish(transform: (HomeCatalogSnapshot) -> HomeCatalogSnapshot) {
+                val next =
+                    updateLock.withLock {
+                        working = transform(working)
+                        if (working.isNotEmpty) {
+                            _homeSnapshot.value = working
+                        }
+                        working
+                    }
+                if (next.isNotEmpty) {
+                    onPartialUpdate?.invoke(next)
+                }
+            }
 
-            val (ymChart, ymArtists) = yandexChartTask.await()
-            val (dailyPair, premierePair, dejaVuPair) = yandexPersonalTask.await()
-            val vkBundle = vkBundleTask.await()
+            val yandexChartTask =
+                async(Dispatchers.IO) {
+                    val res = withTimeoutOrNull(5_500L) { fetchYandexChartWithArtists(24) }
+                    if (res != null && (res.first.isNotEmpty() || res.second.isNotEmpty())) {
+                        publish { cur ->
+                            cur.copy(
+                                yandexChart = res.first.distinctBy { it.externalId }.ifEmpty { cur.yandexChart },
+                                yandexArtists = res.second.distinctBy { it.name.lowercase() }.ifEmpty { cur.yandexArtists },
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                        }
+                    }
+                    res
+                }
 
-            HomeCatalogSnapshot(
-                yandexChart = ymChart.distinctBy { it.externalId },
-                yandexNewReleases = yandexNew,
-                yandexDailyTitle = dailyPair.first,
-                yandexDailyTracks = dailyPair.second.distinctBy { it.externalId },
-                yandexPremiereTitle = premierePair.first,
-                yandexPremiereTracks = premierePair.second.distinctBy { it.externalId },
-                yandexDejaVuTitle = dejaVuPair.first,
-                yandexDejaVuTracks = dejaVuPair.second.distinctBy { it.externalId },
-                yandexArtists = ymArtists.distinctBy { it.name.lowercase() },
-                vkChart = vkBundle.recs.distinctBy { it.externalId },
-                vkPopular = vkBundle.popular.distinctBy { it.externalId },
-                vkNewReleases = vkBundle.newReleases.distinctBy { it.externalId },
-                vkArtists = vkBundle.artists.distinctBy { it.name.lowercase() },
-                vkMyMusic = emptyList(),
-                deezerChart = deezerChartTask.await().distinctBy { it.externalId },
-                deezerNewReleases = deezerNewTask.await().distinctBy { it.externalId },
-                deezerArtists = deezerArtistsTask.await().distinctBy { it.name.lowercase() },
-                releaseRadar =
-                    radarTask
-                        .await()
-                        .distinctBy { CustomConfigStore.buildTrackKey(it.artist, it.title).ifBlank { it.externalId } },
-                updatedAtMs = System.currentTimeMillis(),
-            )
+            val yandexNewTask =
+                async(Dispatchers.IO) {
+                    val items = withTimeoutOrNull(5_500L) { fetchYandexNewReleases(24) }.orEmpty().distinctBy { it.externalId }
+                    if (items.isNotEmpty()) {
+                        publish { cur ->
+                            cur.copy(
+                                yandexNewReleases = items,
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                        }
+                    }
+                    items
+                }
+
+            val yandexPersonalTask =
+                async(Dispatchers.IO) {
+                    val res = withTimeoutOrNull(6_000L) { fetchYandexPersonalMixes() }
+                    if (res != null) {
+                        val (dailyPair, premierePair, dejaVuPair) = res
+                        if (dailyPair.second.isNotEmpty() || premierePair.second.isNotEmpty() || dejaVuPair.second.isNotEmpty()) {
+                            publish { cur ->
+                                cur.copy(
+                                    yandexDailyTitle = dailyPair.first,
+                                    yandexDailyTracks = dailyPair.second.distinctBy { it.externalId }.ifEmpty { cur.yandexDailyTracks },
+                                    yandexPremiereTitle = premierePair.first,
+                                    yandexPremiereTracks = premierePair.second.distinctBy { it.externalId }.ifEmpty { cur.yandexPremiereTracks },
+                                    yandexDejaVuTitle = dejaVuPair.first,
+                                    yandexDejaVuTracks = dejaVuPair.second.distinctBy { it.externalId }.ifEmpty { cur.yandexDejaVuTracks },
+                                    updatedAtMs = System.currentTimeMillis(),
+                                )
+                            }
+                        }
+                    }
+                    res
+                }
+
+            val vkBundleTask =
+                async(Dispatchers.IO) {
+                    val bundle = withTimeoutOrNull(6_500L) { fetchVkHomeBundle() }
+                    if (bundle != null && (bundle.recs.isNotEmpty() || bundle.popular.isNotEmpty() || bundle.newReleases.isNotEmpty())) {
+                        publish { cur ->
+                            cur.copy(
+                                vkChart = bundle.recs.distinctBy { it.externalId }.ifEmpty { cur.vkChart },
+                                vkPopular = bundle.popular.distinctBy { it.externalId }.ifEmpty { cur.vkPopular },
+                                vkNewReleases = bundle.newReleases.distinctBy { it.externalId }.ifEmpty { cur.vkNewReleases },
+                                vkArtists = bundle.artists.distinctBy { it.name.lowercase() }.ifEmpty { cur.vkArtists },
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                        }
+                    }
+                    bundle
+                }
+
+            val deezerTask =
+                async(Dispatchers.IO) {
+                    coroutineScope {
+                        val chartT = async { withTimeoutOrNull(5_000L) { deezerClient().fetchChart(24) }.orEmpty() }
+                        val artistsT = async { withTimeoutOrNull(5_000L) { deezerClient().fetchChartArtists(18) }.orEmpty() }
+                        val newT = async { withTimeoutOrNull(5_000L) { deezerClient().fetchNewReleaseTracks(20) }.orEmpty() }
+                        val dzChart = chartT.await().distinctBy { it.externalId }
+                        val dzArtists = artistsT.await().distinctBy { it.name.lowercase() }
+                        val dzNew = newT.await().distinctBy { it.externalId }
+                        if (dzChart.isNotEmpty() || dzArtists.isNotEmpty() || dzNew.isNotEmpty()) {
+                            publish { cur ->
+                                cur.copy(
+                                    deezerChart = dzChart.ifEmpty { cur.deezerChart },
+                                    deezerNewReleases = dzNew.ifEmpty { cur.deezerNewReleases },
+                                    deezerArtists = dzArtists.ifEmpty { cur.deezerArtists },
+                                    updatedAtMs = System.currentTimeMillis(),
+                                )
+                            }
+                        }
+                    }
+                }
+
+            val yandexNew = yandexNewTask.await()
+            yandexChartTask.await()
+            yandexPersonalTask.await()
+            vkBundleTask.await()
+            deezerTask.await()
+
+            // Радар новинок (Deezer по топ-артистам) обновляем в фоне, чтобы не блокировать отрисовку Главной
+            radarJob?.cancel()
+            radarJob =
+                homeScope.launch(Dispatchers.IO) {
+                    try {
+                        val radar =
+                            withTimeoutOrNull(8_000L) {
+                                fetchReleaseRadar(limit = 20, preloadedYandexNew = yandexNew.ifEmpty { null })
+                            }.orEmpty()
+                                .distinctBy { CustomConfigStore.buildTrackKey(it.artist, it.title).ifBlank { it.externalId } }
+                        if (radar.isNotEmpty()) {
+                            val updated =
+                                homeSnapshotMutex.withLock {
+                                    val merged = _homeSnapshot.value.copy(releaseRadar = radar, updatedAtMs = System.currentTimeMillis())
+                                    _homeSnapshot.value = merged
+                                    merged
+                                }
+                            saveSnapshotToDisk(updated)
+                            withContext(Dispatchers.Main) {
+                                CustomHomeShelvesBridge.shelves = buildHomeShelvesFromSnapshot(updated)
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                }
+
+            updateLock.withLock { working }
         }
 
-    suspend fun loadHomeShelves(): List<HomeShelf> {
-        val snapshot = loadHomeSnapshot()
-        if (snapshot.isNotEmpty) {
-            _homeSnapshot.value = snapshot
-            saveSnapshotToDisk(snapshot)
-        }
-        return buildHomeShelvesFromSnapshot(
-            if (snapshot.isNotEmpty) snapshot else _homeSnapshot.value,
-        )
+    suspend fun loadHomeShelves(
+        onPartialShelves: (suspend (List<HomeShelf>) -> Unit)? = null,
+    ): List<HomeShelf> {
+        val snapshot =
+            loadHomeSnapshot { partial ->
+                if (onPartialShelves != null) {
+                    val shelves = buildHomeShelvesFromSnapshot(partial)
+                    withContext(Dispatchers.Main) {
+                        onPartialShelves(shelves)
+                    }
+                }
+            }
+        val finalSnapshot =
+            if (snapshot.isNotEmpty) {
+                homeSnapshotMutex.withLock {
+                    val currentRadar = _homeSnapshot.value.releaseRadar
+                    val merged =
+                        if (snapshot.releaseRadar.isEmpty() && currentRadar.isNotEmpty()) {
+                            snapshot.copy(releaseRadar = currentRadar)
+                        } else {
+                            snapshot
+                        }
+                    _homeSnapshot.value = merged
+                    merged
+                }.also { saveSnapshotToDisk(it) }
+            } else {
+                _homeSnapshot.value
+            }
+        return buildHomeShelvesFromSnapshot(finalSnapshot)
     }
 
     suspend fun fetchReleaseRadar(
@@ -227,16 +353,18 @@ class CustomCatalogProvider(
 
             val deezerRadar = mutableListOf<ExternalCatalogTrack>()
             val deezer = deezerClient()
-            for (chunk in topArtists.take(12).chunked(4)) {
+            for (chunk in topArtists.take(8).chunked(4)) {
                 val found =
                     chunk
                         .map { artistName ->
                             async(Dispatchers.IO) {
-                                deezer.fetchArtistRecentReleases(
-                                    artistName = artistName,
-                                    maxAgeDays = maxAgeDays,
-                                    limit = 2,
-                                )
+                                withTimeoutOrNull(2_500L) {
+                                    deezer.fetchArtistRecentReleases(
+                                        artistName = artistName,
+                                        maxAgeDays = maxAgeDays,
+                                        limit = 2,
+                                    )
+                                }.orEmpty()
                             }
                         }.awaitAll()
                         .flatten()
@@ -748,7 +876,7 @@ class CustomCatalogProvider(
                 }
             try {
                 val url = "${yandexApiBase()}/search?text=${CustomHttp.urlEncode(clean)}&type=track&page=0"
-                val resp = CustomHttp.get(url, headers = headers, timeoutMs = 8_000)
+                val resp = CustomHttp.get(url, headers = headers, timeoutMs = 4_500)
                 if (!resp.isSuccess) return@withContext emptyList()
                 val arr =
                     JSONObject(resp.body)
@@ -784,7 +912,6 @@ class CustomCatalogProvider(
             val attempts =
                 listOf(
                     Triple(WEB_API_RU_HOST, "catalog.getAudioSearch", mapOf("query" to clean, "need_blocks" to "1", "lang" to "ru")),
-                    Triple(WEB_API_RU_HOST, "audio.search", mapOf("q" to clean, "count" to limit.toString(), "sort" to "2", "auto_complete" to "1", "lang" to "ru")),
                     Triple(API_VK_COM_HOST, "audio.search", mapOf("q" to clean, "count" to limit.toString(), "sort" to "2", "auto_complete" to "1", "lang" to "ru")),
                 )
 
@@ -800,7 +927,7 @@ class CustomCatalogProvider(
                                 apiVersion = ver,
                                 params = params,
                                 accessToken = token,
-                                timeoutMs = 8_000,
+                                timeoutMs = 4_500,
                             )
                         if (!resp.isSuccess) {
                             null
@@ -824,7 +951,7 @@ class CustomCatalogProvider(
                                                 apiVersion = ver,
                                                 params = params,
                                                 accessToken = token,
-                                                timeoutMs = 8_000,
+                                                timeoutMs = 4_500,
                                             )
                                         val retryRoot = if (retryResp.isSuccess) JSONObject(retryResp.body) else null
                                         val retryObj = retryRoot?.takeUnless { it.has("error") }?.optJSONObject("response")
@@ -1534,9 +1661,18 @@ class CustomCatalogProvider(
         val id = obj.optString("id").trim()
         val title = obj.optString("title").trim()
         if (id.isBlank() || title.isBlank()) return null
+        val artistsArr = obj.optJSONArray("artists")
+        if (artistsArr != null) {
+            for (i in 0 until artistsArr.length()) {
+                val artObj = artistsArr.optJSONObject(i) ?: continue
+                if (artObj.optBoolean("isAi", false) || CommunityListsManager.isYandexArtistAiSlop(artObj.optString("id"))) {
+                    return null
+                }
+            }
+        }
         val version = obj.optString("version").trim()
         val fullTitle = if (version.isNotBlank() && !title.contains(version, ignoreCase = true)) "$title ($version)" else title
-        val artist = parseYandexArtists(obj.optJSONArray("artists"))
+        val artist = parseYandexArtists(artistsArr)
         val durationSec = obj.optLong("durationMs", 0L).takeIf { it > 0L }?.div(1000L)
         val cover = formatYandexCover(obj.optString("coverUri"))
         val explicit = obj.optString("contentWarning").equals("explicit", ignoreCase = true)
@@ -1675,7 +1811,19 @@ class CustomCatalogProvider(
                     writer.flush()
                 }
                 if (conn.responseCode !in 200..299) return@runCatching null
-                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                conn.inputStream.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > 12 * 1024 * 1024) return@runCatching null
+                        out.write(buf, 0, n)
+                    }
+                    out.toString(Charsets.UTF_8.name())
+                }
             } finally {
                 conn.disconnect()
             }
@@ -1699,6 +1847,10 @@ class CustomCatalogProvider(
         private val homeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val fallbackDeezerClient by lazy { DeezerReferenceClient() }
         private val freshPoolMutex = Mutex()
+        private val homeSnapshotMutex = Mutex()
+
+        @Volatile
+        private var radarJob: Job? = null
 
         private val _homeSnapshot = MutableStateFlow(HomeCatalogSnapshot())
         val homeSnapshot: StateFlow<HomeCatalogSnapshot> = _homeSnapshot.asStateFlow()
@@ -2047,7 +2199,12 @@ class CustomCatalogProvider(
                             CustomHomeShelvesBridge.isLoading = true
                         }
                         try {
-                            val loaded = provider.loadHomeShelves()
+                            val loaded =
+                                provider.loadHomeShelves { partialShelves ->
+                                    if (partialShelves.isNotEmpty()) {
+                                        CustomHomeShelvesBridge.shelves = partialShelves
+                                    }
+                                }
                             if (loaded.isNotEmpty()) {
                                 withContext(Dispatchers.Main) {
                                     CustomHomeShelvesBridge.shelves = loaded
@@ -2101,7 +2258,7 @@ class CustomCatalogProvider(
                                 Log.w(TAG, "Live search suggestions failed: ${err.message}")
                             } finally {
                                 if (lastSuggestQuery.equals(clean, ignoreCase = true)) {
-                                    withContext(Dispatchers.Main) {
+                                    withContext(NonCancellable + Dispatchers.Main) {
                                         CustomSearchBridge.isSuggestLoading = false
                                     }
                                 }
@@ -2127,18 +2284,35 @@ class CustomCatalogProvider(
                                 CustomSearchBridge.isLoading = true
                             }
                             try {
-                                val (ymList, vkList) =
-                                    coroutineScope {
-                                        val ymTask = async { provider.searchYandexTracks(clean, limit = 10) }
-                                        val vkTask = async { provider.searchVkTracks(clean, limit = 10) }
-                                        ymTask.await() to vkTask.await()
-                                    }
-                                if (lastSearchedQuery.equals(clean, ignoreCase = true)) {
-                                    withContext(Dispatchers.Main) {
-                                        CustomSearchBridge.query = clean
-                                        CustomSearchBridge.yandexSongs = ymList
-                                        CustomSearchBridge.vkSongs = vkList
-                                    }
+                                coroutineScope {
+                                    val ymJob =
+                                        launch(Dispatchers.IO) {
+                                            val ymList =
+                                                withTimeoutOrNull(5_000L) {
+                                                    provider.searchYandexTracks(clean, limit = 12)
+                                                }.orEmpty()
+                                            if (lastSearchedQuery.equals(clean, ignoreCase = true)) {
+                                                withContext(Dispatchers.Main) {
+                                                    CustomSearchBridge.query = clean
+                                                    CustomSearchBridge.yandexSongs = ymList
+                                                }
+                                            }
+                                        }
+                                    val vkJob =
+                                        launch(Dispatchers.IO) {
+                                            val vkList =
+                                                withTimeoutOrNull(5_000L) {
+                                                    provider.searchVkTracks(clean, limit = 12)
+                                                }.orEmpty()
+                                            if (lastSearchedQuery.equals(clean, ignoreCase = true)) {
+                                                withContext(Dispatchers.Main) {
+                                                    CustomSearchBridge.query = clean
+                                                    CustomSearchBridge.vkSongs = vkList
+                                                }
+                                            }
+                                        }
+                                    ymJob.join()
+                                    vkJob.join()
                                 }
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
@@ -2146,7 +2320,7 @@ class CustomCatalogProvider(
                                 Log.w(TAG, "Custom search failed: ${err.message}")
                             } finally {
                                 if (lastSearchedQuery.equals(clean, ignoreCase = true)) {
-                                    withContext(Dispatchers.Main) {
+                                    withContext(NonCancellable + Dispatchers.Main) {
                                         CustomSearchBridge.isLoading = false
                                     }
                                 }

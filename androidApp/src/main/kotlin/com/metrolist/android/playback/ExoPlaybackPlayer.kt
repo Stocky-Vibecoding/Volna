@@ -67,6 +67,7 @@ import com.metrolist.shared.playback.PlaybackProgressTimeoutException
 import com.metrolist.shared.playback.PlaybackProgressWatchdog
 import com.metrolist.shared.playback.PlaybackRecoveryPolicy
 import com.metrolist.shared.playback.PlaybackSeekSource
+import com.metrolist.shared.playback.PlaybackStallAction
 import com.metrolist.shared.playback.QueuePlaybackRequest
 import com.metrolist.shared.playback.QueueRemoval
 import com.metrolist.shared.playback.SeekableMediaSource
@@ -375,6 +376,7 @@ internal fun shouldRecoverPlaybackAfterScreenOffFocusLoss(
 class ExoPlaybackPlayer(
     context: Context,
     private val onPlaybackCommand: () -> Unit = {},
+    private val onAudioFocusLost: () -> Unit = {},
     private val isVideoTransitionPending: () -> Boolean = { false },
     private val isCasting: () -> Boolean = { false },
     private val sabrPlaybackCache: SabrPlaybackCache = SabrPlaybackCache(),
@@ -661,6 +663,7 @@ class ExoPlaybackPlayer(
     private var isFadingOutForRequest = false
     private var isFadingOutForPause = false
     private var pendingFadeInOnStart = false
+    private var requestedResumePlayback = false
 
     private val _currentSong = MutableStateFlow<SongItem?>(null)
     private val _isPlaying = MutableStateFlow(false)
@@ -681,7 +684,11 @@ class ExoPlaybackPlayer(
     override val currentSong: StateFlow<SongItem?> = _currentSong.asStateFlow()
     override val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
     override val wantsPlayback: Boolean get() =
-        if (isFadingOutForPause) false else exo.playWhenReady
+        when {
+            isFadingOutForPause -> false
+            queueTrackChangePending && requestedResumePlayback -> true
+            else -> exo.playWhenReady
+        }
 
     override fun setExternalReportingEnabled(enabled: Boolean) {
         playbackReporter.setReportingEnabled(enabled)
@@ -781,6 +788,7 @@ class ExoPlaybackPlayer(
                 reason: Int,
             ) {
                 if (source !== exo) return
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) onAudioFocusLost()
                 if (isFadingOutForRequest || isFadingOutForPause) return
                 scheduleScreenOffFocusRecovery(_wantsPlayback.value, playWhenReady, reason)
                 syncNextPlayback()
@@ -790,6 +798,7 @@ class ExoPlaybackPlayer(
 
             override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
                 if (source !== exo) return
+                if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) onAudioFocusLost()
                 syncNextPlayback()
             }
 
@@ -1192,6 +1201,8 @@ class ExoPlaybackPlayer(
         outputRecoveryState = outputRecoveryState.cancelUserRecovery()
         playbackTransitions.clear()
         queueTrackChangePending = false
+        isFadingOutForPause = false
+        requestedResumePlayback = startPlaying
         pendingFadeInOnStart = startPlaying
         val token = requestCounter
         scope.launch {
@@ -1213,6 +1224,7 @@ class ExoPlaybackPlayer(
         cancelScreenOffFocusRecovery()
         flushPendingRequestFadeStop()
         pendingFadeInOnStart = false
+        requestedResumePlayback = false
         logCommand("pause")
         if (isFadingOutForPause) {
             smoothFadeJob?.cancel()
@@ -1267,6 +1279,7 @@ class ExoPlaybackPlayer(
         onPlaybackCommand()
         cancelScreenOffFocusRecovery()
         flushPendingRequestFadeStop()
+        requestedResumePlayback = true
         logCommand("resume")
         if (isFadingOutForPause) {
             val currentGain = smoothFadeGain
@@ -1336,6 +1349,8 @@ class ExoPlaybackPlayer(
         updateOffloadPreferences(exo)
         currentSongValue = null
         queueTrackChangePending = false
+        isFadingOutForPause = false
+        requestedResumePlayback = false
         currentInstance = 0L
         liveSessionStartElapsedRealtimeMs = 0L
         liveSessionAccumulatedMs = 0L
@@ -1343,6 +1358,7 @@ class ExoPlaybackPlayer(
         eofInstance = 0L
         _currentSong.value = null
         _isPlaying.value = false
+        _wantsPlayback.value = false
         minimumPositionMs = 0L
         _currentPosition.value = 0L
         _bufferedPosition.value = 0L
@@ -1363,7 +1379,7 @@ class ExoPlaybackPlayer(
         val target = position.coerceAtLeast(0L)
         recordSeek(exo, target, source)
         if (queueTrackChangePending && currentResource == null) {
-            request(queue.currentSong(), target, resumePlayback = exo.playWhenReady)
+            request(queue.currentSong(), target, resumePlayback = wantsPlayback)
             return
         }
         minimumPositionMs = target
@@ -2778,6 +2794,9 @@ class ExoPlaybackPlayer(
     ): Boolean =
         withContext(Dispatchers.Main.immediate) {
             flushPendingRequestFadeStop()
+            if (recoveryPlaybackInstanceId == null && !stageQueueReplacement && resumePlayback && requestedResumePlayback) {
+                exo.playWhenReady = true
+            }
             Timber.tag(MUSIC_VIDEO_TAG).d(
                 "prepare requested player=%s videoId=%s positionMs=%d resume=%s recoveryInstance=%s replaceQueueItem=%s %s",
                 playerId(),
@@ -3349,6 +3368,7 @@ class ExoPlaybackPlayer(
                 minimumPositionMs =
                     if (recoveryPlaybackInstanceId != null) maxOf(minimumPositionMs, committedPosition) else committedPosition
                 queueTrackChangePending = false
+                requestedResumePlayback = false
                 if (prepareInBackground) {
                     _isPlaying.value = candidate.isPlaying
                     updateProgressState(reportSample = false)
@@ -3448,6 +3468,8 @@ class ExoPlaybackPlayer(
         val shouldSmoothFadeOut = exo.isPlaying && stoppedInstance > 0L && audioOutputEnabled
 
         pendingFadeInOnStart = resumePlayback
+        isFadingOutForPause = false
+        requestedResumePlayback = resumePlayback
 
         if (shouldSmoothFadeOut) {
             val oldAudio = activeAudioSource
@@ -3508,6 +3530,7 @@ class ExoPlaybackPlayer(
         _currentPosition.value = startPositionMs
         _duration.value = song.duration?.times(1000L) ?: 0L
         _isPlaying.value = false
+        _wantsPlayback.value = resumePlayback
         _loadError.value = null
         queuePlaybackRequestsState.tryEmit(
             QueuePlaybackRequest(requestCounter, song, startPositionMs, resumePlayback),
@@ -3580,12 +3603,19 @@ class ExoPlaybackPlayer(
                 transitionPending = playbackTransitions.pending.value,
                 offloadRequested = offloadRequested(),
             )
-        val playbackProgressTimedOut =
+        val streamDurationMs = if (isLive) 0L else exo.duration.coerceAtLeast(0L)
+        val nearEnd = progressWatchdog.isNearEnd(progressPosition, streamDurationMs)
+        // An empty buffer or a running recovery may wait minutes for the network, but not for the last moments of a song.
+        val waitsForEnd =
+            nearEnd && exo.playWhenReady && exo.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                (exo.playbackState == Player.STATE_READY || exo.playbackState == Player.STATE_BUFFERING) &&
+                !playbackTransitions.pending.value
+        val stallAction =
             progressWatchdog.observe(
                 playbackInstanceId = currentInstance,
                 positionMs = progressPosition,
-                durationMs = _duration.value,
-                expectProgress = expectProgress,
+                durationMs = if (streamDurationMs > 0L) streamDurationMs else _duration.value,
+                expectProgress = expectProgress || waitsForEnd,
                 nowMs = now,
             )
         val playbackProgressStalledMs = progressWatchdog.stalledForMs(now)
@@ -3603,7 +3633,9 @@ class ExoPlaybackPlayer(
                 "Android audio offload disabled after playback stalled.",
                 mapOf("progressStalledMs" to playbackProgressStalledMs.toString()),
             )
-        } else if (playbackProgressTimedOut) {
+        } else if (stallAction == PlaybackStallAction.FINISH) {
+            finishStalledPlayback(playbackProgressStalledMs)
+        } else if (stallAction == PlaybackStallAction.RECOVER) {
             reportPlaybackFailure(
                 PlaybackException(
                     "Playback output stopped advancing",
@@ -3672,6 +3704,15 @@ class ExoPlaybackPlayer(
         startPreloadedNextAtEof?.invoke(completedInstance)
         completedReporter.onPlaybackEnded(completedInstance, positionMs)
         onEOFPlaybackInstanceState.tryEmit(completedInstance)
+    }
+
+    /** Ends a song whose last moments never arrived. */
+    private fun finishStalledPlayback(stalledMs: Long) {
+        if (eofInstance != currentInstance || lastEofInstance == currentInstance) return
+        recordPlaybackState("The end of the song did not arrive; finishing it.", mapOf("progressStalledMs" to stalledMs.toString()))
+        val positionMs = exo.currentPosition.coerceAtLeast(0L)
+        if (nextPlaylistIndex == C.INDEX_UNSET) exo.stop()
+        completePlaybackAtEof(positionMs)
     }
 
     private fun reportPlaybackFailure(

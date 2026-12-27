@@ -86,6 +86,7 @@ import com.metrolist.android.LocalMiniPlayerBottomInset
 import com.metrolist.android.LocalPlayerExpanded
 import com.metrolist.android.LocalPlaylistAdder
 import com.metrolist.android.custom.AiWaveEngine
+import com.metrolist.android.custom.ExternalMusicLinkResolver
 import com.metrolist.android.custom.SearchAiPlaylistCard
 import com.metrolist.android.extensions.findActivity
 import com.metrolist.android.playback.LocalPlayerConnection
@@ -324,7 +325,7 @@ fun SearchScreen(
                             album = null,
                             duration = info?.durationSeconds,
                         )
-                    playerConnection?.playSong(song, "")
+                    playerConnection?.playSong(song, "", forceStartPlaying = true)
                 }
                 searchViewModel.shared.resetSearch()
                 true
@@ -356,13 +357,28 @@ fun SearchScreen(
             keyboardController?.hide()
             focusManager.clearFocus(force = true)
             if (!routeYouTubeUrl(normalized)) {
-                dismissedAiQuery = null
-                if (manualAiQuery != normalized) {
-                    manualAiQuery = null
+                if (ExternalMusicLinkResolver.isSupportedUrl(normalized)) {
+                    scope.launch {
+                        val resolved = ExternalMusicLinkResolver.resolveSearchQuery(normalized)
+                        if (!resolved.isNullOrBlank()) {
+                            dismissedAiQuery = null
+                            manualAiQuery = null
+                            isResultsPage = true
+                            searchViewModel.shared.onQueryChange(resolved)
+                            searchViewModel.shared.searchQuery(resolved)
+                        } else {
+                            Toast.makeText(context, "Не удалось распознать ссылку Spotify / Apple Music", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } else {
+                    dismissedAiQuery = null
+                    if (manualAiQuery != normalized) {
+                        manualAiQuery = null
+                    }
+                    isResultsPage = true
+                    searchViewModel.shared.onQueryChange(normalized)
+                    searchViewModel.shared.searchQuery(normalized)
                 }
-                isResultsPage = true
-                searchViewModel.shared.onQueryChange(normalized)
-                searchViewModel.shared.searchQuery(normalized)
             }
         }
     }
@@ -660,7 +676,7 @@ fun SearchScreen(
                             dismissKeyboardAndFocus()
                             if (item is SongItem) {
                                 searchViewModel.shared.addPlayedSearchSong(item)
-                                playSong(item, playerConnection, scope, startVideo = true)
+                                playSong(item, playerConnection, scope, startVideo = true, forceStartPlaying = true)
                             }
                         },
                         onItemClick = { item ->
@@ -668,7 +684,7 @@ fun SearchScreen(
                             when (item) {
                                 is SongItem -> {
                                     searchViewModel.shared.addPlayedSearchSong(item)
-                                    playSong(item, playerConnection, scope)
+                                    playSong(item, playerConnection, scope, forceStartPlaying = true)
                                 }
 
                                 is AlbumItem -> {
@@ -685,7 +701,7 @@ fun SearchScreen(
                                 }
 
                                 is EpisodeItem -> {
-                                    playSong(item.toSongItem(), playerConnection, scope)
+                                    playSong(item.toSongItem(), playerConnection, scope, forceStartPlaying = true)
                                 }
 
                                 else -> {}

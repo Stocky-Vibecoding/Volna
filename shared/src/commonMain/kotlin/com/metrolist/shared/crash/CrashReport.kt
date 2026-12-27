@@ -35,7 +35,7 @@ data class CrashReport(
 
 fun redactCrashReport(value: String): String =
     redactDiagnosticText(
-        value.replace(Regex("(?im)(\\b(?:authorization|cookie|set-cookie|client-token|x-csrf-token)[\\\"']?\\s*[:=]).*$"), "$1 <redacted>"),
+        value.replace(Regex("(?im)(\\b(?:authorization|cookie|set-cookie|client-token|x-csrf-token|x-goog-api-key)[\\\"']?\\s*[:=]).*$"), "$1 <redacted>"),
     )
 
 interface CrashStore {

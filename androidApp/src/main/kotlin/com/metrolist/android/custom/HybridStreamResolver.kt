@@ -1007,12 +1007,20 @@ object CustomMediaCacheManager {
                     return false
                 }
                 val ctx = currentCoroutineContext()
+                val maxCacheFileBytes = 150L * 1024L * 1024L
                 conn.inputStream.use { input ->
                     FileOutputStream(tmpFile).use { output ->
                         val buf = ByteArray(16_384)
+                        var written = 0L
                         var read = input.read(buf)
                         while (read >= 0) {
                             ctx.ensureActive()
+                            written += read
+                            if (written > maxCacheFileBytes) {
+                                Log.w(TAG, "Refusing to cache oversized audio (>150 MB) for ${song.title}")
+                                tmpFile.delete()
+                                return false
+                            }
                             output.write(buf, 0, read)
                             read = input.read(buf)
                         }
@@ -2244,6 +2252,19 @@ class HybridStreamResolver(
                 TrackSourcePreference.AUTO
             }
 
+        val knownYandexIdForAuto =
+            videoId.takeIf { it.startsWith("ym_") && !it.startsWith("ym_alb_") }?.removePrefix("ym_")
+                ?: TrackBindingCache.get(videoId, artist, title)?.yandexId
+        val isKnownCensoredForAuto =
+            song != null &&
+                manualPref == TrackSourcePreference.AUTO &&
+                cfg.preferVkForExplicit &&
+                (
+                    CommunityListsManager.isTrackCensored(knownYandexIdForAuto, artist, title) ||
+                        configStore.getCachedCensorship(artist, title) == true ||
+                        configStore.isArtistLearnedCensored(artist) ||
+                        LocalCensorshipAdvisor.isLikelyCensoredOnYandex(artist, title)
+                )
         val foreignNetworkDown =
             CustomHttp.isForeignNetworkDegraded() &&
                 (cfg.yandexToken.isNotBlank() || cfg.vkToken.isNotBlank())
@@ -2252,10 +2273,10 @@ class HybridStreamResolver(
                 manualPref == TrackSourcePreference.AUTO &&
                 cfg.hybridResolverEnabled &&
                 !foreignNetworkDown &&
+                !isKnownCensoredForAuto &&
                 !videoId.startsWith("ym_") &&
                 !videoId.startsWith("vk_") &&
-                !LocalCensorshipAdvisor.isRussianTrack(artist, title) &&
-                !configStore.isArtistLearnedCensored(artist)
+                !LocalCensorshipAdvisor.isRussianTrack(artist, title)
 
         // Зарубежный каскад: YTM сразу, Deezer параллельно в фоне (не тормозит старт звука)
         if (isForeignAuto && song != null && !song.isLocal && !song.isUploaded && !song.isPodcast && !song.isLive) {
@@ -2846,7 +2867,7 @@ class HybridStreamResolver(
                 }
                 else -> {
                     try {
-                        withTimeoutOrNull(DEEZER_LOOKUP_TIMEOUT_MS) {
+                        withTimeoutOrNull(650L) {
                             deezerClient.lookup(
                                 artist = artist,
                                 title = title,

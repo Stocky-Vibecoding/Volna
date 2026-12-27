@@ -1107,17 +1107,61 @@ private fun SearchResultsList(
 
     val summaries = searchSummary?.summaries.orEmpty()
     val filteredItems = filteredResults?.items.orEmpty()
-    val showingFilteredResults = selectedFilter != null && filteredResults != null
+    val showingFilteredResults = selectedFilter != null && (filteredResults != null || (selectedFilter == SearchFilter.SONG && hasCustomResults))
     val allResultsEmpty = summaries.all { it.items.isEmpty() }
     val showNoResults =
-        hasSearched && !isSearching && !uiState.searchFailed && !hasCustomResults &&
-            if (showingFilteredResults) filteredItems.isEmpty() && filteredResults.continuation == null else allResultsEmpty
+        hasSearched && !isSearching && !(showCustomSources && CustomSearchBridge.isLoading) && !uiState.searchFailed && !hasCustomResults &&
+            if (showingFilteredResults) filteredItems.isEmpty() && filteredResults?.continuation == null else allResultsEmpty
+
+    val rankedBestSongs =
+        remember(cleanQuery, yandexSearchSongs, vkSearchSongs, summaries, showCustomSources) {
+            if (!showCustomSources || cleanQuery.isBlank()) {
+                emptyList()
+            } else {
+                val ytSummarySongs =
+                    summaries
+                        .flatMap { it.items }
+                        .filterIsInstance<SongItem>()
+                buildRankedSearchSongs(
+                    query = cleanQuery,
+                    yandexSongs = yandexSearchSongs,
+                    vkSongs = vkSearchSongs,
+                    ytSongs = ytSummarySongs,
+                )
+            }
+        }
+    val topMatchedSongs = remember(rankedBestSongs) { rankedBestSongs.take(5) }
+    val topMatchedKeys = remember(topMatchedSongs) { topMatchedSongs.mapTo(HashSet()) { searchTrackDedupKey(it) } }
+    val remainingVkSongs =
+        remember(vkSearchSongs, topMatchedKeys) {
+            vkSearchSongs.filterNot { searchTrackDedupKey(it) in topMatchedKeys }
+        }
+    val remainingYandexSongs =
+        remember(yandexSearchSongs, topMatchedKeys) {
+            yandexSearchSongs.filterNot { searchTrackDedupKey(it) in topMatchedKeys }
+        }
+
+    val mergedFilteredItems: List<YTItem> =
+        remember(selectedFilter, cleanQuery, yandexSearchSongs, vkSearchSongs, filteredItems) {
+            if (selectedFilter == SearchFilter.SONG && (yandexSearchSongs.isNotEmpty() || vkSearchSongs.isNotEmpty())) {
+                val ytSongs = filteredItems.filterIsInstance<SongItem>()
+                val nonSongs = filteredItems.filterNot { it is SongItem }
+                buildRankedSearchSongs(
+                    query = cleanQuery,
+                    yandexSongs = yandexSearchSongs,
+                    vkSongs = vkSearchSongs,
+                    ytSongs = ytSongs,
+                ) + nonSongs
+            } else {
+                filteredItems
+            }
+        }
 
     LaunchedEffect(selectedFilter, filteredResults?.continuation, filteredItems.size, isLoadingMore, uiState.loadMoreFailed) {
         snapshotFlow {
             listState.layoutInfo.totalItemsCount > 0 && !listState.canScrollForward
         }.distinctUntilChanged().collect { atEnd ->
-            if (atEnd && showingFilteredResults && filteredResults.continuation != null && !isLoadingMore && !uiState.loadMoreFailed) {
+            if (atEnd && showingFilteredResults && filteredResults?.continuation != null && !isLoadingMore && !uiState.loadMoreFailed) {
                 onLoadMore()
             }
         }
@@ -1164,7 +1208,7 @@ private fun SearchResultsList(
             }
         }
 
-        if (isSearching) {
+        if (isSearching && !hasCustomResults) {
             item(key = "search_shimmer") {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                     Box(Modifier.widthIn(max = 1400.dp).fillMaxWidth()) {
@@ -1198,66 +1242,7 @@ private fun SearchResultsList(
         }
 
         if (showingFilteredResults) {
-            if (selectedFilter == SearchFilter.SONG && filteredItems.isEmpty() && hasCustomResults) {
-                if (vkSearchSongs.isNotEmpty()) {
-                    item(key = "custom_filtered_vk") {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                            Box(Modifier.widthIn(max = 1400.dp).fillMaxWidth()) {
-                                SearchEnterMotion {
-                                    SearchResultGroup(
-                                        title = "VK Музыка",
-                                        items = vkSearchSongs,
-                                        onItemClick = onItemClick,
-                                        onVideoItemClick = onVideoItemClick,
-                                        onItemLongClick = onItemLongClick,
-                                        onSongSave = onSongSave,
-                                        currentSongId = currentSongId,
-                                        isPlaying = isPlaying,
-                                        text = text,
-                                        onArtistClick = onArtistClick,
-                                        onAlbumClick = onAlbumClick,
-                                        onShuffleClick = onShuffleClick,
-                                        onMixClick = onMixClick,
-                                        itemContainer = itemContainer,
-                                        onAlbumPlay = onAlbumPlay,
-                                        isWide = isWide,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                if (yandexSearchSongs.isNotEmpty()) {
-                    item(key = "custom_filtered_yandex") {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                            Box(Modifier.widthIn(max = 1400.dp).fillMaxWidth()) {
-                                SearchEnterMotion {
-                                    SearchResultGroup(
-                                        title = "Яндекс.Музыка",
-                                        items = yandexSearchSongs,
-                                        onItemClick = onItemClick,
-                                        onVideoItemClick = onVideoItemClick,
-                                        onItemLongClick = onItemLongClick,
-                                        onSongSave = onSongSave,
-                                        currentSongId = currentSongId,
-                                        isPlaying = isPlaying,
-                                        text = text,
-                                        onArtistClick = onArtistClick,
-                                        onAlbumClick = onAlbumClick,
-                                        onShuffleClick = onShuffleClick,
-                                        onMixClick = onMixClick,
-                                        itemContainer = itemContainer,
-                                        onAlbumPlay = onAlbumPlay,
-                                        isWide = isWide,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            itemsIndexed(filteredItems, key = {
+            itemsIndexed(mergedFilteredItems, key = {
                 index,
                 item,
                 ->
@@ -1292,6 +1277,16 @@ private fun SearchResultsList(
                     }
                 }
             }
+            if (isSearching && hasCustomResults) {
+                item(key = "filtered_ytm_still_loading") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(64.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ContainedLoadingIndicator()
+                    }
+                }
+            }
             if (uiState.loadMoreFailed) {
                 item(key = "filtered_results_retry") {
                     Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1313,6 +1308,43 @@ private fun SearchResultsList(
                 }
             }
         } else {
+            val topSummary = summaries.firstOrNull { it.isTopResult && it.items.isNotEmpty() }
+            val topEntityIsArtistOrAlbum =
+                topSummary?.items?.firstOrNull()?.let { it is ArtistItem || it is AlbumItem } == true
+            val placeBestSongsFirst = topMatchedSongs.isNotEmpty() && !topEntityIsArtistOrAlbum
+
+            if (placeBestSongsFirst) {
+                item(key = "custom_best_matches_top") {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                        Box(Modifier.widthIn(max = 1400.dp).fillMaxWidth()) {
+                            SearchEnterMotion {
+                                SearchResultGroup(
+                                    title = "Лучшие совпадения",
+                                    items = topMatchedSongs,
+                                    onItemClick = onItemClick,
+                                    onVideoItemClick = onVideoItemClick,
+                                    onItemLongClick = onItemLongClick,
+                                    onSongSave = onSongSave,
+                                    currentSongId = currentSongId,
+                                    isPlaying = isPlaying,
+                                    text = text,
+                                    onArtistClick = onArtistClick,
+                                    onAlbumClick = onAlbumClick,
+                                    onShuffleClick = onShuffleClick,
+                                    onMixClick = onMixClick,
+                                    itemContainer = itemContainer,
+                                    onAlbumPlay = onAlbumPlay,
+                                    isWide = isWide,
+                                )
+                            }
+                        }
+                    }
+                }
+                item(key = "custom_best_matches_top_gap") {
+                    Spacer(Modifier.height(20.dp))
+                }
+            }
+
             summaries.forEachIndexed { index, summary ->
                 if (summary.items.isNotEmpty()) {
                     val sectionTitle = searchSectionTitle(summary, text)
@@ -1348,17 +1380,60 @@ private fun SearchResultsList(
                     item(key = "section_gap_$index") {
                         Spacer(Modifier.height(24.dp))
                     }
+
+                    if (!placeBestSongsFirst && topMatchedSongs.isNotEmpty() && summary === topSummary) {
+                        item(key = "custom_best_matches_after_artist") {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                                Box(Modifier.widthIn(max = 1400.dp).fillMaxWidth()) {
+                                    SearchEnterMotion {
+                                        SearchResultGroup(
+                                            title = "Лучшие совпадения",
+                                            items = topMatchedSongs,
+                                            onItemClick = onItemClick,
+                                            onVideoItemClick = onVideoItemClick,
+                                            onItemLongClick = onItemLongClick,
+                                            onSongSave = onSongSave,
+                                            currentSongId = currentSongId,
+                                            isPlaying = isPlaying,
+                                            text = text,
+                                            onArtistClick = onArtistClick,
+                                            onAlbumClick = onAlbumClick,
+                                            onShuffleClick = onShuffleClick,
+                                            onMixClick = onMixClick,
+                                            itemContainer = itemContainer,
+                                            onAlbumPlay = onAlbumPlay,
+                                            isWide = isWide,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item(key = "custom_best_matches_after_artist_gap") {
+                            Spacer(Modifier.height(20.dp))
+                        }
+                    }
                 }
             }
 
-            if (vkSearchSongs.isNotEmpty()) {
+            if (isSearching && hasCustomResults) {
+                item(key = "summary_ytm_still_loading") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(56.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ContainedLoadingIndicator()
+                    }
+                }
+            }
+
+            if (remainingVkSongs.isNotEmpty()) {
                 item(key = "custom_section_vk") {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                         Box(Modifier.widthIn(max = 1400.dp).fillMaxWidth()) {
                             SearchEnterMotion {
                                 SearchResultGroup(
                                     title = "VK Музыка",
-                                    items = vkSearchSongs,
+                                    items = remainingVkSongs,
                                     onItemClick = onItemClick,
                                     onVideoItemClick = onVideoItemClick,
                                     onItemLongClick = onItemLongClick,
@@ -1383,14 +1458,14 @@ private fun SearchResultsList(
                 }
             }
 
-            if (yandexSearchSongs.isNotEmpty()) {
+            if (remainingYandexSongs.isNotEmpty()) {
                 item(key = "custom_section_yandex") {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                         Box(Modifier.widthIn(max = 1400.dp).fillMaxWidth()) {
                             SearchEnterMotion {
                                 SearchResultGroup(
                                     title = "Яндекс.Музыка",
-                                    items = yandexSearchSongs,
+                                    items = remainingYandexSongs,
                                     onItemClick = onItemClick,
                                     onVideoItemClick = onVideoItemClick,
                                     onItemLongClick = onItemLongClick,
@@ -2550,4 +2625,137 @@ private fun NoResultsFound(
             )
         }
     }
+}
+
+private val SEARCH_VARIANT_PENALTY_TERMS =
+    listOf(
+        "remix",
+        "ремикс",
+        "slowed",
+        "sped up",
+        "speed up",
+        "nightcore",
+        "karaoke",
+        "караоке",
+        "cover",
+        "кавер",
+        "minus",
+        "минус",
+        "instrumental",
+        "инструментал",
+        "8d",
+        "bass boosted",
+    )
+
+private fun normalizeSearchText(raw: String): String {
+    val sb = StringBuilder(raw.length)
+    var prevSpace = true
+    for (ch in raw.lowercase()) {
+        val c = if (ch == 'ё') 'е' else ch
+        if (c.isLetterOrDigit()) {
+            sb.append(c)
+            prevSpace = false
+        } else if (!prevSpace) {
+            sb.append(' ')
+            prevSpace = true
+        }
+    }
+    return sb.toString().trim()
+}
+
+private fun searchTrackDedupKey(song: SongItem): String {
+    val artist = normalizeSearchText(song.artists.joinToString(" ") { it.name })
+    val title = normalizeSearchText(song.title)
+    return if (title.isNotBlank()) "$artist|$title" else song.id
+}
+
+private fun scoreSearchSongMatch(
+    query: String,
+    song: SongItem,
+    sourcePriorityBonus: Int,
+): Int {
+    val normQuery = normalizeSearchText(query)
+    if (normQuery.isBlank()) return sourcePriorityBonus
+    val queryTokens = normQuery.split(' ').filter { it.length >= 2 }.ifEmpty { listOf(normQuery) }
+    val normTitle = normalizeSearchText(song.title)
+    val normArtists = normalizeSearchText(song.artists.joinToString(" ") { it.name })
+    val combined = "$normArtists $normTitle".trim()
+
+    var score = sourcePriorityBonus
+
+    if (normTitle == normQuery) score += 120
+    if (combined == normQuery) score += 135
+    if (normTitle.contains(normQuery)) score += 75
+    if (normArtists == normQuery) score += 65
+    else if (normArtists.contains(normQuery)) score += 40
+    if (combined.contains(normQuery)) score += 55
+
+    var matchedTokens = 0
+    for (token in queryTokens) {
+        val inTitle = normTitle.contains(token)
+        val inArtist = normArtists.contains(token)
+        if (inTitle || inArtist) {
+            matchedTokens++
+            if (inTitle) score += 22
+            if (inArtist) score += 18
+        }
+    }
+    if (matchedTokens == queryTokens.size) {
+        score += 50
+    } else if (matchedTokens == 0) {
+        score -= 60
+    } else {
+        score += (matchedTokens * 30) / queryTokens.size
+    }
+
+    for (variant in SEARCH_VARIANT_PENALTY_TERMS) {
+        if (combined.contains(variant) && !normQuery.contains(variant)) {
+            score -= 45
+        }
+    }
+    return score
+}
+
+private fun buildRankedSearchSongs(
+    query: String,
+    yandexSongs: List<SongItem>,
+    vkSongs: List<SongItem>,
+    ytSongs: List<SongItem>,
+): List<SongItem> {
+    val hasCyrillicQuery = query.any { it in 'А'..'я' || it == 'ё' || it == 'Ё' }
+    val ymBonus = if (hasCyrillicQuery) 12 else 4
+    val vkBonus = if (hasCyrillicQuery) 10 else 2
+    val ytBonus = 0
+
+    data class Candidate(
+        val song: SongItem,
+        val score: Int,
+        val order: Int,
+    )
+
+    val byKey = LinkedHashMap<String, Candidate>()
+    var orderCounter = 0
+
+    fun offerAll(
+        songs: List<SongItem>,
+        bonus: Int,
+    ) {
+        for ((idx, song) in songs.withIndex()) {
+            val rankDecay = (12 - idx).coerceAtLeast(0)
+            val score = scoreSearchSongMatch(query, song, bonus + rankDecay)
+            val key = searchTrackDedupKey(song)
+            val existing = byKey[key]
+            if (existing == null || score > existing.score) {
+                byKey[key] = Candidate(song, score, orderCounter++)
+            }
+        }
+    }
+
+    offerAll(yandexSongs, ymBonus)
+    offerAll(vkSongs, vkBonus)
+    offerAll(ytSongs, ytBonus)
+
+    return byKey.values
+        .sortedWith(compareByDescending<Candidate> { it.score }.thenBy { it.order })
+        .map { it.song }
 }

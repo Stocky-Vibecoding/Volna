@@ -25,6 +25,7 @@ data class HttpResult(
     val code: Int,
     val body: String,
     val retryAfterSeconds: Long? = null,
+    val etag: String? = null,
 ) {
     val isSuccess: Boolean
         get() = code in 200..299
@@ -51,6 +52,7 @@ object CustomHttp {
             h.endsWith(".vkuseraudio.net") ||
             h.endsWith(".vkuser.net") ||
             h.endsWith(".mycdn.me") ||
+            h.endsWith(".sprinthost.ru") ||
             h == "yandex.ru" ||
             h == "vk.com"
     }
@@ -140,9 +142,10 @@ object CustomHttp {
         return try {
             clientFor(timeoutMs).newCall(request).execute().use { response ->
                 recordHostSuccess(host)
-                val text = readBodyCapped(response.body, DEFAULT_MAX_BODY_BYTES)
+                val text = if (response.code == 304) "" else readBodyCapped(response.body, DEFAULT_MAX_BODY_BYTES)
                 val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()
-                HttpResult(code = response.code, body = text, retryAfterSeconds = retryAfter)
+                val etag = response.header("ETag")?.trim()?.takeIf { it.isNotBlank() }
+                HttpResult(code = response.code, body = text, retryAfterSeconds = retryAfter, etag = etag)
             }
         } catch (e: java.io.IOException) {
             recordHostTransportFailure(host)

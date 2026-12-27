@@ -11,14 +11,21 @@ fun playSong(
     scope: CoroutineScope,
     songs: List<SongItem> = emptyList(),
     startVideo: Boolean = false,
+    forceStartPlaying: Boolean = false,
 ) {
     playerConnection?.let { pc ->
         scope.launch {
             val index = songs.indexOfFirst { it === song }.takeIf { it >= 0 } ?: songs.indexOfFirst { it.id == song.id }
             if (index >= 0) {
-                pc.playQueue(songs, startIndex = index, finite = true, startVideo = startVideo)
+                pc.playQueue(
+                    songs,
+                    startIndex = index,
+                    finite = true,
+                    startVideo = startVideo,
+                    forceStartPlaying = forceStartPlaying,
+                )
             } else {
-                pc.playSong(song, "", startVideo = startVideo)
+                pc.playSong(song, "", startVideo = startVideo, forceStartPlaying = forceStartPlaying)
             }
         }
     }

@@ -23,6 +23,7 @@ data class CommunityListsStats(
     val fkCensorAudioCount: Int = 0,
     val fkCensorLyricsCount: Int = 0,
     val aiSlopArtistsCount: Int = 0,
+    val sloplessYandexArtistsCount: Int = 0,
     val lastUpdatedMs: Long = 0L,
     val isRefreshing: Boolean = false,
 )
@@ -41,23 +42,40 @@ object CommunityListsManager {
     private const val PREFS_NAME = "volna_community_lists_prefs"
     private const val KEY_LAST_FK_MS = "last_fk_sync_ms"
     private const val KEY_LAST_AI_MS = "last_ai_sync_ms"
+    private const val KEY_LAST_SLOPLESS_MS = "last_slopless_sync_ms"
+    private const val KEY_FK_ETAG = "fk_etag"
+    private const val KEY_AI_ETAG = "ai_etag"
+    private const val KEY_SLOPLESS_ETAG = "slopless_etag"
 
     private const val FK_CACHE_FILE = "community_fkcensor_v2.json"
     private const val AI_CACHE_FILE = "community_ai_artists.csv"
+    private const val SLOPLESS_CACHE_FILE = "community_slopless_ym.json"
 
     private const val FK_TTL_MS = 12L * 60L * 60L * 1_000L
     private const val AI_TTL_MS = 24L * 60L * 60L * 1_000L
 
+    private fun httpsUrl(
+        host: String,
+        path: String,
+    ): String = "https://$host/$path"
+
     private val FK_LIST_URLS =
         listOf(
-            "https://cdn.jsdelivr.net/gh/fcensor-data/FkCensorData@main/list_v2.json",
-            "https://raw.githubusercontent.com/fcensor-data/FkCensorData/main/list_v2.json",
+            httpsUrl("s3.spb.sprinthost.ru", "s3-1030490/list_v2.json"),
+            httpsUrl("cdn.jsdelivr.net", "gh/fcensor-data/FkCensorData@main/list_v2.json"),
+            httpsUrl("raw.githubusercontent.com", "fcensor-data/FkCensorData/main/list_v2.json"),
         )
 
     private val AI_SLOP_CSV_URLS =
         listOf(
-            "https://cdn.jsdelivr.net/gh/CennoxX/spotify-ai-blocker@main/SpotifyAiArtists.csv",
-            "https://raw.githubusercontent.com/CennoxX/spotify-ai-blocker/main/SpotifyAiArtists.csv",
+            httpsUrl("cdn.jsdelivr.net", "gh/CennoxX/spotify-ai-blocker@main/SpotifyAiArtists.csv"),
+            httpsUrl("raw.githubusercontent.com", "CennoxX/spotify-ai-blocker/main/SpotifyAiArtists.csv"),
+        )
+
+    private val SLOPLESS_YM_URLS =
+        listOf(
+            httpsUrl("cdn.jsdelivr.net", "gh/alexeyfv/slopless@main/data/yandex_music.json"),
+            httpsUrl("raw.githubusercontent.com", "alexeyfv/slopless/main/data/yandex_music.json"),
         )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -83,6 +101,9 @@ object CommunityListsManager {
 
     @Volatile
     private var communityAiArtists: Set<String> = emptySet()
+
+    @Volatile
+    private var sloplessYandexArtistIds: Set<String> = emptySet()
 
     private val fetchedLyricsCache = ConcurrentHashMap<String, String>()
 
@@ -119,28 +140,66 @@ object CommunityListsManager {
             val now = System.currentTimeMillis()
             val lastFk = prefs.getLong(KEY_LAST_FK_MS, 0L)
             val lastAi = prefs.getLong(KEY_LAST_AI_MS, 0L)
+            val lastSlopless = prefs.getLong(KEY_LAST_SLOPLESS_MS, 0L)
 
             val needFk = force || censoredYandexIds.isEmpty() || (now - lastFk) >= FK_TTL_MS
             val needAi = force || communityAiArtists.isEmpty() || (now - lastAi) >= AI_TTL_MS
-            if (!needFk && !needAi) return@withLock _stats.value
+            val needSlopless = force || sloplessYandexArtistIds.isEmpty() || (now - lastSlopless) >= AI_TTL_MS
+            if (!needFk && !needAi && !needSlopless) return@withLock _stats.value
 
             _stats.value = _stats.value.copy(isRefreshing = true)
             try {
                 if (needFk) {
-                    val body = downloadWithMirrors(FK_LIST_URLS, timeoutMs = 10_000)
-                    if (!body.isNullOrBlank() && body.trimStart().startsWith("{")) {
-                        if (parseAndApplyFkCensorJson(body)) {
-                            writeAtomic(File(ctx.filesDir, FK_CACHE_FILE), body)
+                    val savedEtag = if (censoredYandexIds.isNotEmpty()) prefs.getString(KEY_FK_ETAG, null) else null
+                    val res = downloadWithMirrorsEtag(FK_LIST_URLS, timeoutMs = 10_000, ifNoneMatch = savedEtag)
+                    when {
+                        res?.notModified == true -> {
                             prefs.edit().putLong(KEY_LAST_FK_MS, System.currentTimeMillis()).apply()
+                        }
+                        res != null && res.body.trimStart().startsWith("{") -> {
+                            if (parseAndApplyFkCensorJson(res.body)) {
+                                writeAtomic(File(ctx.filesDir, FK_CACHE_FILE), res.body)
+                                prefs.edit()
+                                    .putLong(KEY_LAST_FK_MS, System.currentTimeMillis())
+                                    .apply { if (!res.etag.isNullOrBlank()) putString(KEY_FK_ETAG, res.etag) }
+                                    .apply()
+                            }
                         }
                     }
                 }
                 if (needAi) {
-                    val csv = downloadWithMirrors(AI_SLOP_CSV_URLS, timeoutMs = 10_000)
-                    if (!csv.isNullOrBlank() && csv.length > 1_000) {
-                        if (parseAndApplyAiSlopCsv(csv)) {
-                            writeAtomic(File(ctx.filesDir, AI_CACHE_FILE), csv)
+                    val savedEtag = if (communityAiArtists.isNotEmpty()) prefs.getString(KEY_AI_ETAG, null) else null
+                    val res = downloadWithMirrorsEtag(AI_SLOP_CSV_URLS, timeoutMs = 10_000, ifNoneMatch = savedEtag)
+                    when {
+                        res?.notModified == true -> {
                             prefs.edit().putLong(KEY_LAST_AI_MS, System.currentTimeMillis()).apply()
+                        }
+                        res != null && res.body.length > 1_000 -> {
+                            if (parseAndApplyAiSlopCsv(res.body)) {
+                                writeAtomic(File(ctx.filesDir, AI_CACHE_FILE), res.body)
+                                prefs.edit()
+                                    .putLong(KEY_LAST_AI_MS, System.currentTimeMillis())
+                                    .apply { if (!res.etag.isNullOrBlank()) putString(KEY_AI_ETAG, res.etag) }
+                                    .apply()
+                            }
+                        }
+                    }
+                }
+                if (needSlopless) {
+                    val savedEtag = if (sloplessYandexArtistIds.isNotEmpty()) prefs.getString(KEY_SLOPLESS_ETAG, null) else null
+                    val res = downloadWithMirrorsEtag(SLOPLESS_YM_URLS, timeoutMs = 10_000, ifNoneMatch = savedEtag)
+                    when {
+                        res?.notModified == true -> {
+                            prefs.edit().putLong(KEY_LAST_SLOPLESS_MS, System.currentTimeMillis()).apply()
+                        }
+                        res != null && res.body.trimStart().startsWith("{") -> {
+                            if (parseAndApplySloplessJson(res.body)) {
+                                writeAtomic(File(ctx.filesDir, SLOPLESS_CACHE_FILE), res.body)
+                                prefs.edit()
+                                    .putLong(KEY_LAST_SLOPLESS_MS, System.currentTimeMillis())
+                                    .apply { if (!res.etag.isNullOrBlank()) putString(KEY_SLOPLESS_ETAG, res.etag) }
+                                    .apply()
+                            }
                         }
                     }
                 }
@@ -170,6 +229,13 @@ object CommunityListsManager {
         val clean = artistName?.trim()?.lowercase().orEmpty()
         if (clean.length < 2) return false
         return clean in communityAiArtists
+    }
+
+    /** Проверяет ID артиста Яндекс.Музыки по открытой базе русских ИИ-артистов (`alexeyfv/slopless`). */
+    fun isYandexArtistAiSlop(artistId: String?): Boolean {
+        val clean = artistId?.trim()?.removePrefix("ym_art_")?.trim().orEmpty()
+        if (clean.isEmpty() || !clean.all(Char::isDigit)) return false
+        return clean in sloplessYandexArtistIds
     }
 
     /**
@@ -251,6 +317,13 @@ object CommunityListsManager {
                 parseAndApplyAiSlopCsv(aiFile.readText(Charsets.UTF_8))
             }
         }.onFailure { Log.w(TAG, "Failed to read cached AI artist CSV: ${it.message}") }
+
+        runCatching {
+            val sloplessFile = File(ctx.filesDir, SLOPLESS_CACHE_FILE)
+            if (sloplessFile.isFile && sloplessFile.length() > 64L) {
+                parseAndApplySloplessJson(sloplessFile.readText(Charsets.UTF_8))
+            }
+        }.onFailure { Log.w(TAG, "Failed to read cached Slopless Yandex AI JSON: ${it.message}") }
 
         updateStatsFlow(prefs, isRefreshing = false)
     }
@@ -420,6 +493,65 @@ object CommunityListsManager {
             false
         }
 
+    private fun parseAndApplySloplessJson(rawJson: String): Boolean =
+        runCatching {
+            val root = JSONObject(rawJson)
+            val arr = root.optJSONArray("artists") ?: return false
+            val ids = HashSet<String>(arr.length().coerceAtLeast(1024))
+            for (i in 0 until arr.length()) {
+                val id = arr.optString(i).trim()
+                if (id.isNotEmpty() && id.all(Char::isDigit)) {
+                    ids.add(id)
+                }
+            }
+            if (ids.size < 100) return false
+            sloplessYandexArtistIds = ids
+            Log.d(TAG, "Loaded Slopless Yandex AI artists: count=${ids.size}")
+            true
+        }.getOrElse { err ->
+            Log.w(TAG, "Parse Slopless Yandex AI JSON failed: ${err.message}")
+            false
+        }
+
+    private data class MirrorFetchResult(
+        val body: String,
+        val etag: String? = null,
+        val notModified: Boolean = false,
+    )
+
+    private suspend fun downloadWithMirrorsEtag(
+        urls: List<String>,
+        timeoutMs: Int,
+        ifNoneMatch: String? = null,
+    ): MirrorFetchResult? {
+        val headers =
+            buildMap {
+                put("Accept", "*/*")
+                if (!ifNoneMatch.isNullOrBlank()) put("If-None-Match", ifNoneMatch)
+            }
+        for (url in urls) {
+            val resp =
+                try {
+                    CustomHttp.get(
+                        url = url,
+                        headers = headers,
+                        timeoutMs = timeoutMs,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            if (resp != null && resp.code == 304) {
+                return MirrorFetchResult(body = "", etag = ifNoneMatch, notModified = true)
+            }
+            if (resp != null && resp.isSuccess && resp.body.isNotBlank()) {
+                return MirrorFetchResult(body = resp.body, etag = resp.etag, notModified = false)
+            }
+        }
+        return null
+    }
+
     private fun buildMirrorUrls(rawPath: String): List<String> {
         val clean = rawPath.trim()
         if (clean.isBlank()) return emptyList()
@@ -495,13 +627,19 @@ object CommunityListsManager {
         prefs: android.content.SharedPreferences,
         isRefreshing: Boolean,
     ) {
-        val lastMs = maxOf(prefs.getLong(KEY_LAST_FK_MS, 0L), prefs.getLong(KEY_LAST_AI_MS, 0L))
+        val lastMs =
+            maxOf(
+                prefs.getLong(KEY_LAST_FK_MS, 0L),
+                prefs.getLong(KEY_LAST_AI_MS, 0L),
+                prefs.getLong(KEY_LAST_SLOPLESS_MS, 0L),
+            )
         _stats.value =
             CommunityListsStats(
                 fkCensorTracksCount = censoredYandexIds.size,
                 fkCensorAudioCount = audioUrlByYandexId.size,
                 fkCensorLyricsCount = lyricsUrlByYandexId.size,
-                aiSlopArtistsCount = communityAiArtists.size,
+                aiSlopArtistsCount = communityAiArtists.size + sloplessYandexArtistIds.size,
+                sloplessYandexArtistsCount = sloplessYandexArtistIds.size,
                 lastUpdatedMs = lastMs,
                 isRefreshing = isRefreshing,
             )

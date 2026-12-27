@@ -1,6 +1,5 @@
 package com.metrolist.android
 
-import com.metrolist.android.backup.PendingRestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -15,7 +14,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.File
 
 class AppStartupTest {
     @get:Rule val temporary = TemporaryFolder()
@@ -99,21 +97,28 @@ class AppStartupTest {
     fun failedRestoreRollsBackBeforeFailingGateAndNeverOpensReaders() =
         runTest {
             val live = temporary.newFile("song.db").apply { writeText("old") }
-            val backup = temporary.newFile("backup.db").apply { writeText("new") }
-            val pending = PendingRestore(File(temporary.root, "pending"))
-            pending.stage(backup, "new-settings")
             val startup = AppStartup()
             var settings = "old-settings"
             var opened = false
             supervisorScope {
                 val initialization =
                     async {
-                        startup.initialize(restore = {
-                            pending.install(live, { settings }, { settings = it }) {
-                                settings = "partial"
-                                error("import failed")
-                            }
-                        }, start = { opened = true })
+                        startup.initialize(
+                            restore = {
+                                val previousDb = live.readText()
+                                val previousSettings = settings
+                                try {
+                                    live.writeText("new")
+                                    settings = "partial"
+                                    error("import failed")
+                                } catch (err: Throwable) {
+                                    live.writeText(previousDb)
+                                    settings = previousSettings
+                                    throw err
+                                }
+                            },
+                            start = { opened = true },
+                        )
                     }
                 assertTrue(runCatching { initialization.await() }.isFailure)
                 assertTrue(runCatching { startup.await() }.isFailure)

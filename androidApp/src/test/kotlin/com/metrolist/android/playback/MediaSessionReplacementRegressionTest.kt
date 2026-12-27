@@ -113,8 +113,6 @@ class MediaSessionReplacementRegressionTest {
             MediaSessionPlayer(
                 musicPlayer = player,
                 repeatMode = MutableStateFlow(Player.REPEAT_MODE_OFF),
-                isPlaybackLockedProvider = { false },
-                isPlaybackLockedFlow = MutableStateFlow(false),
                 mediaItemResolver = { songs[it.mediaId] },
                 scope = scope,
             )

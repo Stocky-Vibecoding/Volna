@@ -11,6 +11,10 @@ import android.util.Base64
 import coil3.SingletonImageLoader
 import java.io.File
 import java.security.KeyStore
+import com.metrolist.shared.auth.AuthManager
+import com.metrolist.shared.auth.hasSupportedYouTubeAuthCookie
+import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.ui.components.LocalProfileBridge
 import com.metrolist.shared.ui.screens.CustomHomeShelvesBridge
 import kotlinx.coroutines.CoroutineScope
@@ -279,6 +283,7 @@ data class LikedTrackBackup(
     val artist: String,
     val title: String,
     val thumbnail: String? = null,
+    val durationSec: Long? = null,
 )
 
 data class ArtistReputation(
@@ -474,6 +479,12 @@ data class CustomAppConfig(
             }
         return if (parts.isEmpty()) "Настроить волну" else parts.joinToString(" • ")
     }
+
+    override fun toString(): String =
+        "CustomAppConfig(localAccountName=$localAccountName, waveSource=$waveSource, " +
+            "yandexToken=${if (yandexToken.isBlank()) "<empty>" else "<redacted>"}, " +
+            "vkToken=${if (vkToken.isBlank()) "<empty>" else "<redacted>"}, " +
+            "geminiApiKey=${if (geminiApiKey.isBlank()) "<empty>" else "<redacted>"})"
 
     companion object {
         const val MODEL_MODE_AUTO = "AUTO"
@@ -1258,7 +1269,7 @@ class CustomConfigStore(
     /** Собирается строго на лету по нажатию «Экспорт» / автобэкапу, лишних файлов в памяти не держит. */
     fun exportToJson(
         extraLikedIds: Set<String> = emptySet(),
-        includeSecrets: Boolean = true,
+        includeSecrets: Boolean = false,
     ): String =
         toJson(
             cfg = _config.value,
@@ -1270,6 +1281,7 @@ class CustomConfigStore(
 
     fun importFromJson(rawJson: String): Result<CustomAppConfig> =
         runCatching {
+            require(rawJson.length <= MAX_IMPORT_JSON_CHARS) { "Файл бэкапа слишком большой (>16 МБ)" }
             val root = JSONObject(rawJson.trim())
             val parsedRaw = fromJson(root)
             root.optJSONObject("censorshipCache")?.let { censObj ->
@@ -1306,6 +1318,24 @@ class CustomConfigStore(
                     }
                 if (importedScrobbles.isNotEmpty()) {
                     LocalScrobbleHistory.mergeFromBackup(importedScrobbles)
+                }
+            }
+            root.optJSONObject("youtubeSession")?.let { ytObj ->
+                val ytCookie = ytObj.optString("cookie").trim()
+                if (hasSupportedYouTubeAuthCookie(ytCookie)) {
+                    runCatching {
+                        Settings.shared.innerTubeCookie = ytCookie
+                        Settings.shared.visitorData = ytObj.optString("visitorData").trim()
+                        Settings.shared.dataSyncId = ytObj.optString("dataSyncId").trim()
+                        Settings.shared.innerTubeAuthUser = ytObj.optString("authUser").trim().ifBlank { "0" }
+                        Settings.shared.accountName = ytObj.optString("accountName").trim()
+                        Settings.shared.accountEmail = ytObj.optString("accountEmail").trim()
+                        Settings.shared.accountChannelHandle = ytObj.optString("accountChannelHandle").trim()
+                        Settings.shared.accountThumbnail = ytObj.optString("accountThumbnail").trim()
+                        Settings.shared.flush()
+                        AuthManager().restorePersistedSession()
+                        SongLikeState.activateCurrentAccount()
+                    }
                 }
             }
             val parsed: CustomAppConfig
@@ -1510,20 +1540,54 @@ class CustomConfigStore(
 
             val likedArr = JSONArray()
             val knownIds = HashSet<String>()
-            cfg.likedTracksBackup.forEach { item ->
-                if (item.id.isNotBlank()) knownIds.add(item.id)
+            val knownKeys = HashSet<String>()
+
+            // 1. Сначала берём актуальный упорядоченный список из SongLikeState (с полными метаданными)
+            runCatching { SongLikeState.likedSongs }.getOrDefault(emptyList()).take(MAX_LIKED_BACKUP).forEach { song ->
+                val cleanId = song.id.trim()
+                val artistStr = (song.canonicalArtists ?: song.artists).joinToString(", ") { it.name }.trim()
+                val titleStr = (song.canonicalTitle ?: song.title).trim()
+                val thumb = song.thumbnail?.trim()?.takeIf { it.isNotBlank() && !CustomMascotAssets.isFallbackCoverUri(it) }
+                val dur = song.duration?.takeIf { it > 0L }
+                if (cleanId.isNotBlank()) knownIds.add(cleanId)
+                val tKey = buildTrackKey(artistStr, titleStr)
+                if (tKey.isNotBlank()) knownKeys.add(tKey)
                 likedArr.put(
                     JSONObject()
-                        .put("id", item.id)
-                        .put("artist", item.artist)
-                        .put("title", item.title)
+                        .put("id", cleanId)
+                        .put("artist", artistStr)
+                        .put("title", titleStr)
                         .apply {
-                            if (!item.thumbnail.isNullOrBlank()) put("thumbnail", item.thumbnail)
+                            if (!thumb.isNullOrBlank()) put("thumbnail", thumb)
+                            if (dur != null) put("d", dur)
                         },
                 )
             }
+
+            // 2. Дополняем треками из cfg.likedTracksBackup (если ещё не попали)
+            cfg.likedTracksBackup.forEach { item ->
+                val idMatch = item.id.isNotBlank() && item.id in knownIds
+                val tKey = buildTrackKey(item.artist, item.title)
+                val keyMatch = tKey.isNotBlank() && tKey in knownKeys
+                if (!idMatch && !keyMatch && likedArr.length() < MAX_LIKED_BACKUP) {
+                    if (item.id.isNotBlank()) knownIds.add(item.id)
+                    if (tKey.isNotBlank()) knownKeys.add(tKey)
+                    likedArr.put(
+                        JSONObject()
+                            .put("id", item.id)
+                            .put("artist", item.artist)
+                            .put("title", item.title)
+                            .apply {
+                                if (!item.thumbnail.isNullOrBlank()) put("thumbnail", item.thumbnail)
+                                if (item.durationSec != null && item.durationSec > 0L) put("d", item.durationSec)
+                            },
+                    )
+                }
+            }
+
+            // 3. Резерв: extraLikedIds, если какой-то ID не нашёлся выше
             extraLikedIds.forEach { id ->
-                if (id.isNotBlank() && knownIds.add(id)) {
+                if (id.isNotBlank() && knownIds.add(id) && likedArr.length() < MAX_LIKED_BACKUP) {
                     likedArr.put(
                         JSONObject()
                             .put("id", id)
@@ -1533,6 +1597,26 @@ class CustomConfigStore(
                 }
             }
             put("likedTracksBackup", likedArr)
+
+            if (includeSecrets) {
+                runCatching {
+                    val ytCookie = Settings.shared.innerTubeCookie.trim()
+                    if (hasSupportedYouTubeAuthCookie(ytCookie)) {
+                        put(
+                            "youtubeSession",
+                            JSONObject()
+                                .put("cookie", ytCookie)
+                                .put("visitorData", Settings.shared.visitorData)
+                                .put("dataSyncId", Settings.shared.dataSyncId)
+                                .put("authUser", Settings.shared.innerTubeAuthUser)
+                                .put("accountName", Settings.shared.accountName)
+                                .put("accountEmail", Settings.shared.accountEmail)
+                                .put("accountChannelHandle", Settings.shared.accountChannelHandle)
+                                .put("accountThumbnail", Settings.shared.accountThumbnail),
+                        )
+                    }
+                }
+            }
 
             val waveArr = JSONArray()
             cfg.lastWaveTracks.forEach { item ->
@@ -1726,8 +1810,9 @@ class CustomConfigStore(
                     val artist = item.optString("artist").trim()
                     val title = item.optString("title").trim()
                     val thumb = item.optString("thumbnail").trim().takeIf { it.isNotBlank() }
+                    val dur = item.optLong("d", -1L).takeIf { it > 0L }
                     if (id.isNotBlank() || title.isNotBlank()) {
-                        add(LikedTrackBackup(id = id, artist = artist, title = title, thumbnail = thumb))
+                        add(LikedTrackBackup(id = id, artist = artist, title = title, thumbnail = thumb, durationSec = dur))
                     }
                 }
             }
@@ -1815,6 +1900,7 @@ class CustomConfigStore(
         private const val MAX_LOCAL_ARTISTS = 400
         private const val MAX_PLAYED_HISTORY = 600
         private const val MAX_BLACKLISTED_VK = 600
+        private const val MAX_IMPORT_JSON_CHARS = 16 * 1024 * 1024
         private const val PERSIST_DEBOUNCE_MS = 400L
         private const val MAX_PLAYED_HISTORY_AGE_MS = 72L * 60 * 60 * 1_000L
         const val DEFAULT_REPEAT_COOLDOWN_MS = 12L * 60 * 60 * 1_000L

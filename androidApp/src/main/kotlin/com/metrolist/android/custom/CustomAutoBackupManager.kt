@@ -2,6 +2,7 @@ package com.metrolist.android.custom
 
 import android.content.Context
 import android.util.Log
+import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +56,7 @@ object CustomAutoBackupManager {
                     cfg.likedTracksBackup.isNotEmpty() ||
                     cfg.localArtistStats.isNotEmpty() ||
                     LocalScrobbleHistory.count() > 0 ||
+                    SongLikeState.likedSongs.isNotEmpty() ||
                     extraLikedIds.isNotEmpty()
             if (!hasMeaningfulData) return@launch
 
@@ -109,7 +111,7 @@ object CustomAutoBackupManager {
                 extraLikedIds = extraLikedIds,
                 includeSecrets = cfg.telegramBackupIncludeTokens,
             )
-        val likesCount = extraLikedIds.size
+        val likesCount = maxOf(SongLikeState.likedSongs.size, cfg.likedTracksBackup.size, extraLikedIds.size)
         val scrobblesCount = LocalScrobbleHistory.count()
         return TelegramSyncManager
             .uploadBackupToSavedMessages(

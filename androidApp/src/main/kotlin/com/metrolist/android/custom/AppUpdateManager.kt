@@ -69,6 +69,8 @@ object AppUpdateManager {
     private const val KEY_LAST_PROMPTED_VERSION = "last_prompted_version"
     private const val MAX_DOWNLOAD_ATTEMPTS = 4
     private const val MIN_VALID_APK_BYTES = 1_000_000L
+    private const val MAX_VALID_APK_BYTES = 300L * 1024L * 1024L
+    private val SAFE_TAG_REGEX = Regex("^[A-Za-z0-9._-]{1,64}$")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -314,7 +316,10 @@ object AppUpdateManager {
         val path = uri.encodedPath.orEmpty()
         return scheme == "https" &&
             host == "github.com" &&
-            path.startsWith("/Stocky-Vibecoding/Volna/", ignoreCase = true)
+            (
+                path.equals("/Stocky-Vibecoding/Volna", ignoreCase = true) ||
+                    path.startsWith("/Stocky-Vibecoding/Volna/", ignoreCase = true)
+            )
     }
 
     private fun isTrustedApkDownloadUrl(url: String): Boolean {
@@ -429,11 +434,16 @@ object AppUpdateManager {
             if (archivePkg != context.packageName) {
                 return@runCatching "APK принадлежит другому пакету ($archivePkg)"
             }
-            if (installedSigners.isNotEmpty() && archiveSigners.isNotEmpty() && installedSigners.none { it in archiveSigners }) {
+            if (installedSigners.isEmpty() || archiveSigners.isEmpty()) {
+                return@runCatching "Не удалось проверить цифровую подпись APK"
+            }
+            if (installedSigners.none { it in archiveSigners }) {
                 return@runCatching "Подпись обновления отличается от установленной версии. Удали старую Volna и установи APK с GitHub Releases."
             }
             null
-        }.getOrNull()
+        }.getOrElse { err ->
+            "Ошибка проверки подписи APK: ${err.message ?: err.javaClass.simpleName}"
+        }
 
     private fun launchApkInstallerOrRequestPermission(
         context: Context,
@@ -597,7 +607,7 @@ object AppUpdateManager {
             .substringBefore('?')
             .substringBefore('#')
             .trim('/')
-            .takeIf { it.isNotBlank() }
+            .takeIf { it.isNotBlank() && !it.contains("..") && SAFE_TAG_REGEX.matches(it) }
     }
 
     private fun parseReleaseJson(obj: JSONObject): AppUpdateInfo? {
@@ -718,6 +728,9 @@ object AppUpdateManager {
                             expectedSize > 0L -> expectedSize
                             else -> 0L
                         }
+                    if (totalBytes > MAX_VALID_APK_BYTES || resumeFrom > MAX_VALID_APK_BYTES) {
+                        throw IOException("Размер APK превышает допустимый лимит (${MAX_VALID_APK_BYTES / (1024 * 1024)} МБ)")
+                    }
 
                     var downloaded = if (isPartial) resumeFrom else 0L
                     if (!isPartial && tmpFile.exists()) {
@@ -737,8 +750,11 @@ object AppUpdateManager {
                                 coroutineContext.ensureActive()
                                 val read = input.read(buffer)
                                 if (read <= 0) break
-                                output.write(buffer, 0, read)
                                 downloaded += read
+                                if (downloaded > MAX_VALID_APK_BYTES) {
+                                    throw IOException("Размер APK превысил допустимый лимит (${MAX_VALID_APK_BYTES / (1024 * 1024)} МБ)")
+                                }
+                                output.write(buffer, 0, read)
 
                                 val nowMs = System.currentTimeMillis()
                                 if (nowMs - lastUiEmitMs >= 180L) {

@@ -302,10 +302,25 @@ object VkWebSession {
                     out.flush()
                 }
                 val code = conn.responseCode
+                if (!conn.url.protocol.equals("https", ignoreCase = true)) {
+                    throw java.io.IOException("Небезопасный HTTP-редирект в VK API")
+                }
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val text =
                     stream?.use { input ->
-                        BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > 12 * 1024 * 1024) {
+                                throw java.io.IOException("Ответ VK API превысил лимит (12 МБ)")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toString(Charsets.UTF_8.name())
                     }.orEmpty()
                 val retryAfter = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
                 HttpResult(code = code, body = text, retryAfterSeconds = retryAfter)

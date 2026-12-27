@@ -6,6 +6,21 @@
     <exclude domain="sharedpref" path="stocky_custom_engine_prefs.xml" />
     <exclude domain="sharedpref" path="stocky_censorship_cache_prefs_v2.xml" />
     <exclude domain="sharedpref" path="stocky_autobackup_prefs.xml" />
+    <exclude domain="sharedpref" path="stocky_gemini_usage_prefs.xml" />
+    <exclude domain="sharedpref" path="metrolist_mascot_phrases.xml" />
+    <exclude domain="sharedpref" path="volna_app_update_prefs.xml" />
+    <exclude domain="sharedpref" path="volna_community_lists_prefs.xml" />
+    <exclude domain="sharedpref" path="volna_soundcloud_prefs.xml" />
+    <exclude domain="file" path="custom_scrobble_history_v1.json" />
+    <exclude domain="file" path="custom_track_bindings_v1.json" />
+    <exclude domain="file" path="custom_home_snapshot_v2.json" />
+    <exclude domain="file" path="custom_liked_downloads" />
+    <exclude domain="file" path="community_fkcensor_v2.json" />
+    <exclude domain="file" path="community_ai_artists.csv" />
+    <exclude domain="file" path="community_slopless_ym.json" />
+    <exclude domain="file" path="community_slopless_ym.json" />
+    <exclude domain="file" path="community_slopless_ym.json" />
+    <exclude domain="file" path="crashes" />
     <exclude domain="file" path="tdlib" />
     <exclude domain="file" path="autobackups" />
     <exclude domain="file" path="downloads" />

@@ -86,13 +86,20 @@ class SabrDownloadRenewalTest {
         }
 
     @Test
-    fun rejectsChangedRepresentationBeforeAppendingRenewedBytes() =
+    fun continuesCurrentStreamWhenRenewalChangesRepresentation() =
         runTest {
-            assertFailsWith<IncompleteAudioDownloadException> {
-                renewingSabrDownload(resource, { _, _ -> (listOf(init) + media).asFlow() }, {
-                    it.copy(sabrBootstrap = it.sabrBootstrap!!.copy(audioFormat = SabrFormatId(140, 123)))
-                }).toList()
-            }
+            var opened = 0
+            val actual =
+                renewingSabrDownload(
+                    resource,
+                    { _, _ ->
+                        opened++
+                        (listOf(init) + media).asFlow()
+                    },
+                    { it.copy(sabrBootstrap = it.sabrBootstrap!!.copy(audioFormat = SabrFormatId(140, 123))) },
+                ).toList()
+            assertEquals(1, opened)
+            assertEquals(listOf(init) + media, actual)
         }
 
     @Test

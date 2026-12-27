@@ -240,7 +240,17 @@ fun LoginScreen(
 
     suspend fun extractAuthData(webView: WebView?): AuthData? {
         val view = webView ?: return null
-        val cookie = CookieManager.getInstance().getCookie(view.url)
+        val cm = CookieManager.getInstance()
+        runCatching { cm.flush() }
+        val pageCookie = view.url?.let { cm.getCookie(it) }.orEmpty()
+        val ytmCookie = cm.getCookie("https://music.youtube.com").orEmpty()
+        val cookie =
+            when {
+                com.metrolist.shared.auth.hasSupportedYouTubeAuthCookie(pageCookie) -> pageCookie
+                com.metrolist.shared.auth.hasSupportedYouTubeAuthCookie(ytmCookie) -> ytmCookie
+                pageCookie.isNotBlank() -> pageCookie
+                else -> ytmCookie
+            }
 
         val visitorDataDeferred = CompletableDeferred<String?>()
         val dataSyncIdDeferred = CompletableDeferred<String?>()

@@ -750,8 +750,18 @@ fun VolnaStatsScreen(
                         showResetDialog = false
                         LocalScrobbleHistory.clear()
                         configStore.clearLocalTasteStats()
-                        refreshNonce += 1
-                        Toast.makeText(context, "Локальная статистика очищена", Toast.LENGTH_SHORT).show()
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val eventIds = database.dao().events().first().map { it.event.id }
+                                    eventIds.chunked(500).forEach { chunk ->
+                                        database.dao().deleteHistoryIds(chunk)
+                                    }
+                                }
+                            }
+                            refreshNonce += 1
+                            Toast.makeText(context, "Локальная статистика очищена", Toast.LENGTH_SHORT).show()
+                        }
                     },
                 ) {
                     Text("Очистить", color = MaterialTheme.colorScheme.error)
@@ -1066,11 +1076,20 @@ private suspend fun shareStatsReceiptPng(
         val uri =
             withContext(Dispatchers.IO) {
                 val dir = File(appCtx.cacheDir, "images").apply { mkdirs() }
-                val file = File(dir, "volna_receipt_${System.currentTimeMillis()}.png")
-                FileOutputStream(file).use { fos ->
-                    check(bmp.compress(Bitmap.CompressFormat.PNG, 96, fos)) { "PNG encode failed" }
+                val cutoff = System.currentTimeMillis() - 60L * 60L * 1_000L
+                dir.listFiles()?.forEach { old ->
+                    if (old.isFile && old.name.startsWith("volna_receipt_") && old.lastModified() < cutoff) {
+                        runCatching { old.delete() }
+                    }
                 }
-                bmp.recycle()
+                val file = File(dir, "volna_receipt_${System.currentTimeMillis()}.png")
+                try {
+                    FileOutputStream(file).use { fos ->
+                        check(bmp.compress(Bitmap.CompressFormat.PNG, 96, fos)) { "PNG encode failed" }
+                    }
+                } finally {
+                    bmp.recycle()
+                }
                 FileProvider.getUriForFile(appCtx, "${appCtx.packageName}.fileprovider", file)
             }
         val intent =

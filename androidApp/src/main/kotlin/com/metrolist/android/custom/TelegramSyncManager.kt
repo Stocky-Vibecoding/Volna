@@ -281,6 +281,8 @@ object TelegramSyncManager {
                     _authState.value = TelegramAuthUiState.Idle
                 }
                 File(context.applicationContext.filesDir, "tdlib").deleteRecursively()
+                File(context.applicationContext.cacheDir, "tg_backup_out").deleteRecursively()
+                File(context.applicationContext.cacheDir, "tg_backup_out").deleteRecursively()
                 configStore.update {
                     it.copy(
                         localAccountName = "Локальный профиль",
@@ -405,7 +407,11 @@ object TelegramSyncManager {
                     downloaded.local?.path?.takeIf { it.isNotBlank() && File(it).exists() }
                         ?: error("Не удалось скачать файл бэкапа из Telegram")
 
-                val bytes = File(localPath).readBytes()
+                val backupFile = File(localPath)
+                require(backupFile.length() <= MAX_BACKUP_DECODED_BYTES.toLong()) {
+                    "Файл бэкапа слишком большой (>16 МБ)"
+                }
+                val bytes = backupFile.readBytes()
                 val rawJson = decodeBackupBytes(bytes)
                 require(rawJson.trimStart().startsWith("{")) {
                     "Файл в «Избранном» не является JSON-бэкапом Volna"

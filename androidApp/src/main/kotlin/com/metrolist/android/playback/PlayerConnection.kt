@@ -633,10 +633,10 @@ class PlayerConnection(
             SongLikeState.likedSongIdsForDisplay.collect { likedIds ->
                 val added = likedIds - previousLikedIds
                 val removed = previousLikedIds - likedIds
-                val isInitialBulkLoad = previousLikedIds.isEmpty() && added.size > 3
+                val isBulkLikeImport = added.size > 3
                 previousLikedIds = likedIds
 
-                if (!isInitialBulkLoad && added.isNotEmpty()) {
+                if (!isBulkLikeImport && added.isNotEmpty()) {
                     val cachingEnabled = HybridStreamResolver.isCachingEnabled()
                     val likedById = SongLikeState.likedSongs.associateBy { it.id }
                     for (songId in added) {
@@ -653,7 +653,11 @@ class PlayerConnection(
                     }
                 }
                 if (removed.isNotEmpty()) {
-                    removed.forEach { CustomMediaCacheManager.removeLikedDownload(it) }
+                    val cfgStore = com.metrolist.android.custom.CustomConfigStore.sharedInstance
+                    removed.forEach { removedId ->
+                        CustomMediaCacheManager.removeLikedDownload(removedId)
+                        cfgStore?.removeLikedTrackBackup(songId = removedId, artist = "", title = "")
+                    }
                 }
             }
         }
@@ -842,10 +846,11 @@ class PlayerConnection(
         url: String,
         startPositionMs: Long = 0L,
         startVideo: Boolean = false,
+        forceStartPlaying: Boolean = false,
     ) {
         if (song.isUnavailable) return
         cancelPlaylistRequest()
-        playSongInternal(song, url, startPositionMs, startVideo)
+        playSongInternal(song, url, startPositionMs, startVideo, forceStartPlaying)
     }
 
     private fun localSongChangeStartsPlayback(): Boolean =
@@ -860,18 +865,20 @@ class PlayerConnection(
         url: String,
         startPositionMs: Long = 0L,
         startVideo: Boolean = false,
+        forceStartPlaying: Boolean = false,
     ) {
-        if (deferUntilConnected { playSongInternal(song, url, startPositionMs, startVideo) }) return
+        if (deferUntilConnected { playSongInternal(song, url, startPositionMs, startVideo, forceStartPlaying) }) return
+        val startPlaying = if (forceStartPlaying) true else localSongChangeStartsPlayback()
         if (url.isBlank()) {
             musicService?.playQueue(
                 listOf(song),
                 finite = true,
                 startPositionMs = startPositionMs,
-                startPlaying = localSongChangeStartsPlayback(),
+                startPlaying = startPlaying,
                 startVideo = startVideo,
             )
         } else {
-            musicService?.player?.play(song, url, startPlaying = localSongChangeStartsPlayback())
+            musicService?.player?.play(song, url, startPlaying = startPlaying)
         }
     }
 
@@ -1154,7 +1161,7 @@ class PlayerConnection(
                     val snap = player.queueSnapshot()
                     snap.displayedItems.getOrNull(snap.currentIndex - 1) ?: player.currentSong.value
                 }
-            if (targetSong != null) {
+            if (targetSong != null && !Settings.shared.pauseListenHistory) {
                 AiWaveEngine.sharedInstance?.recordReplayOrBack(targetSong)
             }
         }

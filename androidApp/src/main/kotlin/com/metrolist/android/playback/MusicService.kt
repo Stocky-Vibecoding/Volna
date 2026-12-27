@@ -125,6 +125,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -134,6 +135,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
@@ -144,6 +146,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.getString
 import org.koin.android.ext.android.inject
 import org.koin.core.component.KoinComponent
@@ -404,6 +407,7 @@ class MusicService :
             ExoPlaybackPlayer(
                 this,
                 onPlaybackCommand = ::onPlaybackCommand,
+                onAudioFocusLost = pauseOnMute::cancelResume,
                 isVideoTransitionPending = { false },
                 isCasting = { false },
                 sabrPlaybackCache = audioCacheManager.sabrPlaybackCache,
@@ -593,11 +597,33 @@ class MusicService :
         player.seekTo(positionMs, source)
     }
 
+    /** Lets the volume keys end a pause caused by muting, and drops that pause once raising the volume must not resume. */
+    private suspend fun awaitVolumeRestored(): Unit =
+        coroutineScope {
+            launch {
+                // The speaker has its own volume, so unplugging muted headphones looks like the volume was raised.
+                audioBecomingNoisy(this@MusicService).first()
+                pauseOnMute.cancelResume()
+            }
+            try {
+                keepVolumeKeysActive()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: RuntimeException) {
+                Timber.w(error, "Volume keys stay inactive with the screen off")
+            }
+        }
+
     private fun observeSettingsChanges() {
         serviceScope.launch {
-            snapshotFlow { Settings.shared.pauseOnMute }.collect {
+            snapshotFlow { Settings.shared.pauseOnMute }.collectLatest { enabled ->
                 pauseOnMute.reset()
                 handleDeviceVolumeChanged()
+                if (enabled) {
+                    pauseOnMute.isPausedByMute.collectLatest { paused ->
+                        if (paused) awaitVolumeRestored()
+                    }
+                }
             }
         }
     }
@@ -2462,7 +2488,7 @@ class MusicService :
             return
         }
         val completedSong = player.currentSong.value ?: trackedSong
-        if (!trackedCompletedRecorded && completedSong != null) {
+        if (!Settings.shared.pauseListenHistory && !trackedCompletedRecorded && completedSong != null) {
             trackedCompletedRecorded = true
             trackedFinalized = true
             AiWaveEngine.sharedInstance?.recordTrackCompletion(completedSong, completed = true)
@@ -2882,8 +2908,9 @@ class MusicService :
                 Futures.immediateFuture(connectionResult(session, controller))
             } else {
                 serviceScope.future {
-                    (application as App).startup.await()
-                    playbackRestoreJob.join()
+                    withTimeoutOrNull(1_500L) {
+                        (application as App).startup.await()
+                    }
                     connectionResult(session, controller)
                 }
             }

@@ -102,7 +102,7 @@ private class VolnaFallbackCoverInterceptor(
         // Авто-апгрейд http:// -> https:// (часть CDN VK/SoundCloud отдаёт http, а ResponseSizeLimitInterceptor требует https)
         val effectiveChain =
             if (raw.startsWith("http://", ignoreCase = true)) {
-                val upgraded = "https://" + raw.removePrefix("http://").removePrefix("HTTP://")
+                val upgraded = "https://" + raw.substring(7)
                 chain.withRequest(chain.request.newBuilder().data(upgraded).build())
             } else {
                 chain

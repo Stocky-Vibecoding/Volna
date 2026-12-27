@@ -157,14 +157,20 @@ class YandexMusicProvider(
                                 if (id.isBlank() || title.isBlank()) continue
                                 if (!track.optBoolean("available", true)) continue
                                 val artistsArr = track.optJSONArray("artists")
+                                var isSlopArtist = false
                                 val artist =
                                     buildList<String> {
                                         if (artistsArr != null) {
                                             for (j in 0 until artistsArr.length()) {
-                                                artistsArr.optJSONObject(j)?.optString("name")?.takeIf { it.isNotBlank() }?.let(::add)
+                                                val aObj = artistsArr.optJSONObject(j) ?: continue
+                                                if (CommunityListsManager.isYandexArtistAiSlop(aObj.optString("id"))) {
+                                                    isSlopArtist = true
+                                                }
+                                                aObj.optString("name").takeIf { it.isNotBlank() }?.let(::add)
                                             }
                                         }
                                     }.joinToString(", ")
+                                if (isSlopArtist) continue
                                 if (artist.isBlank()) continue
                                 val albumId = track.optJSONArray("albums")?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
                                 val durationSec =
@@ -1471,7 +1477,10 @@ class YandexMusicProvider(
         if (artistsArr == null || artistsArr.length() == 0) return false
         for (i in 0 until artistsArr.length()) {
             val artistObj = artistsArr.optJSONObject(i) ?: continue
-            if (artistObj.optBoolean("isAi", false) || hasAiDisclaimer(artistObj.optJSONArray("disclaimers"))) {
+            if (artistObj.optBoolean("isAi", false) ||
+                hasAiDisclaimer(artistObj.optJSONArray("disclaimers")) ||
+                CommunityListsManager.isYandexArtistAiSlop(artistObj.optString("id"))
+            ) {
                 return true
             }
         }

@@ -153,6 +153,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import coil3.compose.AsyncImage as CoilAsyncImage
 import com.metrolist.android.playback.PlayerConnection
 import com.metrolist.android.playback.SmartLoudnessController
+import com.metrolist.shared.auth.hasSupportedYouTubeAuthCookie
+import com.metrolist.shared.model.ArtistTiny
 import com.metrolist.shared.model.SearchFilter
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.settings.Settings
@@ -179,6 +181,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.net.URLDecoder
 import java.text.SimpleDateFormat
@@ -655,6 +658,11 @@ private fun ServiceOAuthWebViewDialog(
                                         var popupDestroyed = false
                                         val popup =
                                             WebView(parentView.context).apply {
+                                                settings.apply {
+                                                    allowFileAccess = false
+                                                    allowContentAccess = false
+                                                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                                }
                                                 webViewClient =
                                                     object : WebViewClient() {
                                                         override fun shouldOverrideUrlLoading(
@@ -3949,64 +3957,101 @@ fun CustomEngineSettingsContent(
         vkInput = imported.vkToken
         geminiKeyInput = imported.geminiApiKey
 
-        val toRestore =
-            imported.likedTracksBackup
-                .filter { it.title.isNotBlank() }
-                .take(1000)
-        if (toRestore.isEmpty()) {
+        val allBackupEntries = imported.likedTracksBackup.take(5000)
+        if (allBackupEntries.isEmpty()) {
             statusMessage = "Бэкап загружен ($sourceLabel)"
         } else {
-            statusMessage = "Бэкап загружен ($sourceLabel), восстанавливаю лайки (${toRestore.size})…"
+            statusMessage = "Бэкап загружен ($sourceLabel), восстанавливаю лайки (${allBackupEntries.size})…"
             val restoredSongs =
                 withContext(Dispatchers.IO) {
                     val existingById = SongLikeState.likedSongs.associateBy(SongItem::id)
-                    val ordered = mutableListOf<SongItem>()
-                    for (batch in toRestore.chunked(5)) {
-                        val resolvedBatch =
-                            coroutineScope {
-                                batch.map { entry ->
-                                    async(Dispatchers.IO) {
-                                        existingById[entry.id] ?: try {
-                                            val q = listOf(entry.artist, entry.title).filter { it.isNotBlank() }.joinToString(" ")
-                                            val page =
-                                                GlobalYouTubeRepository.instance.searchFiltered(
-                                                    query = q,
-                                                    filter = SearchFilter.SONG,
-                                                    allowOfflineFallback = false,
-                                                )
-                                            val songs = page.items.filterIsInstance<SongItem>().filter { !it.isUnavailable }
-                                            songs.firstOrNull { entry.id.isNotBlank() && it.id == entry.id }
-                                                ?: songs
-                                                    .mapNotNull { cand ->
-                                                        val candArt = cand.artists.joinToString(", ") { it.name }.trim()
-                                                        val score =
-                                                            TrackMatcher.matchScore(
-                                                                targetArtist = entry.artist,
-                                                                targetTitle = entry.title,
-                                                                targetDurationSec = null,
-                                                                candidateArtist = candArt,
-                                                                candidateTitle = cand.title,
-                                                                candidateDurationSec = cand.duration,
-                                                            )
-                                                        if (score >= 55) cand to score else null
-                                                    }.maxByOrNull { it.second }
-                                                    ?.first
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (_: Exception) {
-                                            null
-                                        }
+                    val ordered = ArrayList<SongItem>(allBackupEntries.size)
+                    val bareIdEntries = mutableListOf<Pair<Int, LikedTrackBackup>>()
+
+                    // 1. Мгновенное локальное восстановление всех треков с названием (без зависимости от сети и VPN)
+                    for (entry in allBackupEntries) {
+                        val existing = entry.id.takeIf { it.isNotBlank() }?.let { existingById[it] }
+                        if (existing != null) {
+                            ordered.add(existing)
+                            continue
+                        }
+                        if (entry.title.isNotBlank()) {
+                            val stableId =
+                                entry.id.takeIf { it.isNotBlank() }
+                                    ?: "imp_${CustomConfigStore.buildCanonicalTrackKey(entry.artist, entry.title).hashCode()}"
+                            val parsedArtists =
+                                CustomConfigStore
+                                    .splitArtistNames(entry.artist)
+                                    .map { ArtistTiny(id = null, name = it) }
+                                    .ifEmpty {
+                                        entry.artist.trim().takeIf { it.isNotBlank() }?.let { listOf(ArtistTiny(id = null, name = it)) }
+                                            ?: emptyList()
                                     }
-                                }.awaitAll()
-                            }
-                        resolvedBatch.filterNotNull().forEach { ordered.add(it) }
+                            val thumb =
+                                entry.thumbnail?.takeIf { it.isNotBlank() && !CustomMascotAssets.isFallbackCoverUri(it) }
+                                    ?: TrackBindingCache.get(stableId, entry.artist, entry.title)?.hdCoverUrl
+                                    ?: CustomMascotAssets.fallbackCoverUri
+                            ordered.add(
+                                SongItem(
+                                    id = stableId,
+                                    title = entry.title,
+                                    thumbnail = thumb,
+                                    artists = parsedArtists,
+                                    album = null,
+                                    duration = entry.durationSec,
+                                ),
+                            )
+                        } else if (entry.id.length == 11 && entry.id.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
+                            // Старые бэкапы, где сохранились только голые YouTube ID без title
+                            bareIdEntries.add(ordered.size to entry)
+                        }
                     }
-                    ordered
+
+                    // 2. Если это старый бэкап только с голыми YTM ID — пробуем подтянуть метаданные по ID
+                    if (bareIdEntries.isNotEmpty()) {
+                        val resolvedBare = mutableListOf<SongItem>()
+                        for (batch in bareIdEntries.take(80).chunked(5)) {
+                            val chunk =
+                                coroutineScope {
+                                    batch.map { (_, entry) ->
+                                        async(Dispatchers.IO) {
+                                            withTimeoutOrNull(3_500L) {
+                                                runCatching {
+                                                    val info = GlobalYouTubeRepository.instance.getSongPlayerInformation(entry.id)
+                                                    if (info != null && !info.title.isNullOrBlank()) {
+                                                        SongItem(
+                                                            id = entry.id,
+                                                            title = info.title.orEmpty(),
+                                                            thumbnail = info.thumbnail ?: CustomMascotAssets.fallbackCoverUri,
+                                                            artists =
+                                                                info.artist?.takeIf { it.isNotBlank() }?.let {
+                                                                    listOf(ArtistTiny(id = null, name = it))
+                                                                }.orEmpty(),
+                                                            album = null,
+                                                            duration = info.durationSeconds,
+                                                        )
+                                                    } else {
+                                                        null
+                                                    }
+                                                }.getOrNull()
+                                            }
+                                        }
+                                    }.awaitAll()
+                                }
+                            chunk.filterNotNull().forEach { resolvedBare.add(it) }
+                        }
+                        ordered.addAll(resolvedBare)
+                    }
+                    ordered.distinctBy(SongItem::id)
                 }
             val restoredCount =
                 if (restoredSongs.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
                         SongLikeState.applyImportedLikesInOrder(restoredSongs)
+                    }.also {
+                        withContext(Dispatchers.IO) {
+                            runCatching { Settings.shared.flush() }
+                        }
                     }
                 } else {
                     0
@@ -4023,9 +4068,21 @@ fun CustomEngineSettingsContent(
                 val readResult =
                     withContext(Dispatchers.IO) {
                         runCatching {
+                            val maxImportBytes = 16 * 1024 * 1024
                             val bytes =
-                                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                                    ?: error("Не удалось прочитать файл")
+                                context.contentResolver.openInputStream(uri)?.use { input ->
+                                    val out = java.io.ByteArrayOutputStream()
+                                    val buf = ByteArray(16 * 1024)
+                                    var total = 0
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n <= 0) break
+                                        total += n
+                                        require(total <= maxImportBytes) { "Файл бэкапа слишком большой (>16 МБ)" }
+                                        out.write(buf, 0, n)
+                                    }
+                                    out.toByteArray()
+                                } ?: error("Не удалось прочитать файл")
                             TelegramSyncManager.decodeBackupBytes(bytes)
                         }
                     }
@@ -4114,12 +4171,13 @@ fun CustomEngineSettingsContent(
                         ),
                     )
                     if (onOpenYouTubeLogin != null) {
+                        val ytConnected = isYouTubeLoggedIn || hasSupportedYouTubeAuthCookie(Settings.shared.innerTubeCookie)
                         add(
                             Material3SettingsItem(
                                 icon = MetrolistIcons.Outlined.PlayArrow,
                                 title = { Text("YouTube Music") },
-                                description = { Text(if (isYouTubeLoggedIn) "Подключён" else "Не подключён (по желанию)") },
-                                trailingContent = { ValuePillBadge(if (isYouTubeLoggedIn) "Обновить" else "Войти") },
+                                description = { Text(if (ytConnected) "Подключён" else "Не подключён (по желанию)") },
+                                trailingContent = { ValuePillBadge(if (ytConnected) "Обновить" else "Войти") },
                                 onClick = onOpenYouTubeLogin,
                             ),
                         )
@@ -5265,7 +5323,7 @@ fun CustomEngineSettingsContent(
                                 ),
                                 Material3SettingsItem(
                                     title = { Text("Включать токены сервисов") },
-                                    description = { Text("Если выключено — токены VK, Яндекса и Gemini не уходят в «Избранное»") },
+                                    description = { Text("Если выключено — токены VK, Яндекса, YouTube и Gemini не уходят в «Избранное»") },
                                     enabled = cfg.telegramBackupEnabled,
                                     trailingContent = {
                                         ExpressiveSwitch(
@@ -5631,7 +5689,7 @@ fun CustomEngineSettingsContent(
                                 Material3SettingsItem(
                                     icon = MetrolistIcons.Outlined.Download,
                                     title = { Text("Сохранить бэкап в файл") },
-                                    description = { Text("Лайки, скробблы ($scrobblesCount), вкус, ключи и ЧС") },
+                                    description = { Text("Лайки, скробблы ($scrobblesCount), вкус, настройки и ЧС (без токенов)") },
                                     onClick = {
                                         persistInputs()
                                         showLocalBackupSheet = false
@@ -5654,18 +5712,28 @@ fun CustomEngineSettingsContent(
                                 Material3SettingsItem(
                                     icon = MetrolistIcons.Outlined.ContentCopy,
                                     title = { Text("Скопировать JSON в буфер") },
-                                    description = { Text("Быстрый перенос конфигурации без файла") },
+                                    description = { Text("Быстрый перенос настроек и лайков без токенов") },
                                     onClick = {
                                         persistInputs()
                                         val likedSnapshot = SongLikeState.likedSongIds
                                         scope.launch {
                                             val exported =
                                                 withContext(Dispatchers.Default) {
-                                                    configStore.exportToJson(extraLikedIds = likedSnapshot)
+                                                    configStore.exportToJson(
+                                                        extraLikedIds = likedSnapshot,
+                                                        includeSecrets = false,
+                                                    )
                                                 }
                                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            cm.setPrimaryClip(ClipData.newPlainText("volna_backup_json", exported))
-                                            statusMessage = "JSON скопирован в буфер"
+                                            val clip = ClipData.newPlainText("volna_backup_json", exported)
+                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                                clip.description.extras =
+                                                    android.os.PersistableBundle().apply {
+                                                        putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                                    }
+                                            }
+                                            cm.setPrimaryClip(clip)
+                                            statusMessage = "JSON скопирован в буфер (без токенов)"
                                         }
                                     },
                                 ),

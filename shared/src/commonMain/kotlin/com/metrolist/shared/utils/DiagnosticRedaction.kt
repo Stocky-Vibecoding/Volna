@@ -3,6 +3,7 @@ package com.metrolist.shared.utils
 fun redactDiagnosticText(text: String): String =
     text
         .replace(COOKIE_HEADER_PATTERN, "$1=<redacted>")
+        .replace(VK_COOKIE_PREFIX_PATTERN, "vkcookie::<redacted>")
         .replace(URL_PATTERN) { redactDiagnosticUrl(it.value) }
         .replace(AUTH_SCHEME_PATTERN, "$1 <redacted>")
         .replace(SECRET_PATTERN, "$1=<redacted>")
@@ -20,11 +21,12 @@ fun redactDiagnosticUrl(url: String): String {
 
 private val URL_PATTERN = Regex("(?i)\\b(?:https?|wss?)://[^\\s\"'<>]+")
 private val URL_PARTS_PATTERN = Regex("(?i)(https?|wss?)://(?:[^@/?#]*@)?([^/?#]+)([^?#]*)(\\?[^#]*)?(?:#.*)?")
-private val AUTH_SCHEME_PATTERN = Regex("(?i)\\b(Bearer|Basic|SAPISIDHASH|SAPISID1PHASH|SAPISID3PHASH)\\s+[^\\s,;\"']+")
+private val AUTH_SCHEME_PATTERN = Regex("(?i)\\b(Bearer|Basic|OAuth|SAPISIDHASH|SAPISID1PHASH|SAPISID3PHASH)\\s+[^\\s,;\"']+")
+private val VK_COOKIE_PREFIX_PATTERN = Regex("(?i)\\bvkcookie::[^\\s,;\"']+")
 private val SECRET_PATTERN =
     Regex(
         "(?i)\\b(access[_-]?token|refresh[_-]?token|id[_-]?token|po[_-]?token|token|cookie|set-cookie|authorization|password|secret|" +
-            "api[_-]?key|key|session|sapisid|sid|signature|sig)\\b[\"']?\\s*[:=]\\s*[\"']?[^\\s,;\"']+",
+            "x-goog-api-key|api[_-]?key|key|session|sapisid|remixsid|remixdsid|sid|signature|sig)\\b[\"']?\\s*[:=]\\s*[\"']?[^\\s,;\"']+",
     )
 
 private const val R8_MAP_ID_PREFIX = "r8-map-id-"
