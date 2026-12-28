@@ -66,4 +66,58 @@ class AutoMixStage3Test {
         assertEquals("71 BPM (half-time 142) should chain right after 140 BPM", "t3", ordered[1].id)
         assertTrue(abs(ordered[0].bpm / (ordered[1].bpm * 2.0) - 1.0) <= 0.065)
     }
+
+    @Test
+    fun lookaheadOptimizerPromotesMatchingBpmAndKeyCandidateToNextSlot() {
+        fun sig(
+            id: String,
+            bpm: Float,
+            key: CamelotKey,
+        ): TrackAcousticSignature {
+            val win =
+                WindowAcousticAnalysis(
+                    startMs = 0L,
+                    endMs = 24_000L,
+                    audibleStartMs = 0L,
+                    audibleEndMs = 24_000L,
+                    energyAnchorMs = 2_000L,
+                    meanRmsDb = -12f,
+                    energyProfile = FloatArray(40) { 0.7f },
+                    grid = BeatGrid(bpm = bpm, firstDownbeatMs = 0.0, confidence = 0.86f, barConfidence = 0.8f),
+                    camelotKey = key,
+                    keyConfidence = 0.8f,
+                )
+            return TrackAcousticSignature(id, 180_000L, intro = win, outro = win, vocals = emptyList())
+        }
+
+        val current = sig("cur", 128f, CamelotKey(5, 'A'))
+        // i+1 = 95 BPM (плохой стык), i+2 = тот же артист, i+3 = 130 BPM + 6A (идеальный DJ-стык!)
+        val upcoming =
+            listOf(
+                AutoMixQueueCandidate(queueIndex = 1, songId = "bad", artistKey = "artist_b", signature = sig("bad", 95f, CamelotKey(11, 'A'))),
+                AutoMixQueueCandidate(queueIndex = 2, songId = "same_art", artistKey = "artist_a", signature = sig("same_art", 128f, CamelotKey(5, 'A'))),
+                AutoMixQueueCandidate(queueIndex = 3, songId = "match", artistKey = "artist_c", signature = sig("match", 130f, CamelotKey(6, 'A'))),
+            )
+        val promoted =
+            AutoMixTransitionPlanner.selectBestNextIndex(
+                currentSignature = current,
+                currentArtistKey = "artist_a",
+                upcoming = upcoming,
+            )
+        assertEquals(3, promoted)
+
+        // Если i+1 уже отлично подходит (127 BPM, 5A) — перестановка не выполняется
+        val alreadyGood =
+            listOf(
+                AutoMixQueueCandidate(queueIndex = 1, songId = "good", artistKey = "artist_b", signature = sig("good", 127f, CamelotKey(5, 'A'))),
+                AutoMixQueueCandidate(queueIndex = 2, songId = "other", artistKey = "artist_c", signature = sig("other", 128f, CamelotKey(5, 'B'))),
+            )
+        val noSwap =
+            AutoMixTransitionPlanner.selectBestNextIndex(
+                currentSignature = current,
+                currentArtistKey = "artist_a",
+                upcoming = alreadyGood,
+            )
+        assertEquals(null, noSwap)
+    }
 }

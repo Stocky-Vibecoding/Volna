@@ -78,16 +78,16 @@ object AutoMixCurves {
             }
 
             AutoMixTechnique.FILTER_SWEEP -> {
-                // Чистый клубный «Фильтр-уход» (3–4 с):
-                // уходящий плавно уходит «под воду» (LPF + срез вокальной середины + затухание к 0.85),
-                // а новый трек чисто вступает с 0.28..0.82 в полный спектр — никакой каши двух вокалов!
-                val outFade = (1f - smoothStep(t / 0.88f)).coerceIn(0f, 1f)
+                // Мягкий клубный «Фильтр-микс» (4–5 с):
+                // уходящий плавно закрывается мягким LPF (18 кГц -> 850 Гц, Q<=0.85) + выемкой голоса 1.4 кГц,
+                // а новый трек бесшовно вступает с 0.18..0.82 в полный спектр без каши и визга резонанса.
+                val outFade = (1f - smoothStep(t / 0.90f)).coerceIn(0f, 1f)
                 val outG = cos((1f - outFade) * (PI / 2.0)).toFloat()
-                val inPhase = ((t - 0.28f) / 0.56f).coerceIn(0f, 1f)
+                val inPhase = ((t - 0.18f) / 0.64f).coerceIn(0f, 1f)
                 val inG = sin(inPhase * (PI / 2.0)).toFloat()
-                val outTreble = (1f - 0.94f * smoothStep(t / 0.85f)).coerceIn(0.06f, 1f)
-                val outMid = (1f - 0.88f * smoothStep(t / 0.75f)).coerceIn(0.12f, 1f)
-                val outBass = (1f - smoothStep((t - 0.35f) / 0.35f)).coerceIn(0f, 1f)
+                val outTreble = (1f - 0.92f * smoothStep(t / 0.86f)).coerceIn(0.08f, 1f)
+                val outMid = (1f - 0.82f * smoothStep(t / 0.78f)).coerceIn(0.18f, 1f)
+                val outBass = (1f - smoothStep((t - 0.30f) / 0.38f)).coerceIn(0f, 1f)
                 val (gOut, gIn) = capSum(outG, inG, MAX_SUM_SMOOTH)
                 AutoMixFrameState(
                     outgoingGain = gOut,

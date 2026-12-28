@@ -212,7 +212,7 @@ enum class AutoMixTechnique(
     val uiLabel: String,
 ) {
     BASS_SWAP("Бас-свап эквалайзером"),
-    FILTER_SWEEP("Фильтр-уход"),
+    FILTER_SWEEP("Фильтр-микс"),
     ECHO_OUT("Эхо-сброс"),
     VINYL_BRAKE("Тормоз винила"),
     SMOOTH_FADE("Плавное сведение"),

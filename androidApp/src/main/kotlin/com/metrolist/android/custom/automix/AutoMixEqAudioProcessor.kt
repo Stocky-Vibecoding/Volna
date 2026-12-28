@@ -203,8 +203,8 @@ internal class AutoMixEqAudioProcessor : BaseAudioProcessor() {
                 val hpHz = BASS_OPEN_HZ * (BASS_CUT_HZ / BASS_OPEN_HZ).pow((1f - smoothedBass).toDouble())
                 val lpHz = TREBLE_OPEN_HZ * (TREBLE_CUT_HZ / TREBLE_OPEN_HZ).pow((1f - smoothedTreble).toDouble())
                 val sweepDepth = (1f - smoothedTreble).coerceIn(0f, 1f)
-                val lpQ = BUTTERWORTH_Q + 0.51 * sin(sweepDepth * PI)
-                val midCutDb = -10.5 * (1f - smoothedMid).toDouble()
+                val lpQ = BUTTERWORTH_Q + 0.14 * sin(sweepDepth * PI)
+                val midCutDb = MID_VOCAL_CUT_DB * (1f - smoothedMid).toDouble()
                 highPass1.tuneFilter(sr, hpHz, highPass = true, q = BUTTERWORTH_Q)
                 highPass2.tuneFilter(sr, hpHz, highPass = true, q = BUTTERWORTH_Q)
                 midDuck.tunePeaking(sr, MID_VOCAL_CENTER_HZ, q = MID_VOCAL_Q, gainDb = midCutDb)
@@ -471,8 +471,9 @@ internal class AutoMixEqAudioProcessor : BaseAudioProcessor() {
         private const val BASS_CUT_HZ = 260.0
         private const val MID_VOCAL_CENTER_HZ = 1_400.0
         private const val MID_VOCAL_Q = 0.85
+        private const val MID_VOCAL_CUT_DB = -9.0
         private const val TREBLE_OPEN_HZ = 18_000.0
-        private const val TREBLE_CUT_HZ = 620.0
+        private const val TREBLE_CUT_HZ = 850.0
         private const val ENGAGE_MS = 18f
         private const val PARAM_SLEW_MS = 28f
         private const val DRY_CUT_MS = 32f

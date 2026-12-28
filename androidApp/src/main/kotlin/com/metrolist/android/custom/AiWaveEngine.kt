@@ -1283,7 +1283,7 @@ class AiWaveEngine(
                                         cand.song.id !in excludeIds && (k.isBlank() || k !in excludeTrackKeys)
                                     }.filter { isCandidateFeedbackClean(it.song, respectPlayedCooldown = true) }
 
-                                val earlyPicked =
+                                val rawEarlyPicked =
                                     selectEarlyStarterSongs(
                                         candidates = starterResolved,
                                         cfg = cfg,
@@ -1291,6 +1291,12 @@ class AiWaveEngine(
                                         limit = EARLY_STARTER_COUNT,
                                         enforceStrictLanguageBalance = balanceLanguages,
                                     ).map(::withFallbackCover)
+                                val earlyPicked =
+                                    if (cfg.autoMixEnabled && rawEarlyPicked.size >= 3) {
+                                        orderSongsForDjAutoMixIfNeeded(rawEarlyPicked, cfg)
+                                    } else {
+                                        rawEarlyPicked
+                                    }
 
                                 if (earlyPicked.size >= 2) {
                                     earlyEmittedSongs = earlyPicked
@@ -2460,7 +2466,13 @@ class AiWaveEngine(
                         (k.isBlank() || k !in excludeTrackKeys) &&
                         isCandidateFeedbackClean(cand.song, respectPlayedCooldown = true)
                 }
-            val earlyPicked = starterResolved.map { withFallbackCover(it.song) }.take(EARLY_STARTER_COUNT)
+            val rawEarlyPicked = starterResolved.map { withFallbackCover(it.song) }.take(EARLY_STARTER_COUNT)
+            val earlyPicked =
+                if (cfg.autoMixEnabled && rawEarlyPicked.size >= 3) {
+                    orderSongsForDjAutoMixIfNeeded(rawEarlyPicked, cfg)
+                } else {
+                    rawEarlyPicked
+                }
             if (earlyPicked.size >= 2) {
                 isEarlyBatchPending = true
                 if (showUiProgress) {
@@ -3618,6 +3630,14 @@ class AiWaveEngine(
             }
 
             appendLine("Не добавляй случайную попсу или треки из несовместимых жанров. Каждый трек должен органично переходить в следующий.")
+            if (cfg.autoMixEnabled) {
+                appendLine(
+                    "РЕЖИМ DJ-АВТОМИКС (СТРОГИЙ ТЕМПОВЫЙ КОРИДОР): пользователь слушает бесшовный DJ-сет. " +
+                        "Вся пачка ОБЯЗАНА держаться в ОДНОМ жанре, энергетике и узком коридоре темпа (±8 BPM, допустим только half/double time), " +
+                        "с плавной кривой темпа без скачков. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО мешать разные стили и темпы в одной пачке " +
+                        "(например, реггетон/slowed рядом с техно или хардстайлом) — треки должны идеально сводиться бит в бит!",
+                )
+            }
             appendLine("Только реальные существующие студийные треки — БЕЗ slowed/reverb, sped up, nightcore, сниппетов, tiktok-ремиксов, 8D, каверов и караоке.")
             appendLine("Не ставь одного артиста подряд и максимум 2 трека одного артиста в пачке.")
             val recentPlayedHints =
