@@ -18,7 +18,7 @@ data class AutoMixPlanInput(
     val incoming: AutoMixTrackMeta,
     val outgoingSignature: TrackAcousticSignature? = null,
     val incomingSignature: TrackAcousticSignature? = null,
-    /** Предпочтительная длительность перехода (сек), 0 = авто (4 или 8 тактов). */
+    /** Предпочтительная длительность перехода (сек), 0 = авто (короткие чистые 2–4 такта). */
     val preferredDurationSec: Int = 0,
     val beatMatchEnabled: Boolean = true,
     val bassSwapEnabled: Boolean = true,
@@ -30,29 +30,36 @@ data class AutoMixPlanInput(
 )
 
 /**
- * Планировщик DJ-переходов Volna AutoMix:
- * - **Совместимые по темпу пары (±10%, включая х2/÷2)** без речевого аутро и без резкого hot-start:
- *   1) `BASS_SWAP` («Бас-свап эквалайзером») — 4/8 тактов в бит, плато + 24 дБ/окт передача баса на сильной доле;
- *   2) `FILTER_SWEEP` («Фильтр-переход») — 4 такта в бит с резонансным свипом при конфликте тональностей Camelot.
- * - **Несовместимые по темпу (>10%), речевые аутро (как автоответчик/скит) или hot-start вступления:**
- *   3) `VINYL_BRAKE` («Тормоз винила») — при жёсткой концовке уходящего и резком старте нового (или сильном сбросе BPM);
- *   4) `ECHO_OUT` («Эхо-сброс») — ритмический стерео-дилей на 1 долю + чистый dry-cut уходящего и мгновенный вход нового без каши!
- * - `SMOOTH_FADE` — только если EQ/DJ-эффекты явно отключены (`bassSwapEnabled = false`).
- * - `AutoMixBypass` — подкаст, лайв, короткий трек < 30 с или соседние треки одного альбома.
+ * Планировщик DJ-переходов Volna AutoMix (с нейросетью `beats.mbm` и защитой от вокальной каши):
+ *
+ * Жёсткие музыкальные правила:
+ * 1. **Никогда не прыгаем в середину куплета:** `cueInMs` обрезает только мёртвую тишину в начале (≤ 3 с,
+ *    для бит-лока ≤ 4.2 с до ближайшей первой сильной доли).
+ * 2. **Никаких 14-секундных нахлёстов на вокальных треках:**
+ *    - `BASS_SWAP` в бит срабатывает ТОЛЬКО при высокой уверенности нейросети (`≥ 0.72`),
+ *      близком темпе (`≤ 5.5%`, включая ×2/÷2), совместимой тональности и отсутствии двойного плотного вокала;
+ *      длина короткая и собранная — **2 или 4 такта (`3.0–6.8 с`)**.
+ * 3. **Чистые короткие DJ-переходы для всех остальных пар:**
+ *    - `VINYL_BRAKE` (`1.65 с`) — при жёсткой концовке уходящего + резкий старт нового или большой спад BPM;
+ *    - `ECHO_OUT` (`2.6 с`) — при разном темпе (> 8%), речевом аутро, конфликте тональностей или резком `startsHot`;
+ *    - `FILTER_SWEEP` («Фильтр-уход», `3.5 с`) — мягкий уход уходящего «под воду» (LPF + срез вокальной середины)
+ *      и чистый вход нового трека с `0:00` без наложения двух вокалов.
  */
 object AutoMixTransitionPlanner {
     const val MIN_TRACK_MS = 30_000L
-    private const val MIN_BEAT_CONFIDENCE = 0.35f
+    private const val MIN_BEAT_CONFIDENCE = 0.72f
     private const val MIN_KEY_CONFIDENCE = 0.45f
-    private const val MAX_TEMPO_STRETCH = 0.10f
-    private const val MAX_INTRO_TRIM_MS = 22_000L
-    private const val MAX_OUTRO_TRIM_MS = 24_000L
-    private const val AUTO_BEATMIX_MAX_MS = 20_000L
-    private const val MAX_PHRASE_SEARCH_BARS = 8
-    private const val MAX_VOCAL_CLASH_FOR_BEATMIX_MS = 3_000L
-    private const val DEFAULT_SMOOTH_FADE_MS = 6_000L
-    private const val ECHO_OUT_TOTAL_MS = 3_400L
-    private const val VINYL_BRAKE_TOTAL_MS = 2_200L
+    private const val MAX_TEMPO_STRETCH = 0.055f
+    private const val MAX_SILENCE_TRIM_IN_MS = 3_000L
+    private const val MAX_BEAT_CUE_IN_MS = 4_200L
+    private const val MAX_OUTRO_TRIM_MS = 18_000L
+    private const val MAX_BEATMIX_OVERLAP_MS = 6_800L
+    private const val MAX_PHRASE_SEARCH_BARS = 4
+    private const val MAX_VOCAL_CLASH_FOR_BEATMIX_MS = 1_500L
+    private const val DEFAULT_FILTER_WASH_MS = 3_500L
+    private const val DEFAULT_SMOOTH_FADE_MS = 4_500L
+    private const val ECHO_OUT_TOTAL_MS = 2_600L
+    private const val VINYL_BRAKE_TOTAL_MS = 1_650L
 
     fun plan(input: AutoMixPlanInput): AutoMixDecision {
         if (input.outgoing.isPodcastOrLive || input.incoming.isPodcastOrLive) {
@@ -72,10 +79,10 @@ object AutoMixTransitionPlanner {
         val outAudibleEnd =
             outro?.audibleEndMs?.coerceIn(outDur - MAX_OUTRO_TRIM_MS, outDur) ?: outDur
         val inAudibleStart =
-            intro?.audibleStartMs?.coerceIn(0L, MAX_INTRO_TRIM_MS) ?: 0L
+            intro?.audibleStartMs?.coerceIn(0L, MAX_SILENCE_TRIM_IN_MS) ?: 0L
 
         return planBeatMatched(input, outDur, inDur, outro, intro, outAudibleEnd, inAudibleStart)
-            ?: planNonBeatDjTransition(input, outDur, inDur, outro, intro, outAudibleEnd, inAudibleStart)
+            ?: planCleanDjTransition(input, outDur, inDur, outro, intro, outAudibleEnd, inAudibleStart)
     }
 
     private fun planBeatMatched(
@@ -91,8 +98,10 @@ object AutoMixTransitionPlanner {
         if (abs(input.userSpeed - 1f) > 0.005f || abs(input.userPitch - 1f) > 0.005f) return null
         if (outro == null || intro == null) return null
 
-        // Если в конце уходящего чистая речь/акапелла без бита или входящий резко бьёт сразу — не делаем долгий нахлёст!
+        // Защита от каши: при речевом аутро, резком hot-start или когда оба края — плотный громкий вокал,
+        // уходим в чистый короткий «Фильтр-уход» / «Эхо-сброс»!
         if (outro.isSpokenOrVocalEdge || intro.startsHot) return null
+        if (outro.isDenseVocalEdge && intro.isDenseVocalEdge) return null
 
         val outGrid = outro.grid?.takeIf { it.confidence >= MIN_BEAT_CONFIDENCE } ?: return null
         val inGrid = intro.grid?.takeIf { it.confidence >= MIN_BEAT_CONFIDENCE } ?: return null
@@ -106,25 +115,23 @@ object AutoMixTransitionPlanner {
             } else {
                 null
             }
-        val keyClash = harmonic == HarmonicCompatibility.CLASH
+        // При конфликте тональностей не накладываем 2 гармонии в бит — чище сделать короткий Echo-Out!
+        if (harmonic == HarmonicCompatibility.CLASH) return null
 
         val barMs = outGrid.barMs
-        val preferredBars =
-            when {
-                input.preferredDurationSec > 0 ->
-                    listOf(4, 8, 16).minBy { abs(it * barMs - input.preferredDurationSec * 1000.0) }
-                8 * barMs <= AUTO_BEATMIX_MAX_MS -> 8
-                else -> 4
+        val maxAllowedMs =
+            if (input.preferredDurationSec > 0) {
+                (input.preferredDurationSec * 1_000L).coerceIn(3_000L, 8_500L)
+            } else {
+                MAX_BEATMIX_OVERLAP_MS
             }
-        val maxBars = if (keyClash) 4 else preferredBars
-        val barOptions = listOf(8, 4).filter { it <= maxBars }.ifEmpty { listOf(4) }
+        val barOptions =
+            listOf(4, 2)
+                .filter { it * barMs in 2_800.0..maxAllowedMs.toDouble() }
+                .ifEmpty { listOf(2) }
 
         val technique =
-            when {
-                !input.bassSwapEnabled -> AutoMixTechnique.SMOOTH_FADE
-                keyClash -> AutoMixTechnique.FILTER_SWEEP
-                else -> AutoMixTechnique.BASS_SWAP
-            }
+            if (input.bassSwapEnabled) AutoMixTechnique.BASS_SWAP else AutoMixTechnique.SMOOTH_FADE
 
         data class Candidate(
             val bars: Int,
@@ -138,8 +145,18 @@ object AutoMixTransitionPlanner {
         var best: Candidate? = null
         val outVocals = input.outgoingSignature?.vocals
         val inVocals = input.incomingSignature?.vocals
-        val inMinAllowed = inAudibleStart.toDouble()
-        val inMaxAllowed = minOf(MAX_INTRO_TRIM_MS.toDouble(), (if (inDur > 0L) inDur * 0.25 else MAX_INTRO_TRIM_MS.toDouble()))
+
+        // Строго НЕ прыгаем в середину куплета: только начало слышимого звука (0..4.2с до ближайшей сильной доли)
+        val firstInDownbeat = inGrid.downbeatAtOrAfter(inAudibleStart.toDouble())
+        val cueInCandidates =
+            buildList {
+                if (firstInDownbeat <= MAX_BEAT_CUE_IN_MS) {
+                    add(firstInDownbeat)
+                } else {
+                    add(inAudibleStart.toDouble())
+                }
+            }.filter { it >= 0.0 && (inDur <= 0L || it < inDur * 0.15) }
+        if (cueInCandidates.isEmpty()) return null
 
         for (bars in barOptions) {
             val overlap = bars * barMs
@@ -147,28 +164,11 @@ object AutoMixTransitionPlanner {
             val cueOutList =
                 (0..MAX_PHRASE_SEARCH_BARS)
                     .map { latestCueOut - it * barMs }
-                    .filter { it >= outro.startMs && it >= outDur * 0.55 && it + overlap <= outDur + 500.0 }
+                    .filter { it >= outro.startMs && it >= outDur * 0.65 && it + overlap <= outDur + 400.0 }
             if (cueOutList.isEmpty()) continue
 
-            val firstInDownbeat = inGrid.downbeatAtOrAfter(inMinAllowed)
-            val anchorInDownbeat = inGrid.downbeatAtOrBefore(intro.energyAnchorMs.toDouble().coerceIn(inMinAllowed, inMaxAllowed))
-            val cueInList =
-                buildList {
-                    add(firstInDownbeat)
-                    if (anchorInDownbeat >= inMinAllowed && anchorInDownbeat <= inMaxAllowed) {
-                        add(anchorInDownbeat)
-                    }
-                    var cursor = firstInDownbeat + barMs
-                    while (cursor <= inMaxAllowed) {
-                        add(cursor)
-                        cursor += barMs
-                    }
-                }.filter { it >= 0.0 && (inDur <= 0L || it + overlap * ratio < inDur * 0.7) }
-                    .distinctBy { it.roundToLong() }
-            if (cueInList.isEmpty()) continue
-
             for (cueOut in cueOutList) {
-                for (cueIn in cueInList) {
+                for (cueIn in cueInCandidates) {
                     val cueOutL = cueOut.roundToLong()
                     val cueInL = cueIn.roundToLong()
                     val overlapL = overlap.roundToLong()
@@ -184,10 +184,7 @@ object AutoMixTransitionPlanner {
                     if (clashMs > MAX_VOCAL_CLASH_FOR_BEATMIX_MS) continue
 
                     val outEnergy = outro.averageEnergy(cueOutL, cueOutL + overlapL)
-                    val inEnergy = intro.averageEnergy(cueInL, cueInL + (overlapL * ratio).roundToLong())
-                    val closenessToEnd = 1.0 - ((outAudibleEnd - (cueOut + overlap)).coerceAtLeast(0.0) / 30_000.0).coerceIn(0.0, 1.0)
-                    val anchorBonus = if (abs(cueIn - intro.energyAnchorMs) <= barMs) 1.4 else 0.0
-                    val barMatchBonus = if (bars == preferredBars) 1.0 else 0.2
+                    val closenessToEnd = 1.0 - ((outAudibleEnd - (cueOut + overlap)).coerceAtLeast(0.0) / 16_000.0).coerceIn(0.0, 1.0)
                     val harmonicBonus =
                         when (harmonic) {
                             HarmonicCompatibility.PERFECT -> 1.5
@@ -195,13 +192,10 @@ object AutoMixTransitionPlanner {
                             HarmonicCompatibility.ENERGY_BOOST -> 0.8
                             else -> 0.0
                         }
-                    val vocalPenalty = (clashMs / 1000.0) * 2.4
+                    val vocalPenalty = (clashMs / 1000.0) * 3.5
                     val totalScore =
-                        closenessToEnd * 3.0 +
-                            (1.0 - outEnergy) * 2.2 +
-                            inEnergy * 1.6 +
-                            anchorBonus +
-                            barMatchBonus +
+                        closenessToEnd * 3.2 +
+                            (1.0 - outEnergy) * 2.4 +
                             harmonicBonus -
                             vocalPenalty
 
@@ -215,7 +209,7 @@ object AutoMixTransitionPlanner {
 
         val chosen = best ?: return null
         val swapAt =
-            if (technique == AutoMixTechnique.BASS_SWAP || technique == AutoMixTechnique.FILTER_SWEEP) {
+            if (technique == AutoMixTechnique.BASS_SWAP) {
                 (chosen.cueOut + (chosen.bars / 2) * barMs).roundToLong()
             } else {
                 null
@@ -226,12 +220,12 @@ object AutoMixTransitionPlanner {
         return AutoMixPlan(
             cueOutMs = chosen.cueOut.roundToLong().coerceAtLeast(0L),
             cueInMs = chosen.cueIn.roundToLong().coerceAtLeast(0L),
-            overlapMs = chosen.overlap.roundToLong().coerceIn(3_000L, 24_000L),
+            overlapMs = chosen.overlap.roundToLong().coerceIn(2_800L, 8_500L),
             technique = technique,
             tempoRatio = ratio,
             beatLocked = true,
             bassSwapAtMs = swapAt,
-            bassSwapRampMs = outGrid.beatMs.roundToLong().coerceIn(250L, 900L),
+            bassSwapRampMs = outGrid.beatMs.roundToLong().coerceIn(220L, 700L),
             bpm = outGrid.bpm,
             incomingBpm = inGrid.bpm,
             keyPair = keyPairStr,
@@ -243,10 +237,12 @@ object AutoMixTransitionPlanner {
     }
 
     /**
-     * DJ-переход для пар с разным темпом (>10%), речевым аутро или резким стартом (`startsHot`):
-     * вместо мутного кроссфейда — чистый **Эхо-сброс** (`ECHO_OUT`) или **Тормоз винила** (`VINYL_BRAKE`)!
+     * Короткие чистые DJ-переходы (без 14-секундных нахлёстов и прыжков в куплет):
+     * - `VINYL_BRAKE` (1.65 с): резкая концовка уходящего + резкий старт нового / большой спад темпа;
+     * - `ECHO_OUT` (2.6 с): заметный разрыв BPM (> 8%), речевое аутро, конфликт тональностей или `startsHot`;
+     * - `FILTER_SWEEP` («Фильтр-уход», 3.5 с): мягкий уход под воду + вокальная выемка и чистый вход нового трека с `0:00`.
      */
-    private fun planNonBeatDjTransition(
+    private fun planCleanDjTransition(
         input: AutoMixPlanInput,
         outDur: Long,
         inDur: Long,
@@ -258,17 +254,16 @@ object AutoMixTransitionPlanner {
         val outKey = outro?.camelotKey?.takeIf { outro.keyConfidence >= MIN_KEY_CONFIDENCE }
         val inKey = intro?.camelotKey?.takeIf { intro.keyConfidence >= MIN_KEY_CONFIDENCE }
         val keyPairStr = if (outKey != null && inKey != null) "${outKey.label} → ${inKey.label}" else null
+        val harmonic = if (outKey != null && inKey != null) CamelotWheel.evaluate(outKey, inKey) else null
 
-        // Чисто обрезаем только мёртвую тишину в начале входящего трека (не срезаем первый вокал)
-        val cueIn =
-            if (intro != null) {
-                inAudibleStart.coerceIn(0L, minOf(10_000L, if (inDur > 0L) inDur / 6L else 10_000L))
-            } else {
-                0L
-            }
+        // Строго обрезаем только мёртвую тишину (макс 3с) — никогда не срезаем начало куплета!
+        val cueIn = inAudibleStart.coerceIn(0L, minOf(MAX_SILENCE_TRIM_IN_MS, if (inDur > 0L) inDur / 10L else MAX_SILENCE_TRIM_IN_MS))
+
+        val outBpm = outro?.grid?.bpm
+        val inBpm = intro?.grid?.bpm
 
         if (!input.bassSwapEnabled) {
-            val overlap = DEFAULT_SMOOTH_FADE_MS.coerceAtMost(outDur / 4L).coerceAtLeast(2_500L)
+            val overlap = DEFAULT_SMOOTH_FADE_MS.coerceAtMost(outDur / 5L).coerceAtLeast(2_500L)
             val cueOut = (outAudibleEnd - overlap).coerceAtLeast(outDur / 2L)
             return AutoMixPlan(
                 cueOutMs = cueOut,
@@ -277,8 +272,8 @@ object AutoMixTransitionPlanner {
                 technique = AutoMixTechnique.SMOOTH_FADE,
                 tempoRatio = 1f,
                 beatLocked = false,
-                bpm = outro?.grid?.bpm,
-                incomingBpm = intro?.grid?.bpm,
+                bpm = outBpm,
+                incomingBpm = inBpm,
                 keyPair = keyPairStr,
                 vocalSafe = true,
                 outGrid = outro?.grid,
@@ -286,18 +281,16 @@ object AutoMixTransitionPlanner {
             )
         }
 
-        val outBpm = outro?.grid?.bpm
-        val inBpm = intro?.grid?.bpm
-        val bigDownwardDrop = outBpm != null && inBpm != null && outBpm > inBpm * 1.24f
+        val bigDownwardDrop = outBpm != null && inBpm != null && outBpm > inBpm * 1.22f
         val userNormalSpeed = abs(input.userSpeed - 1f) <= 0.005f
 
-        // Тормоз винила: когда уходящий заканчивается жёстко в полный уровень + резкий старт нового или сильный спад темпа
+        // 1. Тормоз винила (1.65 с): жёсткая концовка уходящего + резкий старт нового или резкий сброс темпа
         if (userNormalSpeed && outro?.isHardEnding == true && !outro.isSpokenOrVocalEdge &&
             (intro?.startsHot == true || bigDownwardDrop)
         ) {
             val totalMs = VINYL_BRAKE_TOTAL_MS
             val brakePartMs = (totalMs * AutoMixCurves.BRAKE_DROP_PROGRESS).roundToLong()
-            val targetDrop = (outAudibleEnd - 300L).coerceAtLeast(outDur / 2L)
+            val targetDrop = (outAudibleEnd - 200L).coerceAtLeast(outDur / 2L)
             val cueOut = (targetDrop - brakePartMs).coerceAtLeast(outDur / 2L)
             return AutoMixPlan(
                 cueOutMs = cueOut,
@@ -315,43 +308,68 @@ object AutoMixTransitionPlanner {
             )
         }
 
-        // Эхо-сброс (основной DJ-переход при смене темпа / жанра / речевом аутро):
-        // ставим точку среза (t = 0.28) на сильной доле ближе к концу звука или на спаде энергии,
-        // заряжаем 1-битовый стерео-дилей и чисто срезаем уходящий трек в эхо в момент входа нового!
-        val echoBeatMs =
-            outro?.grid?.beatMs?.roundToLong()?.coerceIn(300L, 580L)
-                ?: 440L
-        val totalMs = ECHO_OUT_TOTAL_MS
-        val preRollMs = (totalMs * AutoMixCurves.ECHO_CUT_PROGRESS).roundToLong()
+        val temposFarApart =
+            outBpm != null && inBpm != null && computeSafeTempoRatio(outBpm, inBpm, maxStretch = 0.085f) == null
+        val preferEchoOut =
+            temposFarApart ||
+                outro?.isSpokenOrVocalEdge == true ||
+                intro?.startsHot == true ||
+                harmonic == HarmonicCompatibility.CLASH
 
-        val rawCutTarget =
+        // 2. Тёплый Эхо-сброс (2.6 с): при смене темпа/жанра, речевом аутро, конфликте тональности или резком старте
+        if (preferEchoOut) {
+            val echoBeatMs =
+                outro?.grid?.beatMs?.roundToLong()?.coerceIn(300L, 560L)
+                    ?: 430L
+            val totalMs = ECHO_OUT_TOTAL_MS
+            val preRollMs = (totalMs * AutoMixCurves.ECHO_CUT_PROGRESS).roundToLong()
+            val rawCutTarget = (outAudibleEnd - 1_800L).coerceIn(outDur / 2L, (outDur - totalMs + preRollMs).coerceAtLeast(outDur / 2L))
+            val alignedCut =
+                outro?.grid
+                    ?.takeIf { it.confidence >= 0.55f && !outro.isSpokenOrVocalEdge }
+                    ?.nearestBeat(rawCutTarget.toDouble())
+                    ?.roundToLong()
+                    ?.coerceIn(outDur / 2L, (outDur - 1_500L).coerceAtLeast(outDur / 2L))
+                    ?: rawCutTarget
+            val cueOut = (alignedCut - preRollMs).coerceAtLeast(outDur / 2L)
+            val actualOverlap = minOf(totalMs, (outDur - cueOut).coerceAtLeast(1_800L))
+            return AutoMixPlan(
+                cueOutMs = cueOut,
+                cueInMs = cueIn,
+                overlapMs = actualOverlap,
+                technique = AutoMixTechnique.ECHO_OUT,
+                tempoRatio = 1f,
+                beatLocked = false,
+                echoBeatMs = echoBeatMs,
+                bpm = outBpm,
+                incomingBpm = inBpm,
+                keyPair = keyPairStr,
+                vocalSafe = true,
+                outGrid = outro?.grid,
+                inGrid = intro?.grid,
+            )
+        }
+
+        // 3. Чистый короткий «Фильтр-уход» (3.5 с): уходящий плавно уходит под воду с вокальной выемкой,
+        //    новый чисто вступает с 0:00 — звучит ровно и музыкально на любых треках!
+        val washOverlap =
             when {
-                // Если в аутро спад энергии — срезаем прямо перед концом активного звука (не ждём пустой хвост)
-                outro != null && outro.energyAnchorMs in (outDur / 2L)..(outAudibleEnd - 1_500L) && !outro.isSpokenOrVocalEdge ->
-                    minOf(outAudibleEnd - 2_200L, outro.energyAnchorMs + 3_500L)
-                else ->
-                    outAudibleEnd - 2_400L
-            }.coerceIn(outDur / 2L, (outDur - totalMs + preRollMs).coerceAtLeast(outDur / 2L))
-
-        val alignedCut =
-            outro?.grid
-                ?.takeIf { it.confidence >= MIN_BEAT_CONFIDENCE && !outro.isSpokenOrVocalEdge }
-                ?.nearestBeat(rawCutTarget.toDouble())
-                ?.roundToLong()
-                ?.coerceIn(outDur / 2L, (outDur - 1_800L).coerceAtLeast(outDur / 2L))
-                ?: rawCutTarget
-
-        val cueOut = (alignedCut - preRollMs).coerceAtLeast(outDur / 2L)
-        val actualOverlap = minOf(totalMs, (outDur - cueOut).coerceAtLeast(2_200L))
+                input.preferredDurationSec > 0 -> (input.preferredDurationSec * 1_000L).coerceIn(2_800L, 5_000L)
+                else -> DEFAULT_FILTER_WASH_MS
+            }.coerceAtMost(outDur / 5L)
+                .coerceAtLeast(2_600L)
+        val cueOut = (outAudibleEnd - washOverlap).coerceAtLeast(outDur / 2L)
+        val actualOverlap = (outAudibleEnd - cueOut).coerceAtLeast(2_600L)
 
         return AutoMixPlan(
             cueOutMs = cueOut,
             cueInMs = cueIn,
             overlapMs = actualOverlap,
-            technique = AutoMixTechnique.ECHO_OUT,
+            technique = AutoMixTechnique.FILTER_SWEEP,
             tempoRatio = 1f,
             beatLocked = false,
-            echoBeatMs = echoBeatMs,
+            bassSwapAtMs = cueOut + actualOverlap / 2L,
+            bassSwapRampMs = 700L,
             bpm = outBpm,
             incomingBpm = inBpm,
             keyPair = keyPairStr,
@@ -363,16 +381,17 @@ object AutoMixTransitionPlanner {
 
     /**
      * Подбирает коэффициент скорости для входящего трека (включая х2 / ÷2 октавы темпа),
-     * если он укладывается в безопасный предел ±10% без искажения звучания.
+     * если он укладывается в безопасный предел без искажения звучания.
      */
     internal fun computeSafeTempoRatio(
         outBpm: Float,
         inBpm: Float,
+        maxStretch: Float = MAX_TEMPO_STRETCH,
     ): Float? {
         if (outBpm <= 0f || inBpm <= 0f) return null
         val candidates = listOf(outBpm / inBpm, outBpm / (inBpm * 2f), (outBpm * 2f) / inBpm)
         val best = candidates.minByOrNull { abs(it - 1f) } ?: return null
-        return best.takeIf { abs(it - 1f) <= MAX_TEMPO_STRETCH }
+        return best.takeIf { abs(it - 1f) <= maxStretch }
     }
 
     /**

@@ -240,9 +240,11 @@ object AutoMixAnalyzerService {
     private val failedUntilMs = ConcurrentHashMap<String, Long>()
 
     fun init(context: Context) {
+        AutoMixNeuralBeatEngine.init(context)
         if (store != null) return
         val baseCache = context.applicationContext.cacheDir
-        store = AutoMixSignatureStore(File(baseCache, "automix_signatures"))
+        // v2: сбрасываем старый эвристический кэш BPM после перехода на нейросеть beats.mbm
+        store = AutoMixSignatureStore(File(baseCache, "automix_signatures_v2"))
         tempWorkDir = File(baseCache, "automix_tmp")
     }
 

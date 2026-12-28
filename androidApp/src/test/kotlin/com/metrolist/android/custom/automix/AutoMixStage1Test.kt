@@ -54,6 +54,7 @@ class AutoMixStage1Test {
                 sampleRate = sampleRate,
                 windowStartMs = 0L,
                 isIntro = true,
+                useNeuralBeatModel = false,
             )
         assertNotNull(analysis)
         val win = analysis!!
@@ -96,9 +97,9 @@ class AutoMixStage1Test {
     }
 
     @Test
-    fun plannerSelectsBassSwapForCompatibleTracksAndSkipsSilentIntro() {
+    fun plannerSelectsShortBassSwapForCompatibleTracksAndNeverJumpsIntoVerse() {
         val outSig = fakeSignature(id = "out", durMs = 190_000L, bpm = 126f, key = CamelotKey(5, 'A'), introSilenceMs = 0L)
-        val inSig = fakeSignature(id = "in", durMs = 200_000L, bpm = 128f, key = CamelotKey(6, 'A'), introSilenceMs = 9_500L)
+        val inSig = fakeSignature(id = "in", durMs = 200_000L, bpm = 128f, key = CamelotKey(6, 'A'), introSilenceMs = 2_200L)
 
         val decision =
             AutoMixTransitionPlanner.plan(
@@ -116,28 +117,111 @@ class AutoMixStage1Test {
         assertTrue("Tempo ratio should match ~126/128, got ${plan.tempoRatio}", abs(plan.tempoRatio - (126f / 128f)) < 0.01f)
         assertNotNull(plan.bassSwapAtMs)
         assertTrue("Bass swap must lie inside overlap", plan.bassSwapAtMs!! in plan.cueOutMs..plan.endOutMs)
-        assertTrue("Incoming cue should skip ~9.5s intro silence, got ${plan.cueInMs}", plan.cueInMs >= 9_000L)
+        assertTrue("Short clean beatmix must be <= 8.5s (no 14s vocal mash), got ${plan.overlapMs}", plan.overlapMs <= 8_500L)
+        assertTrue("Incoming cue should trim leading silence (~2.2s) without jumping into verse, got ${plan.cueInMs}", plan.cueInMs in 2_000L..4_200L)
         assertEquals("5A → 6A", plan.keyPair)
+
+        // Даже если в метаданных/анализе указан большой introSilenceMs (9.5с), планировщик не прыгает в середину куплета
+        val deepIntroSig = fakeSignature(id = "in_deep", durMs = 200_000L, bpm = 128f, key = CamelotKey(6, 'A'), introSilenceMs = 9_500L)
+        val deepPlan =
+            AutoMixTransitionPlanner.plan(
+                AutoMixPlanInput(
+                    outgoing = AutoMixTrackMeta("out", "Track A", "Artist A", 190_000L),
+                    incoming = AutoMixTrackMeta("in_deep", "Track B", "Artist B", 200_000L),
+                    outgoingSignature = outSig,
+                    incomingSignature = deepIntroSig,
+                ),
+            ) as AutoMixPlan
+        assertTrue("cueInMs must stay capped <= 4.2s, got ${deepPlan.cueInMs}", deepPlan.cueInMs <= 4_200L)
     }
 
     @Test
-    fun plannerSwitchesToShortFilterSweepOnHarmonicClash() {
+    fun plannerUsesEchoOutOnHarmonicClashAndFilterWashOnDenseDoubleVocals() {
         val outSig = fakeSignature(id = "out", durMs = 190_000L, bpm = 128f, key = CamelotKey(5, 'A'))
-        val inSig = fakeSignature(id = "in", durMs = 195_000L, bpm = 128f, key = CamelotKey(11, 'A'))
+        val clashInSig = fakeSignature(id = "in", durMs = 195_000L, bpm = 128f, key = CamelotKey(11, 'A'))
 
-        val plan =
+        val clashPlan =
             AutoMixTransitionPlanner.plan(
                 AutoMixPlanInput(
                     outgoing = AutoMixTrackMeta("out", "Track A", "Artist A", 190_000L),
                     incoming = AutoMixTrackMeta("in", "Track B", "Artist B", 195_000L),
                     outgoingSignature = outSig,
-                    incomingSignature = inSig,
+                    incomingSignature = clashInSig,
                 ),
             ) as AutoMixPlan
 
-        assertEquals(AutoMixTechnique.FILTER_SWEEP, plan.technique)
-        assertEquals(4, plan.bars)
-        assertTrue(plan.beatLocked)
+        assertEquals(AutoMixTechnique.ECHO_OUT, clashPlan.technique)
+        assertFalse(clashPlan.beatLocked)
+
+        // Оба трека с плотным громким вокалом на краю -> короткий чистый Фильтр-уход вместо бит-нахлёста
+        val denseOut = outSig.copy(outro = outSig.outro!!.copy(vocalTailRatio = 0.58f, lowEndTailRatio = 0.45f, meanRmsDb = -10f))
+        val denseIn =
+            fakeSignature(id = "in_v", durMs = 195_000L, bpm = 128f, key = CamelotKey(5, 'A')).let { s ->
+                s.copy(intro = s.intro!!.copy(vocalTailRatio = 0.58f, lowEndTailRatio = 0.45f, meanRmsDb = -10f))
+            }
+        val washPlan =
+            AutoMixTransitionPlanner.plan(
+                AutoMixPlanInput(
+                    outgoing = AutoMixTrackMeta("out", "Vocal A", "Artist A", 190_000L),
+                    incoming = AutoMixTrackMeta("in_v", "Vocal B", "Artist B", 195_000L),
+                    outgoingSignature = denseOut,
+                    incomingSignature = denseIn,
+                ),
+            ) as AutoMixPlan
+        assertEquals(AutoMixTechnique.FILTER_SWEEP, washPlan.technique)
+        assertFalse(washPlan.beatLocked)
+        assertTrue("Filter wash should stay short (<= 5s), got ${washPlan.overlapMs}", washPlan.overlapMs <= 5_000L)
+    }
+
+    @Test
+    fun neuralBeatModelLoadsMbmAssetAndTracks128BpmGrid() {
+        val candidates =
+            listOf(
+                java.io.File("src/main/assets/automix/beats.mbm"),
+                java.io.File("androidApp/src/main/assets/automix/beats.mbm"),
+            )
+        val mbmFile = candidates.firstOrNull { it.isFile }
+        assertNotNull("beats.mbm asset must exist in androidApp/src/main/assets/automix/", mbmFile)
+        AutoMixNeuralBeatEngine.loadFromBytes(mbmFile!!.readBytes())
+        assertTrue(AutoMixNeuralBeatEngine.isReady)
+
+        // Синтезируем 14с ритмичного бита 128 BPM на 44.1 кГц (проверяем и ресемплер 44100->22050, и нейросеть)
+        val sr = 44_100
+        val durSec = 14
+        val pcm = FloatArray(sr * durSec)
+        val beatSec = 60.0 / 128.0
+        for (i in pcm.indices) {
+            val t = i.toDouble() / sr
+            val beatIdx = (t / beatSec).toInt()
+            val pos = t - beatIdx * beatSec
+            val kick = exp(-pos * 24.0) * sin(2.0 * PI * (52.0 + 110.0 * exp(-pos * 32.0)) * pos) * 0.72
+            // Снейр на 2 и 4 доли
+            val snare =
+                if (beatIdx % 2 == 1) {
+                    exp(-pos * 30.0) * sin(2.0 * PI * 210.0 * pos) * 0.30
+                } else {
+                    0.0
+                }
+            // Восьмые хэты
+            val halfPos = (t % (beatSec / 2.0))
+            val hat = exp(-halfPos * 95.0) * sin(2.0 * PI * 7_500.0 * t) * 0.14
+            pcm[i] = (kick + snare + hat).toFloat().coerceIn(-1f, 1f)
+        }
+
+        val grid = AutoMixNeuralBeatEngine.detectBeatGrid(pcm, sr, windowStartMs = 0L)
+        assertNotNull("Neural model must detect a beat grid on 128 BPM rhythm", grid)
+        val bpm = grid!!.bpm
+        val bpmMatches = abs(bpm - 128f) <= 3.0f || abs(bpm - 64f) <= 2.0f
+        assertTrue("Neural BPM expected ~128 (or half-time 64), got $bpm", bpmMatches)
+        assertTrue("Neural confidence on steady beat must be >= 0.70, got ${grid.confidence}", grid.confidence >= 0.70f)
+
+        // Ровный тон без ритма (имитация речи/дрона) не должен давать уверенную сетку >= 0.72
+        val drone = FloatArray(22_050 * 8) { i -> (sin(2.0 * PI * 440.0 * i / 22_050.0) * 0.35).toFloat() }
+        val droneGrid = AutoMixNeuralBeatEngine.detectBeatGrid(drone, 22_050, windowStartMs = 0L)
+        assertTrue(
+            "Pure drone without beats must not produce high-confidence grid, got $droneGrid",
+            droneGrid == null || droneGrid.confidence < 0.72f,
+        )
     }
 
     @Test

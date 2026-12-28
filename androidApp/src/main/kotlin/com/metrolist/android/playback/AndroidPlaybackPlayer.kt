@@ -116,6 +116,8 @@ interface AndroidPlaybackPlayer {
         outgoingTreble: Float,
         incomingBass: Float,
         incomingTreble: Float,
+        outgoingMid: Float = 1f,
+        incomingMid: Float = 1f,
     ) {}
 
     fun setOutgoingEchoThrow(

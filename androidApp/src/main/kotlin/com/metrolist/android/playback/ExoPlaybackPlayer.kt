@@ -2411,10 +2411,22 @@ class ExoPlaybackPlayer(
         outgoingTreble: Float,
         incomingBass: Float,
         incomingTreble: Float,
+        outgoingMid: Float,
+        incomingMid: Float,
     ) {
-        autoMixEqProcessors[exo]?.setLevels(bass = outgoingBass, treble = outgoingTreble, activeMix = true)
+        autoMixEqProcessors[exo]?.setLevels(
+            bass = outgoingBass,
+            treble = outgoingTreble,
+            mid = outgoingMid,
+            activeMix = true,
+        )
         nextPlayer?.let { candidate ->
-            autoMixEqProcessors[candidate]?.setLevels(bass = incomingBass, treble = incomingTreble, activeMix = true)
+            autoMixEqProcessors[candidate]?.setLevels(
+                bass = incomingBass,
+                treble = incomingTreble,
+                mid = incomingMid,
+                activeMix = true,
+            )
         }
     }
 

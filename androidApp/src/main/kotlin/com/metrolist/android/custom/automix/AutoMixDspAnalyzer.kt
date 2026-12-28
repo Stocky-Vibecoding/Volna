@@ -41,6 +41,7 @@ object AutoMixDspAnalyzer {
         sampleRate: Int,
         windowStartMs: Long,
         isIntro: Boolean,
+        useNeuralBeatModel: Boolean = true,
     ): WindowAcousticAnalysis? {
         if (sampleRate < 8_000 || pcm.size < (sampleRate * MIN_WINDOW_SEC).toInt()) return null
         val durationMs = ((pcm.size.toDouble() / sampleRate) * 1000.0).roundToLong()
@@ -100,8 +101,13 @@ object AutoMixDspAnalyzer {
                 detectOutroFadeStartMs(rmsValues, peakRms, windowStartMs, audibleEndMs)
             }
 
-        // 5. Двухполосный onset-flux + BPM + фаза долей/тактов
-        val grid = detectBeatGrid(pcm, sampleRate, windowStartMs)
+        // 5. Микро-нейросеть битов/тактов (beats.mbm); при отсутствии ассета — фолбэк на onset-flux
+        val grid =
+            if (useNeuralBeatModel && AutoMixNeuralBeatEngine.isReady) {
+                AutoMixNeuralBeatEngine.detectBeatGrid(pcm, sampleRate, windowStartMs)
+            } else {
+                detectBeatGrid(pcm, sampleRate, windowStartMs)
+            }
 
         // 6. Тональность (Camelot)
         val (camelotKey, keyConfidence) = detectCamelotKey(pcm, sampleRate)

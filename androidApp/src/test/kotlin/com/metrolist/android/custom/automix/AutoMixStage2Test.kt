@@ -72,11 +72,46 @@ class AutoMixStage2Test {
     }
 
     @Test
-    fun filterSweepCurveClosesOutgoingTrebleAndOpensIncomingTreble() {
+    fun filterSweepCurveClosesOutgoingTrebleAndMidWhileKeepingIncomingClean() {
         val start = AutoMixCurves.evaluate(0.05f, AutoMixTechnique.FILTER_SWEEP)
+        val mid = AutoMixCurves.evaluate(0.55f, AutoMixTechnique.FILTER_SWEEP)
         val end = AutoMixCurves.evaluate(0.95f, AutoMixTechnique.FILTER_SWEEP)
-        assertTrue(start.outgoingTreble > start.incomingTreble)
-        assertTrue(end.incomingTreble > end.outgoingTreble)
+        assertTrue(start.outgoingTreble > 0.9f)
+        assertEquals(0f, start.incomingGain, 0.001f)
+        assertTrue("Midway outgoing vocal mid must be ducked (<0.5), got ${mid.outgoingMid}", mid.outgoingMid < 0.5f)
+        assertEquals(1f, end.incomingTreble, 0.01f)
+        assertTrue("End outgoing treble must be closed (<0.15), got ${end.outgoingTreble}", end.outgoingTreble < 0.15f)
+        assertEquals(1f, end.incomingGain, 0.01f)
+    }
+
+    @Test
+    fun midScoopDucks1400HzVocalBandWithoutKillingSubBass() {
+        val sr = 44_100
+        val frames = sr / 2
+        val vocalWave = ShortArray(frames * 2)
+        val bassWave = ShortArray(frames * 2)
+        for (f in 0 until frames) {
+            val t = f.toDouble() / sr
+            val v = (sin(2.0 * PI * 1400.0 * t) * 16000.0).toInt().toShort()
+            val b = (sin(2.0 * PI * 75.0 * t) * 16000.0).toInt().toShort()
+            vocalWave[f * 2] = v
+            vocalWave[f * 2 + 1] = v
+            bassWave[f * 2] = b
+            bassWave[f * 2 + 1] = b
+        }
+        val vocalProc = AutoMixEqAudioProcessor()
+        vocalProc.setLevels(bass = 1f, treble = 1f, mid = 0f, activeMix = true)
+        vocalProc.processPcm16InPlace(vocalWave, vocalWave.size, sr, channels = 2)
+
+        val bassProc = AutoMixEqAudioProcessor()
+        bassProc.setLevels(bass = 1f, treble = 1f, mid = 0f, activeMix = true)
+        bassProc.processPcm16InPlace(bassWave, bassWave.size, sr, channels = 2)
+
+        val tailStart = (frames * 0.6).toInt() * 2
+        val vocalRms = rms(vocalWave, tailStart, vocalWave.size)
+        val bassRms = rms(bassWave, tailStart, bassWave.size)
+        assertTrue("1400Hz vocal band should be ducked (<45% of 11313 RMS), got $vocalRms", vocalRms < 0.45 * 11313.0)
+        assertTrue("75Hz sub-bass should remain mostly intact (>85%), got $bassRms", bassRms > 0.85 * 11313.0)
     }
 
     @Test

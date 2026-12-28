@@ -830,6 +830,7 @@ internal class AndroidQueueTransitions(
                 val levelGuide = AutoMixLevelGuide()
                 var progress = if (crossfadeCompletionGuard.hasConsumedCompletion) 1f else 0f
                 var lastBrakeSpeed = 1f
+                var nextDeckStartedAtWallMs = 0L
                 val userSpeedBase = player.playbackSpeed.value
 
                 crossfadeController.start(
@@ -882,6 +883,7 @@ internal class AndroidQueueTransitions(
                     // Для ECHO_OUT и VINYL_BRAKE стартуем вторую деку ровно в момент среза/остановки!
                     if (isDelayedEntry && !nextDeckStarted && progress >= entryThreshold) {
                         nextDeckStarted = true
+                        nextDeckStartedAtWallMs = SystemClock.elapsedRealtime()
                         if (!player.startNextPlayback()) {
                             progress = 1f
                         }
@@ -896,11 +898,16 @@ internal class AndroidQueueTransitions(
                     }
 
                     val frame = AutoMixCurves.evaluate(progress, plan.technique, bassSwapFraction, swapHalfWidth)
+                    // Нулевая пауза при ECHO_OUT: держим сухой сигнал уходящего до первого реального кадра nextPlayer (макс 280 мс)
+                    val nextReadyForCut =
+                        !isDelayedEntry ||
+                            player.isNextPlaybackRendering ||
+                            (nextDeckStartedAtWallMs > 0L && SystemClock.elapsedRealtime() - nextDeckStartedAtWallMs >= 280L)
                     if (plan.technique == AutoMixTechnique.ECHO_OUT) {
                         player.setOutgoingEchoThrow(
                             enabled = frame.outgoingEchoActive,
-                            delayMs = plan.echoBeatMs.takeIf { it > 0L } ?: 440L,
-                            dryCut = frame.outgoingDryCut,
+                            delayMs = plan.echoBeatMs.takeIf { it > 0L } ?: 430L,
+                            dryCut = frame.outgoingDryCut && nextReadyForCut,
                         )
                     }
                     if (plan.technique == AutoMixTechnique.VINYL_BRAKE) {
@@ -926,6 +933,8 @@ internal class AndroidQueueTransitions(
                         outgoingTreble = frame.outgoingTreble,
                         incomingBass = frame.incomingBass,
                         incomingTreble = frame.incomingTreble,
+                        outgoingMid = frame.outgoingMid,
+                        incomingMid = frame.incomingMid,
                     )
                     player.setCrossfadeVolumes(outVol, inVol)
                     AutoMixController.markMixing(plan, nextSong.id, nextSong.title, progress)

@@ -154,6 +154,10 @@ data class WindowAcousticAnalysis(
     val isSpokenOrVocalEdge: Boolean
         get() = vocalTailRatio >= 0.56f && lowEndTailRatio <= 0.30f
 
+    /** Плотный громкий вокал поверх бита на краю окна — нельзя наваливать долгий нахлёст без каши. */
+    val isDenseVocalEdge: Boolean
+        get() = vocalTailRatio >= 0.46f && meanRmsDb >= -16.5f
+
     /** Средняя нормированная энергия (0..1) на отрезке `[fromMs, toMs]` внутри окна. */
     fun averageEnergy(
         fromMs: Long,
@@ -208,7 +212,7 @@ enum class AutoMixTechnique(
     val uiLabel: String,
 ) {
     BASS_SWAP("Бас-свап эквалайзером"),
-    FILTER_SWEEP("Фильтр-переход"),
+    FILTER_SWEEP("Фильтр-уход"),
     ECHO_OUT("Эхо-сброс"),
     VINYL_BRAKE("Тормоз винила"),
     SMOOTH_FADE("Плавное сведение"),
