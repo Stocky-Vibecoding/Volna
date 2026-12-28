@@ -40,35 +40,38 @@ data class AutoMixQueueCandidate(
 )
 
 /**
- * Планировщик бесшовных DJ-переходов Volna AutoMix (на базе нейросети `beats.mbm`):
+ * Планировщик сэмпл-точных DJ-переходов Volna AutoMix (нейросеть `beats.mbm` + WSOLA + Linkwitz-Riley):
  *
- * Автоматика использует ТОЛЬКО 3 чистых бесшовных перехода (никаких заикающихся `ECHO_OUT` и резких `VINYL_BRAKE`):
- * 1. **`BASS_SWAP`** (4–8 тактов, 4.5–11.5 с): когда `beats.mbm` уверен в сетке (`≥ 0.65`), темпы в пределах `±7.5%`
- *    (включая ×2/÷2), нет гармонического конфликта (`!= CLASH`) и на краях нет голой речи / `startsHot`.
- *    - на инструментальном/чистом аутро — плавный клубный 4–8-тактовый бит-микс;
- *    - если есть плотный вокал на краю — собранный 4-тактовый свап с мягкой выемкой голоса `-9 дБ` на `1.4 кГц`.
+ * 3 настоящих диджейских перехода (никаких тупых кроссфейдов поверх конфликтующих ритмов):
+ * 1. **`BASS_SWAP`** (4–8 тактов, 4.5–12.5 с): когда `beats.mbm` уверен в сетке (`≥ 0.65`), темпы в пределах `±10%`
+ *    (включая ×2/÷2 — WSOLA тянет темп без искажения питча голоса!), нет гармонического конфликта (`!= CLASH`)
+ *    и нет голой речи / `startsHot`.
+ *    - **Drop-aligned `cueIn`**: если у нового трека есть инструментальный разгон (`3..14 с`) до дропа (`energyAnchorMs`)
+ *      и до дропа нет вокала, ставит `cueIn` так, чтобы разгон шёл без баса под уходящим, а дроп ударил ровно в точку `bassSwapAtMs`!
+ *    - если вокал начинается рано — никогда не прыгает в середину куплета (`cueIn <= 4.2 с`).
  * 2. **`FILTER_SWEEP`** («Фильтр-микс», 4–5 с): когда темпы умеренно близки (`≤ 14%`) или есть конфликт тональности /
- *    двойной плотный вокал — мягкий клубный LPF-уход (`18 кГц → 850 Гц`, `Q ≤ 0.85`) + чистый вход нового трека с `0:00`.
- * 3. **`SMOOTH_FADE`** (3.2–3.8 с): когда треки в случайном плейлисте совсем далеки по темпу (`> 14%`) или на краю
- *    речь/резкий старт — ровный equal-power кроссфейд с обрезкой мёртвой тишины и выравниванием громкости.
- *
- * Строгое правило входа: `cueInMs` обрезает только мёртвую тишину (`≤ 3 с`, при бит-локе `≤ 4.2 с` до ближайшей сильной доли)
- * — никогда не прыгаем в середину куплета.
+ *    двойной плотный вокал — клубный резонансный LPF-уход + реверб-облако и чистый вход нового трека.
+ * 3. **`REVERB_WASH_DROP`** («Реверб-дроп», 2.5 с): когда темпы совсем разные (`> 14%`), речевое аутро или резкий
+ *    старт `startsHot` — НЕ накладывает два несовместимых ритма: 1.15 с тёплый LPF + клубное реверб-растворение уходящего,
+ *    чистый срез сухого сигнала и точный вход нового трека с первой доли поверх мягкого хвоста!
  */
 object AutoMixTransitionPlanner {
     const val MIN_TRACK_MS = 30_000L
     private const val MIN_BEAT_CONFIDENCE = 0.65f
     private const val MIN_KEY_CONFIDENCE = 0.45f
-    private const val MAX_TEMPO_STRETCH = 0.075f
+    private const val MAX_TEMPO_STRETCH = 0.10f
     private const val MAX_FILTER_MIX_TEMPO_DIFF = 0.14f
     private const val MAX_SILENCE_TRIM_IN_MS = 3_000L
     private const val MAX_BEAT_CUE_IN_MS = 4_200L
+    private const val MAX_DROP_ALIGN_ANCHOR_MS = 14_000L
+    private const val MIN_DROP_ALIGN_ANCHOR_MS = 3_000L
     private const val MAX_OUTRO_TRIM_MS = 18_000L
-    private const val MAX_INSTRUMENTAL_BEATMIX_MS = 11_500L
-    private const val MAX_VOCAL_BEATMIX_MS = 7_200L
+    private const val MAX_INSTRUMENTAL_BEATMIX_MS = 12_500L
+    private const val MAX_VOCAL_BEATMIX_MS = 7_500L
     private const val MAX_PHRASE_SEARCH_BARS = 4
     private const val MAX_VOCAL_CLASH_FOR_BEATMIX_MS = 1_500L
     private const val DEFAULT_FILTER_MIX_MS = 4_400L
+    private const val DEFAULT_REVERB_WASH_MS = 2_500L
     private const val DEFAULT_SMOOTH_FADE_MS = 3_500L
 
     fun plan(input: AutoMixPlanInput): AutoMixDecision {
@@ -92,7 +95,7 @@ object AutoMixTransitionPlanner {
             intro?.audibleStartMs?.coerceIn(0L, MAX_SILENCE_TRIM_IN_MS) ?: 0L
 
         return planBeatMatched(input, outDur, inDur, outro, intro, outAudibleEnd, inAudibleStart)
-            ?: planSeamlessFallback(input, outDur, inDur, outro, intro, outAudibleEnd, inAudibleStart)
+            ?: planNonBeatDjTransition(input, outDur, inDur, outro, intro, outAudibleEnd, inAudibleStart)
     }
 
     private fun planBeatMatched(
@@ -124,7 +127,7 @@ object AutoMixTransitionPlanner {
             } else {
                 null
             }
-        // При конфликте тональностей уходим в мягкий «Фильтр-микс», чтобы не сталкивать гармонии
+        // При конфликте тональностей уходим в клубный «Фильтр-микс», чтобы не сталкивать гармонии
         if (harmonic == HarmonicCompatibility.CLASH) return null
 
         val barMs = outGrid.barMs
@@ -152,6 +155,7 @@ object AutoMixTransitionPlanner {
             val cueIn: Double,
             val overlap: Double,
             val vocalClashMs: Long,
+            val dropAligned: Boolean,
             val score: Double,
         )
 
@@ -159,17 +163,23 @@ object AutoMixTransitionPlanner {
         val outVocals = input.outgoingSignature?.vocals
         val inVocals = input.incomingSignature?.vocals
 
-        // Строго НЕ прыгаем в середину куплета: только начало слышимого звука (0..4.2с до ближайшей сильной доли)
+        // Проверяем, есть ли у нового трека чисто инструментальный разгон (3..14 с) до дропа без вокала
+        val anchorMs = intro.energyAnchorMs
+        val vocalsBeforeAnchor =
+            inVocals?.any { it.startMs < anchorMs - 300L } == true
+        val hasInstrumentalBuildUp =
+            anchorMs in MIN_DROP_ALIGN_ANCHOR_MS..MAX_DROP_ALIGN_ANCHOR_MS &&
+                !vocalsBeforeAnchor &&
+                intro.vocalTailRatio < 0.44f &&
+                !intro.isDenseVocalEdge
+
         val firstInDownbeat = inGrid.downbeatAtOrAfter(inAudibleStart.toDouble())
-        val cueInCandidates =
-            buildList {
-                if (firstInDownbeat <= MAX_BEAT_CUE_IN_MS) {
-                    add(firstInDownbeat)
-                } else {
-                    add(inAudibleStart.toDouble())
-                }
-            }.filter { it >= 0.0 && (inDur <= 0L || it < inDur * 0.15) }
-        if (cueInCandidates.isEmpty()) return null
+        val baseCueIn =
+            if (firstInDownbeat <= MAX_BEAT_CUE_IN_MS) {
+                firstInDownbeat
+            } else {
+                inAudibleStart.toDouble()
+            }
 
         for (bars in barOptions) {
             val overlap = bars * barMs
@@ -177,11 +187,29 @@ object AutoMixTransitionPlanner {
             val cueOutList =
                 (0..MAX_PHRASE_SEARCH_BARS)
                     .map { latestCueOut - it * barMs }
-                    .filter { it >= outro.startMs && it >= outDur * 0.62 && it + overlap <= outDur + 300.0 }
+                    .filter { it >= outro.startMs && it >= outDur * 0.62 && it + overlap <= outDur - 400.0 }
             if (cueOutList.isEmpty()) continue
 
+            val cueInOptions =
+                buildList {
+                    add(baseCueIn to false)
+                    if (hasInstrumentalBuildUp) {
+                        // Выравниваем дроп (anchorMs) точно на точку бас-свапа (середина перехода = bars/2 тактов)
+                        val halfMixInTrackMs = (bars / 2.0) * barMs * ratio
+                        val rawDropCueIn = (anchorMs - halfMixInTrackMs).coerceAtLeast(inAudibleStart.toDouble())
+                        val snappedDropCueIn = inGrid.downbeatAtOrBefore(rawDropCueIn).coerceAtLeast(inAudibleStart.toDouble())
+                        if (snappedDropCueIn <= MAX_DROP_ALIGN_ANCHOR_MS &&
+                            abs(snappedDropCueIn - baseCueIn) >= 500.0 &&
+                            (inDur <= 0L || snappedDropCueIn < inDur * 0.18)
+                        ) {
+                            add(snappedDropCueIn to true)
+                        }
+                    }
+                }.filter { (c, _) -> c >= 0.0 && (inDur <= 0L || c < inDur * 0.18) }
+            if (cueInOptions.isEmpty()) continue
+
             for (cueOut in cueOutList) {
-                for (cueIn in cueInCandidates) {
+                for ((cueIn, isDropAligned) in cueInOptions) {
                     val cueOutL = cueOut.roundToLong()
                     val cueInL = cueIn.roundToLong()
                     val overlapL = overlap.roundToLong()
@@ -212,15 +240,17 @@ object AutoMixTransitionPlanner {
                             bars == 4 -> 0.9
                             else -> 0.3
                         }
+                    val dropBonus = if (isDropAligned) 1.35 else 0.0
                     val vocalPenalty = (clashMs / 1000.0) * 3.5
                     val totalScore =
                         closenessToEnd * 3.0 +
                             (1.0 - outEnergy) * 2.4 +
                             harmonicBonus +
-                            lengthBonus -
+                            lengthBonus +
+                            dropBonus -
                             vocalPenalty
 
-                    val cand = Candidate(bars, cueOut, cueIn, overlap, clashMs, totalScore)
+                    val cand = Candidate(bars, cueOut, cueIn, overlap, clashMs, isDropAligned, totalScore)
                     if (best == null || cand.score > best.score) {
                         best = cand
                     }
@@ -246,7 +276,7 @@ object AutoMixTransitionPlanner {
             tempoRatio = ratio,
             beatLocked = true,
             bassSwapAtMs = swapAt,
-            bassSwapRampMs = outGrid.beatMs.roundToLong().coerceIn(220L, 700L),
+            bassSwapRampMs = outGrid.beatMs.roundToLong().coerceIn(180L, 600L),
             bpm = outGrid.bpm,
             incomingBpm = inGrid.bpm,
             keyPair = keyPairStr,
@@ -258,13 +288,15 @@ object AutoMixTransitionPlanner {
     }
 
     /**
-     * Бесшовный фолбэк без резких эффектов (`ECHO_OUT` / `VINYL_BRAKE` полностью исключены из автоматики):
-     * - **`FILTER_SWEEP`** («Фильтр-микс», 4–5 с): мягкий клубный LPF-уход + выемка голоса 1.4 кГц при близком/среднем
-     *   темпе (≤ 14%), конфликте тональностей или двойном плотном вокале;
-     * - **`SMOOTH_FADE`** (3.2–3.8 с): чистый equal-power кроссфейд с обрезкой тишины при большом разрыве BPM (> 14%),
-     *   речевом аутро, резком `startsHot` или выключенном EQ-сведении.
+     * Диджейские переходы без бит-лока:
+     * - **`SMOOTH_FADE`**: только если пользователь явно отключил EQ-сведение (`!bassSwapEnabled`);
+     * - **`REVERB_WASH_DROP`** (2.5 с): при большом разрыве BPM (`> 14%`), речевом аутро или резком `startsHot` —
+     *   никаких кривых кроссфейдов двух разных ритмов! Уходящий мягко растворяется в тёплом LPF + клубном ревербе,
+     *   и входящий чисто вступает с первой доли поверх тающего облака;
+     * - **`FILTER_SWEEP`** («Фильтр-микс», 4–5 с): при умеренной разнице темпов (`≤ 14%`), конфликте тональностей
+     *   или двойном плотном вокале.
      */
-    private fun planSeamlessFallback(
+    private fun planNonBeatDjTransition(
         input: AutoMixPlanInput,
         outDur: Long,
         inDur: Long,
@@ -277,7 +309,7 @@ object AutoMixTransitionPlanner {
         val inKey = intro?.camelotKey?.takeIf { intro.keyConfidence >= MIN_KEY_CONFIDENCE }
         val keyPairStr = if (outKey != null && inKey != null) "${outKey.label} → ${inKey.label}" else null
 
-        // Строго обрезаем только мёртвую тишину (макс 3 с) — никогда не срезаем начало куплета
+        // Обрезаем только мёртвую тишину (макс 3 с) — никогда не срезаем начало куплета
         val cueIn =
             inAudibleStart.coerceIn(
                 0L,
@@ -286,23 +318,16 @@ object AutoMixTransitionPlanner {
 
         val outBpm = outro?.grid?.bpm
         val inBpm = intro?.grid?.bpm
-        val temposFarApart =
-            outBpm != null && inBpm != null && computeSafeTempoRatio(outBpm, inBpm, maxStretch = MAX_FILTER_MIX_TEMPO_DIFF) == null
-        val useSmoothFade =
-            !input.bassSwapEnabled ||
-                temposFarApart ||
-                outro?.isSpokenOrVocalEdge == true ||
-                intro?.startsHot == true
 
-        if (useSmoothFade) {
+        if (!input.bassSwapEnabled) {
             val overlap =
                 when {
-                    input.preferredDurationSec > 0 -> (input.preferredDurationSec * 1_000L).coerceIn(3_200L, 4_200L)
+                    input.preferredDurationSec > 0 -> (input.preferredDurationSec * 1_000L).coerceIn(3_000L, 4_200L)
                     else -> DEFAULT_SMOOTH_FADE_MS
                 }.coerceAtMost(outDur / 5L)
-                    .coerceAtLeast(3_000L)
+                    .coerceAtLeast(2_800L)
             val cueOut = (outAudibleEnd - overlap).coerceAtLeast(outDur / 2L)
-            val actualOverlap = (outAudibleEnd - cueOut).coerceAtLeast(2_800L)
+            val actualOverlap = (outAudibleEnd - cueOut).coerceAtLeast(2_600L)
             return AutoMixPlan(
                 cueOutMs = cueOut,
                 cueInMs = cueIn,
@@ -319,7 +344,43 @@ object AutoMixTransitionPlanner {
             )
         }
 
-        // Мягкий клубный «Фильтр-микс» (4–5 с)
+        val temposFarApart =
+            outBpm != null && inBpm != null && computeSafeTempoRatio(outBpm, inBpm, maxStretch = MAX_FILTER_MIX_TEMPO_DIFF) == null
+        val useReverbWashDrop =
+            temposFarApart ||
+                outro?.isSpokenOrVocalEdge == true ||
+                intro?.startsHot == true
+
+        if (useReverbWashDrop) {
+            val washMs = DEFAULT_REVERB_WASH_MS.coerceAtMost(outDur / 5L).coerceAtLeast(2_000L)
+            val rawCueOut = (outAudibleEnd - washMs).coerceAtLeast(outDur / 2L)
+            // Если сетка уходящего известна и аутро не речевое — подгоняем момент дропа (46%) к ближайшей доле
+            val dropOffsetMs = (washMs * 0.46).roundToLong()
+            val alignedCueOut =
+                outro?.grid
+                    ?.takeIf { it.confidence >= 0.55f && !outro.isSpokenOrVocalEdge }
+                    ?.let { grid ->
+                        val dropTarget = grid.nearestBeat((rawCueOut + dropOffsetMs).toDouble()).roundToLong()
+                        (dropTarget - dropOffsetMs).coerceIn(outDur / 2L, (outDur - washMs - 400L).coerceAtLeast(outDur / 2L))
+                    } ?: rawCueOut
+            val actualOverlap = minOf(washMs, (outDur - alignedCueOut - 350L).coerceAtLeast(1_800L))
+            return AutoMixPlan(
+                cueOutMs = alignedCueOut,
+                cueInMs = cueIn,
+                overlapMs = actualOverlap,
+                technique = AutoMixTechnique.REVERB_WASH_DROP,
+                tempoRatio = 1f,
+                beatLocked = false,
+                bpm = outBpm,
+                incomingBpm = inBpm,
+                keyPair = keyPairStr,
+                vocalSafe = true,
+                outGrid = outro?.grid,
+                inGrid = intro?.grid,
+            )
+        }
+
+        // Клубный «Фильтр-микс» (4–5 с)
         val filterOverlap =
             when {
                 input.preferredDurationSec > 0 -> (input.preferredDurationSec * 1_000L).coerceIn(3_800L, 5_200L)
@@ -337,7 +398,7 @@ object AutoMixTransitionPlanner {
             tempoRatio = 1f,
             beatLocked = false,
             bassSwapAtMs = cueOut + actualOverlap / 2L,
-            bassSwapRampMs = 700L,
+            bassSwapRampMs = 600L,
             bpm = outBpm,
             incomingBpm = inBpm,
             keyPair = keyPairStr,
@@ -350,8 +411,7 @@ object AutoMixTransitionPlanner {
     /**
      * Живой нейронный lookahead-оптимизатор очереди: оценивает ближайшие треки (`i+1 .. i+5`) по сигнатурам `beats.mbm`
      * и возвращает индекс лучшего кандидата для перестановки на место `i+1`, если текущий `i+1` не попадает в темп/тональность,
-     * а среди ближайших 5 треков есть настоящее совпадение по BPM (±7.5%, включая ×2/÷2) и Камелоту.
-     * Возвращает `null`, если перестановка не нужна.
+     * а среди ближайших 5 треков есть настоящее совпадение по BPM (±10%, включая ×2/÷2) и Камелоту.
      */
     fun selectBestNextIndex(
         currentSignature: TrackAcousticSignature?,
@@ -379,10 +439,9 @@ object AutoMixTransitionPlanner {
 
             var score =
                 when {
-                    diff <= 0.040f -> 100.0
-                    diff <= MAX_TEMPO_STRETCH -> 82.0
-                    diff <= 0.12f -> 35.0
-                    diff <= MAX_FILTER_MIX_TEMPO_DIFF -> 10.0
+                    diff <= 0.045f -> 100.0
+                    diff <= MAX_TEMPO_STRETCH -> 84.0
+                    diff <= MAX_FILTER_MIX_TEMPO_DIFF -> 25.0
                     else -> -60.0
                 }
             val inKey = intro?.camelotKey?.takeIf { intro.keyConfidence >= MIN_KEY_CONFIDENCE } ?: sig.primaryKey
@@ -407,7 +466,6 @@ object AutoMixTransitionPlanner {
         }
 
         val (immediateScore, immediateIsMatch) = scoreCandidate(immediate)
-        // Если ближайший трек уже идеально стыкуется в бит и без конфликта тональностей — не трогаем очередь
         if (immediateIsMatch && immediateScore >= 90.0) return null
 
         var bestCand: AutoMixQueueCandidate? = null
@@ -422,10 +480,6 @@ object AutoMixTransitionPlanner {
         return bestCand?.queueIndex
     }
 
-    /**
-     * Подбирает коэффициент скорости для входящего трека (включая х2 / ÷2 октавы темпа),
-     * если он укладывается в безопасный предел без искажения звучания.
-     */
     internal fun computeSafeTempoRatio(
         outBpm: Float,
         inBpm: Float,
@@ -437,9 +491,6 @@ object AutoMixTransitionPlanner {
         return best.takeIf { abs(it - 1f) <= maxStretch }
     }
 
-    /**
-     * Вычисляет миллисекунды одновременного пения обоих треков в окне перехода (по LRC).
-     */
     internal fun estimateVocalClashMs(
         outVocals: List<VocalSpan>?,
         inVocals: List<VocalSpan>?,

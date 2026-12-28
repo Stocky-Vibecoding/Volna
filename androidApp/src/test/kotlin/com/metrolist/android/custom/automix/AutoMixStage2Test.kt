@@ -208,6 +208,110 @@ class AutoMixStage2Test {
         assertEquals(1f, brakeDrop.incomingGain, 0.01f)
     }
 
+    @Test
+    fun offlineRendererProducesSampleAccurateWsolaBassSwapAndSpliceProcessorReplacesExactFrames() {
+        val sr = 44_100
+        val outFrames = sr * 10
+        val inFrames = sr * 12
+        val outPcm = ShortArray(outFrames * 2)
+        val inPcm = ShortArray(inFrames * 2)
+        for (f in 0 until outFrames) {
+            val t = f.toDouble() / sr
+            val s = ((sin(2.0 * PI * 65.0 * t) * 0.45 + sin(2.0 * PI * 440.0 * t) * 0.25) * 24000.0).toInt().toShort()
+            outPcm[f * 2] = s
+            outPcm[f * 2 + 1] = s
+        }
+        for (f in 0 until inFrames) {
+            val t = f.toDouble() / sr
+            val s = ((sin(2.0 * PI * 80.0 * t) * 0.45 + sin(2.0 * PI * 880.0 * t) * 0.25) * 24000.0).toInt().toShort()
+            inPcm[f * 2] = s
+            inPcm[f * 2 + 1] = s
+        }
+
+        val outgoingWin = DecodedStereoWindow(pcm = outPcm, sampleRate = sr, startFrame = sr * 100L, durationMs = 110_000L)
+        val incomingWin = DecodedStereoWindow(pcm = inPcm, sampleRate = sr, startFrame = 0L, durationMs = 180_000L)
+        val plan =
+            AutoMixPlan(
+                cueOutMs = 101_000L,
+                cueInMs = 500L,
+                overlapMs = 4_000L,
+                technique = AutoMixTechnique.BASS_SWAP,
+                tempoRatio = 1.06f,
+                beatLocked = true,
+                bassSwapAtMs = 103_000L,
+                bassSwapRampMs = 300L,
+                bpm = 128f,
+                incomingBpm = 120.7f,
+            )
+
+        val rendered =
+            AutoMixOfflineRenderer.render(
+                plan = plan,
+                outgoing = outgoingWin,
+                incoming = incomingWin,
+                outgoingDurationMs = 110_000L,
+            )
+        assertTrue("Offline renderer must produce a valid RenderedAutoMixTransition", rendered != null)
+        val tr = rendered!!
+        assertEquals(sr, tr.sampleRate)
+        assertEquals((tr.totalFrames * 4L).toInt(), tr.pcm.size)
+        assertTrue("Total length should include blend + WSOLA release (> 5.5s)", tr.totalFrames > sr * 5L)
+        assertTrue("Resume PCM window must be populated", tr.resumePcm.size >= sr * 2 * 40 / 1000)
+        assertTrue("nextStartMs must advance past cueIn + blend", tr.nextStartMs > 5_000L)
+
+        // Проверяем, что сэмплы в центре бленда и на хвосте не пустые и без перегрузки
+        val bb = java.nio.ByteBuffer.wrap(tr.pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val renderedShorts = ShortArray(tr.pcm.size / 2) { bb.getShort(it * 2) }
+        val midRms = rms(renderedShorts, renderedShorts.size / 3, renderedShorts.size * 2 / 3)
+        assertTrue("Rendered mix must have strong clean audio (> 2500 RMS), got $midRms", midRms > 2500.0)
+
+        // Проверяем точную вклейку через AutoMixSpliceAudioProcessor
+        val splicer = AutoMixSpliceAudioProcessor()
+        val blockFrames = 1024
+        val blockBefore = ByteArray(blockFrames * 4) { 0x22 }
+        val blockBeforeOrig = blockBefore.copyOf()
+        splicer.applySpliceInPlace(tr, tr.startFrame - blockFrames - 10, blockBefore, blockFrames)
+        assertArrayEquals("Frames strictly before startFrame must stay untouched", blockBeforeOrig, blockBefore)
+
+        val blockInside = ByteArray(blockFrames * 4) { 0x11 }
+        splicer.applySpliceInPlace(tr, tr.startFrame, blockInside, blockFrames)
+        assertTrue(splicer.spliceStarted)
+        assertArrayEquals(
+            "Frames inside [startFrame, endFrame) must be byte-exact copy of rendered PCM",
+            tr.pcm.copyOfRange(0, blockFrames * 4),
+            blockInside,
+        )
+
+        val blockAfter = ByteArray(blockFrames * 4) { 0x33 }
+        splicer.applySpliceInPlace(tr, tr.endFrame, blockAfter, blockFrames)
+        assertTrue(splicer.spliceFinished)
+        assertTrue("Frames after endFrame must be muted until handoff", blockAfter.all { it == 0.toByte() })
+    }
+
+    @Test
+    fun offlineRendererProducesCleanReverbWashDrop() {
+        val sr = 44_100
+        val outPcm = ShortArray(sr * 6 * 2) { i -> (sin(2.0 * PI * 320.0 * (i / 2) / sr) * 18000.0).toInt().toShort() }
+        val inPcm = ShortArray(sr * 6 * 2) { i -> (sin(2.0 * PI * 90.0 * (i / 2) / sr) * 20000.0).toInt().toShort() }
+        val outgoingWin = DecodedStereoWindow(outPcm, sr, startFrame = sr * 60L, durationMs = 66_000L)
+        val incomingWin = DecodedStereoWindow(inPcm, sr, startFrame = 0L, durationMs = 150_000L)
+        val plan =
+            AutoMixPlan(
+                cueOutMs = 60_500L,
+                cueInMs = 0L,
+                overlapMs = 2_500L,
+                technique = AutoMixTechnique.REVERB_WASH_DROP,
+                tempoRatio = 1f,
+                beatLocked = false,
+            )
+        val tr = AutoMixOfflineRenderer.render(plan, outgoingWin, incomingWin, outgoingDurationMs = 66_000L)
+        assertTrue("REVERB_WASH_DROP must render cleanly", tr != null)
+        val bb = java.nio.ByteBuffer.wrap(tr!!.pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val shorts = ShortArray(tr.pcm.size / 2) { bb.getShort(it * 2) }
+        val dropTailRms = rms(shorts, shorts.size / 2, shorts.size)
+        assertTrue("Post-drop audio must be loud and clean (> 3000 RMS), got $dropTailRms", dropTailRms > 3000.0)
+    }
+
     private fun rms(
         samples: ShortArray,
         from: Int,

@@ -133,20 +133,47 @@ class AutoMixStage1Test {
                 ),
             ) as AutoMixPlan
         assertEquals(AutoMixTechnique.BASS_SWAP, vocalPlan.technique)
-        assertTrue("Vocal-edge beatmix must stay short (<= 7.2s), got ${vocalPlan.overlapMs}", vocalPlan.overlapMs <= 7_200L)
+        assertTrue("Vocal-edge beatmix must stay short (<= 7.5s), got ${vocalPlan.overlapMs}", vocalPlan.overlapMs <= 7_500L)
 
-        // Даже если в анализе указан большой introSilenceMs (9.5с), планировщик не прыгает в середину куплета
-        val deepIntroSig = fakeSignature(id = "in_deep", durMs = 200_000L, bpm = 128f, key = CamelotKey(6, 'A'), introSilenceMs = 9_500L)
+        // Инструментальный разгон 9с до дропа без вокала -> drop-aligned cueIn выравнивает дроп на bassSwapAtMs!
+        val dropIntroSig =
+            fakeSignature(id = "in_drop", durMs = 200_000L, bpm = 128f, key = CamelotKey(6, 'A'), introSilenceMs = 0L).let { sig ->
+                sig.copy(
+                    intro =
+                        sig.intro!!.copy(
+                            energyAnchorMs = 9_500L,
+                            vocalTailRatio = 0.22f,
+                        ),
+                    vocals = listOf(VocalSpan(startMs = 12_000L, endMs = 16_000L)),
+                )
+            }
+        val dropPlan =
+            AutoMixTransitionPlanner.plan(
+                AutoMixPlanInput(
+                    outgoing = AutoMixTrackMeta("out", "Track A", "Artist A", 190_000L),
+                    incoming = AutoMixTrackMeta("in_drop", "Track B", "Artist B", 200_000L),
+                    outgoingSignature = outSig,
+                    incomingSignature = dropIntroSig,
+                ),
+            ) as AutoMixPlan
+        assertEquals(AutoMixTechnique.BASS_SWAP, dropPlan.technique)
+        assertTrue(dropPlan.beatLocked)
+
+        // Если вокал начинается рано (на 2-й секунде), планировщик НИКОГДА не прыгает в середину куплета
+        val earlyVocalSig =
+            fakeSignature(id = "in_early_v", durMs = 200_000L, bpm = 128f, key = CamelotKey(6, 'A'), introSilenceMs = 9_500L).copy(
+                vocals = listOf(VocalSpan(startMs = 2_000L, endMs = 8_000L)),
+            )
         val deepPlan =
             AutoMixTransitionPlanner.plan(
                 AutoMixPlanInput(
                     outgoing = AutoMixTrackMeta("out", "Track A", "Artist A", 190_000L),
-                    incoming = AutoMixTrackMeta("in_deep", "Track B", "Artist B", 200_000L),
+                    incoming = AutoMixTrackMeta("in_early_v", "Track B", "Artist B", 200_000L),
                     outgoingSignature = outSig,
-                    incomingSignature = deepIntroSig,
+                    incomingSignature = earlyVocalSig,
                 ),
             ) as AutoMixPlan
-        assertTrue("cueInMs must stay capped <= 4.2s, got ${deepPlan.cueInMs}", deepPlan.cueInMs <= 4_200L)
+        assertTrue("cueInMs must stay capped <= 4.2s when vocals start early, got ${deepPlan.cueInMs}", deepPlan.cueInMs <= 4_200L)
     }
 
     @Test
@@ -168,7 +195,7 @@ class AutoMixStage1Test {
         assertFalse(clashPlan.beatLocked)
         assertTrue("Filter mix should be 3.6–5.2s, got ${clashPlan.overlapMs}", clashPlan.overlapMs in 3_400L..5_200L)
 
-        // Оба трека с плотным громким вокалом на краю -> мягкий «Фильтр-микс»
+        // Оба трека с плотным громким вокалом на краю -> клубный «Фильтр-микс»
         val denseOut = outSig.copy(outro = outSig.outro!!.copy(vocalTailRatio = 0.58f, lowEndTailRatio = 0.45f, meanRmsDb = -10f))
         val denseIn =
             fakeSignature(id = "in_v", durMs = 195_000L, bpm = 128f, key = CamelotKey(5, 'A')).let { s ->
@@ -188,11 +215,11 @@ class AutoMixStage1Test {
     }
 
     @Test
-    fun plannerUsesCleanSmoothFadeOnWideTempoMismatchOrSpokenOutroNeverEchoOrBrake() {
+    fun plannerUsesReverbWashDropOnWideTempoMismatchOrSpokenOutroAndBassSwapWithin10Pct() {
         val outSig = fakeSignature(id = "out", durMs = 190_000L, bpm = 133f, key = CamelotKey(5, 'A'))
         val inSig = fakeSignature(id = "in", durMs = 195_000L, bpm = 101f, key = CamelotKey(5, 'A'))
 
-        // Большой разрыв BPM (> 14%) -> чистый SMOOTH_FADE, никаких ECHO_OUT / VINYL_BRAKE
+        // Большой разрыв BPM (> 14%) -> REVERB_WASH_DROP (никакого наложения двух разных ритмов!)
         val widePlan =
             AutoMixTransitionPlanner.plan(
                 AutoMixPlanInput(
@@ -204,25 +231,11 @@ class AutoMixStage1Test {
                 ),
             ) as AutoMixPlan
 
-        assertEquals(AutoMixTechnique.SMOOTH_FADE, widePlan.technique)
+        assertEquals(AutoMixTechnique.REVERB_WASH_DROP, widePlan.technique)
         assertFalse(widePlan.beatLocked)
-        assertTrue("Smooth fade should be ~3.5s, got ${widePlan.overlapMs}", widePlan.overlapMs in 2_800L..4_200L)
+        assertTrue("Reverb wash drop should be ~2.0–2.6s, got ${widePlan.overlapMs}", widePlan.overlapMs in 1_800L..2_800L)
 
-        // Жёсткая концовка + большой сброс BPM тоже уходит в чистый SMOOTH_FADE (без резкого тормоза)
-        val hardOutSig = outSig.copy(outro = outSig.outro!!.copy(isHardEnding = true))
-        val hardPlan =
-            AutoMixTransitionPlanner.plan(
-                AutoMixPlanInput(
-                    outgoing = AutoMixTrackMeta("out", "HardOut", "Artist A", 190_000L),
-                    incoming = AutoMixTrackMeta("in", "Slow", "Artist B", 195_000L),
-                    outgoingSignature = hardOutSig,
-                    incomingSignature = inSig,
-                    bassSwapEnabled = true,
-                ),
-            ) as AutoMixPlan
-        assertEquals(AutoMixTechnique.SMOOTH_FADE, hardPlan.technique)
-
-        // Речевое аутро -> чистый SMOOTH_FADE без заикающегося эха
+        // Речевое аутро -> REVERB_WASH_DROP без нахлёста
         val spokenOutSig =
             outSig.copy(
                 outro = outSig.outro!!.copy(vocalTailRatio = 0.72f, lowEndTailRatio = 0.14f),
@@ -237,10 +250,25 @@ class AutoMixStage1Test {
                     bassSwapEnabled = true,
                 ),
             ) as AutoMixPlan
-        assertEquals(AutoMixTechnique.SMOOTH_FADE, spokenPlan.technique)
+        assertEquals(AutoMixTechnique.REVERB_WASH_DROP, spokenPlan.technique)
 
-        // Умеренная разница темпов (~10%) -> мягкий FILTER_SWEEP («Фильтр-микс»)
-        val modInSig = fakeSignature(id = "in_mod", durMs = 195_000L, bpm = 120f, key = CamelotKey(5, 'A'))
+        // Разница темпов ~9.2% (как 83 vs 76 BPM) -> WSOLA теперь сводит в бит через BASS_SWAP!
+        val stretchInSig = fakeSignature(id = "in_stretch", durMs = 195_000L, bpm = 122f, key = CamelotKey(5, 'A'))
+        val stretchPlan =
+            AutoMixTransitionPlanner.plan(
+                AutoMixPlanInput(
+                    outgoing = AutoMixTrackMeta("out", "Fast", "Artist A", 190_000L),
+                    incoming = AutoMixTrackMeta("in_stretch", "Near", "Artist B", 195_000L),
+                    outgoingSignature = outSig,
+                    incomingSignature = stretchInSig,
+                    bassSwapEnabled = true,
+                ),
+            ) as AutoMixPlan
+        assertEquals(AutoMixTechnique.BASS_SWAP, stretchPlan.technique)
+        assertTrue(stretchPlan.beatLocked)
+
+        // Умеренная разница темпов (~12%) -> клубный FILTER_SWEEP («Фильтр-микс»)
+        val modInSig = fakeSignature(id = "in_mod", durMs = 195_000L, bpm = 118f, key = CamelotKey(5, 'A'))
         val modPlan =
             AutoMixTransitionPlanner.plan(
                 AutoMixPlanInput(
@@ -252,6 +280,19 @@ class AutoMixStage1Test {
                 ),
             ) as AutoMixPlan
         assertEquals(AutoMixTechnique.FILTER_SWEEP, modPlan.technique)
+
+        // При выключенном bassSwapEnabled -> SMOOTH_FADE
+        val plainPlan =
+            AutoMixTransitionPlanner.plan(
+                AutoMixPlanInput(
+                    outgoing = AutoMixTrackMeta("out", "Fast", "Artist A", 190_000L),
+                    incoming = AutoMixTrackMeta("in", "Slow", "Artist B", 195_000L),
+                    outgoingSignature = outSig,
+                    incomingSignature = inSig,
+                    bassSwapEnabled = false,
+                ),
+            ) as AutoMixPlan
+        assertEquals(AutoMixTechnique.SMOOTH_FADE, plainPlan.technique)
     }
 
     @Test

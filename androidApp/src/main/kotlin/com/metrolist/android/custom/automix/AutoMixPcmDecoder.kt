@@ -18,6 +18,37 @@ data class DecodedPcmWindow(
 )
 
 /**
+ * Декодированное стерео-окно (interleaved S16 stereo: L, R, L, R...) на точной частоте [sampleRate]
+ * с привязкой первого сэмпла к кадру [startFrame] исходного трека.
+ */
+@Suppress("ArrayInDataClass")
+data class DecodedStereoWindow(
+    val pcm: ShortArray,
+    val sampleRate: Int,
+    val startFrame: Long,
+    val durationMs: Long,
+) {
+    val frameCount: Int get() = pcm.size / 2
+    val endFrame: Long get() = startFrame + frameCount
+
+    /** Читает [count] стерео-кадров (`FloatArray(count * 2)`) начиная с глобального кадра [frame], вне границ — 0f. */
+    fun read(
+        frame: Long,
+        count: Int,
+    ): FloatArray {
+        val output = FloatArray(count * 2)
+        val totalShorts = pcm.size
+        val fromShort = ((frame - startFrame) * 2L).coerceIn(-output.size.toLong(), totalShorts.toLong()).toInt()
+        val startOut = maxOf(0, -fromShort)
+        val endOut = minOf(output.size, totalShorts - fromShort)
+        for (i in startOut until endOut) {
+            output[i] = pcm[fromShort + i] / 32768f
+        }
+        return output
+    }
+}
+
+/**
  * Декодирует короткие окна intro и outro (по ~24 с) локального файла, HTTP/HTTPS-потока
  * или HLS `.m3u8` (VK Music / SoundCloud) в лёгкий моно-PCM (~22 кГц) через системный Android
  * `MediaExtractor` + `MediaCodec` (0 внешних библиотек).
@@ -453,5 +484,321 @@ object AutoMixPcmDecoder {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
         }
+    }
+
+    /**
+     * Декодирует стерео-окно `[startMs, startMs + windowMs]` в interleaved S16 stereo PCM
+     * на точной частоте [targetSampleRate] (44.1 / 48 кГц) для сэмпл-точного DJ-рендера.
+     * Поддерживает локальные файлы, HTTP/HTTPS и HLS `.m3u8` (VK Music / SoundCloud).
+     */
+    fun decodeStereoWindow(
+        source: SourceSpec,
+        startMs: Long,
+        windowMs: Long,
+        targetSampleRate: Int,
+        knownDurationMs: Long = 0L,
+        tempDir: File? = null,
+        isCancelled: () -> Boolean = { false },
+    ): DecodedStereoWindow? {
+        val safeRate = targetSampleRate.coerceIn(22_050, 96_000)
+        val safeStartMs = startMs.coerceAtLeast(0L)
+        val safeWindowMs = windowMs.coerceIn(2_000L, 36_000L)
+        if (source.isHls) {
+            return decodeHlsStereoWindow(source, safeStartMs, safeWindowMs, safeRate, knownDurationMs, tempDir, isCancelled)
+        }
+        val extractor = MediaExtractor()
+        return try {
+            if (!configureDataSource(extractor, source)) return null
+            val trackIndex = selectAudioTrack(extractor)
+            if (trackIndex < 0) return null
+            extractor.selectTrack(trackIndex)
+            val format = extractor.getTrackFormat(trackIndex)
+            val durationMs =
+                if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                    (format.getLong(MediaFormat.KEY_DURATION) / 1_000L).takeIf { it > 0L } ?: knownDurationMs
+                } else {
+                    knownDurationMs
+                }
+            decodeStereoFromExtractor(
+                extractor = extractor,
+                format = format,
+                seekStartMs = safeStartMs,
+                windowMs = safeWindowMs,
+                targetSampleRate = safeRate,
+                timelineOffsetMs = 0L,
+                knownDurationMs = durationMs,
+                isCancelled = isCancelled,
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Stereo decode failed: ${e.message}")
+            null
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun decodeHlsStereoWindow(
+        source: SourceSpec,
+        startMs: Long,
+        windowMs: Long,
+        targetSampleRate: Int,
+        knownDurationMs: Long,
+        tempDir: File?,
+        isCancelled: () -> Boolean,
+    ): DecodedStereoWindow? {
+        val workDir = (tempDir ?: File(System.getProperty("java.io.tmpdir") ?: ".")).apply { mkdirs() }
+        val manifest = fetchText(source.urlOrPath, source.headers) ?: return null
+        if (isCancelled()) return null
+
+        var mediaUrl = source.urlOrPath
+        var mediaText = manifest
+        if (manifest.contains("#EXT-X-STREAM-INF")) {
+            val variantRel =
+                manifest
+                    .lineSequence()
+                    .map { it.trim() }
+                    .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+                    ?: return null
+            mediaUrl = resolveRelativeUrl(source.urlOrPath, variantRel) ?: return null
+            mediaText = fetchText(mediaUrl, source.headers) ?: return null
+        }
+        if (mediaText.contains("#EXT-X-KEY:METHOD=AES-128", ignoreCase = true)) return null
+
+        data class HlsSeg(
+            val url: String,
+            val durationMs: Long,
+            val startMs: Long,
+        )
+
+        val segments = ArrayList<HlsSeg>()
+        var pendingDurMs = 0L
+        var runningMs = 0L
+        var initMapUrl: String? = null
+        for (rawLine in mediaText.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#EXT-X-MAP:")) {
+                val uriMatch = Regex("""URI="([^"]+)"""").find(line)
+                if (uriMatch != null) initMapUrl = resolveRelativeUrl(mediaUrl, uriMatch.groupValues[1])
+                continue
+            }
+            if (line.startsWith("#EXTINF:")) {
+                val secStr = line.removePrefix("#EXTINF:").substringBefore(',').trim()
+                pendingDurMs = ((secStr.toDoubleOrNull() ?: 4.0) * 1000.0).toLong().coerceIn(500L, 30_000L)
+                continue
+            }
+            if (!line.startsWith("#")) {
+                val segUrl = resolveRelativeUrl(mediaUrl, line) ?: continue
+                val dur = if (pendingDurMs > 0L) pendingDurMs else 6_000L
+                segments.add(HlsSeg(segUrl, dur, runningMs))
+                runningMs += dur
+                pendingDurMs = 0L
+            }
+        }
+        if (segments.isEmpty()) return null
+        val totalDur = runningMs.takeIf { it > 0L } ?: knownDurationMs
+        val wantEnd = startMs + windowMs + 1_000L
+        val selected =
+            segments.filter { seg ->
+                val segEnd = seg.startMs + seg.durationMs
+                segEnd >= (startMs - 500L) && seg.startMs <= wantEnd
+            }
+        if (selected.isEmpty()) return null
+
+        val groupStartMs = selected.first().startMs
+        val localSeekMs = (startMs - groupStartMs).coerceAtLeast(0L)
+        val ext =
+            selected
+                .first()
+                .url
+                .substringBefore('?')
+                .substringAfterLast('.', "")
+                .lowercase()
+                .takeIf { it in setOf("ts", "aac", "m4s", "mp4", "mp3") }
+                ?: "ts"
+        val tmpFile = File.createTempFile("amix_stereo_", ".$ext", workDir)
+        return try {
+            val initBytes = initMapUrl?.let { fetchBytes(it, source.headers) }
+            tmpFile.outputStream().use { out ->
+                if (initBytes != null) out.write(initBytes)
+                for (seg in selected) {
+                    if (isCancelled()) return null
+                    val bytes = fetchBytes(seg.url, source.headers) ?: continue
+                    out.write(bytes)
+                }
+            }
+            if (tmpFile.length() < 4096L) return null
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(tmpFile.absolutePath)
+                val idx = selectAudioTrack(extractor)
+                if (idx < 0) return null
+                extractor.selectTrack(idx)
+                val fmt = extractor.getTrackFormat(idx)
+                decodeStereoFromExtractor(
+                    extractor = extractor,
+                    format = fmt,
+                    seekStartMs = localSeekMs,
+                    windowMs = windowMs,
+                    targetSampleRate = targetSampleRate,
+                    timelineOffsetMs = groupStartMs,
+                    knownDurationMs = totalDur,
+                    isCancelled = isCancelled,
+                )
+            } finally {
+                runCatching { extractor.release() }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "HLS stereo decode failed: ${e.message}")
+            null
+        } finally {
+            runCatching { tmpFile.delete() }
+        }
+    }
+
+    private fun decodeStereoFromExtractor(
+        extractor: MediaExtractor,
+        format: MediaFormat,
+        seekStartMs: Long,
+        windowMs: Long,
+        targetSampleRate: Int,
+        timelineOffsetMs: Long,
+        knownDurationMs: Long,
+        isCancelled: () -> Boolean,
+    ): DecodedStereoWindow? {
+        val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
+        var srcSampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8_000, 192_000)
+        var srcChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+        val maxSrcFrames = ((srcSampleRate.toLong() * (windowMs + 2_000L)) / 1_000L).toInt().coerceIn(srcSampleRate * 2, srcSampleRate * 40)
+        val rawStereo = ShortArray(maxSrcFrames * 2)
+        var srcFrameCount = 0
+        var actualStartUs = -1L
+
+        var codec: MediaCodec? = null
+        return try {
+            val seekUs = (seekStartMs - 150L).coerceAtLeast(0L) * 1_000L
+            extractor.seekTo(seekUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(format, null, null, 0)
+            codec.start()
+
+            val bufferInfo = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            val targetStartUs = seekStartMs * 1_000L
+            val targetEndUs = (seekStartMs + windowMs) * 1_000L
+            val deadlineMs = System.currentTimeMillis() + MAX_WALL_TIME_MS
+
+            while (!outputDone && srcFrameCount < maxSrcFrames) {
+                if (isCancelled() || System.currentTimeMillis() > deadlineMs) return null
+
+                if (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
+                    if (inIdx >= 0) {
+                        val inBuf = codec.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            val sampleSize = extractor.readSampleData(inBuf, 0)
+                            val sampleTimeUs = extractor.sampleTime
+                            if (sampleSize < 0 || sampleTimeUs > targetEndUs + 600_000L) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                codec.queueInputBuffer(inIdx, 0, sampleSize, sampleTimeUs, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                }
+
+                val outIdx = codec.dequeueOutputBuffer(bufferInfo, DEQUEUE_TIMEOUT_US)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val newFmt = codec.outputFormat
+                        if (newFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            srcChannels = newFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+                        }
+                        if (newFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            srcSampleRate = newFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8_000, 192_000)
+                        }
+                    }
+                    outIdx >= 0 -> {
+                        val outBuf = codec.getOutputBuffer(outIdx)
+                        if (outBuf != null && bufferInfo.size > 0) {
+                            val ptsUs = bufferInfo.presentationTimeUs.coerceAtLeast(0L)
+                            outBuf.position(bufferInfo.offset)
+                            outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                            val shorts = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                            val frames = shorts.remaining() / srcChannels
+                            val packetEndUs = ptsUs + (frames.toLong() * 1_000_000L) / srcSampleRate
+                            if (packetEndUs >= targetStartUs) {
+                                val skipFrames =
+                                    if (actualStartUs < 0L && ptsUs < targetStartUs) {
+                                        (((targetStartUs - ptsUs) * srcSampleRate) / 1_000_000L).toInt().coerceIn(0, frames)
+                                    } else {
+                                        0
+                                    }
+                                if (actualStartUs < 0L && skipFrames < frames) {
+                                    actualStartUs = ptsUs + (skipFrames.toLong() * 1_000_000L) / srcSampleRate
+                                }
+                                for (f in skipFrames until frames) {
+                                    if (srcFrameCount >= maxSrcFrames) break
+                                    val l = shorts.get(f * srcChannels)
+                                    val r = if (srcChannels >= 2) shorts.get(f * srcChannels + 1) else l
+                                    rawStereo[srcFrameCount * 2] = l
+                                    rawStereo[srcFrameCount * 2 + 1] = r
+                                    srcFrameCount++
+                                }
+                            }
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 ||
+                            bufferInfo.presentationTimeUs >= targetEndUs
+                        ) {
+                            outputDone = true
+                        }
+                    }
+                }
+            }
+
+            if (srcFrameCount < srcSampleRate) return null
+            val effectiveStartUs = (actualStartUs.takeIf { it >= 0L } ?: targetStartUs) + timelineOffsetMs * 1_000L
+            val outPcm = resampleStereoLinear(rawStereo, srcFrameCount, srcSampleRate, targetSampleRate)
+            val startFrame = Math.round(effectiveStartUs * targetSampleRate / 1_000_000.0)
+            DecodedStereoWindow(
+                pcm = outPcm,
+                sampleRate = targetSampleRate,
+                startFrame = startFrame,
+                durationMs = knownDurationMs,
+            )
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+        }
+    }
+
+    internal fun resampleStereoLinear(
+        src: ShortArray,
+        srcFrames: Int,
+        srcRate: Int,
+        dstRate: Int,
+    ): ShortArray {
+        if (srcFrames <= 0) return ShortArray(0)
+        if (srcRate == dstRate) return src.copyOf(srcFrames * 2)
+        val ratio = srcRate.toDouble() / dstRate.toDouble()
+        val dstFrames = ((srcFrames - 1) / ratio).toInt().coerceAtLeast(1)
+        val out = ShortArray(dstFrames * 2)
+        for (i in 0 until dstFrames) {
+            val pos = i * ratio
+            val idx = pos.toInt().coerceIn(0, srcFrames - 1)
+            val nextIdx = (idx + 1).coerceAtMost(srcFrames - 1)
+            val frac = (pos - idx).toFloat()
+            val l0 = src[idx * 2].toFloat()
+            val r0 = src[idx * 2 + 1].toFloat()
+            val l1 = src[nextIdx * 2].toFloat()
+            val r1 = src[nextIdx * 2 + 1].toFloat()
+            out[i * 2] = (l0 + (l1 - l0) * frac).toInt().coerceIn(-32768, 32767).toShort()
+            out[i * 2 + 1] = (r0 + (r1 - r0) * frac).toInt().coerceIn(-32768, 32767).toShort()
+        }
+        return out
     }
 }

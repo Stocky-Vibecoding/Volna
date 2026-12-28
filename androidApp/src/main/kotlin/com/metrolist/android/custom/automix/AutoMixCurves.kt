@@ -101,6 +101,23 @@ object AutoMixCurves {
                 )
             }
 
+            AutoMixTechnique.REVERB_WASH_DROP -> {
+                // Фолбэк на 2 деки, если оффлайн-рендер недоступен: быстрый LPF-уход уходящего к 0.48 + чистый вход нового
+                val dropAt = 0.48f
+                val outG = if (t < dropAt) (1f - 0.85f * smoothStep(t / dropAt)).coerceIn(0.15f, 1f) else (0.15f * (1f - smoothStep((t - dropAt) / 0.14f))).coerceIn(0f, 1f)
+                val inG = if (t < dropAt) 0f else smoothStep((t - dropAt) / 0.08f).coerceIn(0f, 1f)
+                val outTreble = (1f - 0.90f * smoothStep(t / dropAt)).coerceIn(0.10f, 1f)
+                AutoMixFrameState(
+                    outgoingGain = outG,
+                    incomingGain = inG,
+                    outgoingBass = (1f - smoothStep(t / dropAt)).coerceIn(0f, 1f),
+                    outgoingTreble = outTreble,
+                    incomingBass = 1f,
+                    incomingTreble = 1f,
+                    outgoingMid = (1f - 0.75f * smoothStep(t / dropAt)).coerceIn(0.25f, 1f),
+                )
+            }
+
             AutoMixTechnique.ECHO_OUT -> {
                 // 0..0.24: преролл (~0.6с), заряжаем тёплый стерео-дилей последним битом уходящего трека;
                 // 0.24..1.0: плавный 32мс dry-cut уходящего (звучит только тёплый затухающий эхо-хвост) + чистый вход нового!

@@ -96,7 +96,9 @@ object SmartLoudnessController {
 internal class SilenceSkippingSupport(
     context: Context,
     vararg extraProcessors: AudioProcessor,
+    preProcessors: List<AudioProcessor> = emptyList(),
     postProcessors: List<AudioProcessor> = emptyList(),
+    private val bypassEdgeTrimWhen: () -> Boolean = { false },
     onAudioOutputEvent: ((String, Map<String, String>) -> Unit)? = null,
     onOutputSignal: (AudioOutputSignal) -> Unit = {},
 ) {
@@ -105,7 +107,7 @@ internal class SilenceSkippingSupport(
     }
 
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
-    private val edgeTrimmer = EdgeSilenceTrimAudioProcessor()
+    private val edgeTrimmer = EdgeSilenceTrimAudioProcessor(bypassCheck = bypassEdgeTrimWhen)
     private val smartLoudness = SmartLoudnessAudioProcessor()
     private val detector = SilenceDetectorAudioProcessor()
     private val audioPositionDiagnostics = AudioPositionDiagnostics()
@@ -135,6 +137,7 @@ internal class SilenceSkippingSupport(
                     enableAudioOutputPlaybackParams,
                     playoutTracker.wrap(
                         musicAudioProcessorChain(
+                            *preProcessors.toTypedArray(),
                             equalizer,
                             *extraProcessors,
                             edgeTrimmer,
@@ -497,7 +500,9 @@ internal class SmartLoudnessAudioProcessor : BaseAudioProcessor() {
  * Обрезка мёртвой тишины (< −55 дБ) СТРОГО в начале (до 5 сек) и самом конце трека.
  * Вся середина песни проходит 100% без изменений (pass-through).
  */
-internal class EdgeSilenceTrimAudioProcessor : BaseAudioProcessor() {
+internal class EdgeSilenceTrimAudioProcessor(
+    private val bypassCheck: () -> Boolean = { false },
+) : BaseAudioProcessor() {
     @Volatile
     var enabled: Boolean = true
 
@@ -553,7 +558,7 @@ internal class EdgeSilenceTrimAudioProcessor : BaseAudioProcessor() {
         val bytesPerFrame = inputAudioFormat.bytesPerFrame
         val channels = inputAudioFormat.channelCount
         val sampleRate = inputAudioFormat.sampleRate
-        if (!enabled || bytesPerFrame <= 0 || channels <= 0 || sampleRate <= 0) {
+        if (!enabled || bypassCheck() || bytesPerFrame <= 0 || channels <= 0 || sampleRate <= 0) {
             passThrough(inputBuffer)
             return
         }

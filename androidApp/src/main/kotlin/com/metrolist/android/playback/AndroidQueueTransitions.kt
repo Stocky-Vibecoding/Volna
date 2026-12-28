@@ -16,6 +16,7 @@ import com.metrolist.android.custom.automix.AutoMixPlan
 import com.metrolist.android.custom.automix.AutoMixQueueCandidate
 import com.metrolist.android.custom.automix.AutoMixTechnique
 import com.metrolist.android.custom.automix.AutoMixTransitionPlanner
+import com.metrolist.android.custom.automix.RenderedAutoMixTransition
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.canSwitchToAudioTrack
 import com.metrolist.shared.model.isPodcast
@@ -187,6 +188,23 @@ internal class AndroidQueueTransitions(
                 ) {
                     val armedPlan = AutoMixController.armedPlanFor(player.currentPlaybackInstanceId, next.id)
                     if (armedPlan != null) {
+                        val armedRendered = AutoMixController.armedRenderedFor(player.currentPlaybackInstanceId, next.id)
+                        if (armedRendered != null) {
+                            if (!player.isAutoMixSpliceArmed() && position < armedRendered.fadeStartMs) {
+                                if (player.armAutoMixSplice(armedRendered)) {
+                                    player.seekNextPlayback(armedRendered.nextStartMs)
+                                }
+                            }
+                            if (player.isAutoMixSpliceArmed() &&
+                                (player.isAutoMixSpliceStarted() || position >= armedRendered.fadeStartMs - 150L)
+                            ) {
+                                startSpliceAutoMixTransition(armedRendered)
+                                return@collect
+                            }
+                            if (position < armedRendered.fadeStartMs) {
+                                return@collect
+                            }
+                        }
                         if (position >= armedPlan.cueOutMs) {
                             startAutoMixTransition(armedPlan)
                         }
@@ -283,6 +301,8 @@ internal class AndroidQueueTransitions(
                             incomingResource = nextRes,
                             userSpeed = player.playbackSpeed.value,
                             userPitch = player.playbackPitch.value,
+                            targetSampleRateProvider = { player.currentAudioSampleRate() },
+                            onRenderedReady = ::onRenderedAutoMixReady,
                         )
                     }
                 }
@@ -613,6 +633,8 @@ internal class AndroidQueueTransitions(
                             incomingResource = resource,
                             userSpeed = player.playbackSpeed.value,
                             userPitch = player.playbackPitch.value,
+                            targetSampleRateProvider = { player.currentAudioSampleRate() },
+                            onRenderedReady = ::onRenderedAutoMixReady,
                         )
                     }
                 }
@@ -852,6 +874,183 @@ internal class AndroidQueueTransitions(
                     crossfadeController.cancel()
                     advanceAfterAbort = crossfadeCompletionGuard.takeConsumedCompletion()
                     player.setCrossfadeVolumes(100f, 0f)
+                    cancelNextTrackPreload(resetAttempt = false)
+                    if (!advanceAfterAbort && expectedInstanceId == player.currentPlaybackInstanceId) player.skipToNext()
+                }
+                isCrossfading = false
+                crossfadeJob = null
+                if (advanceAfterAbort) onAdvance()
+            }
+    }
+
+    private fun onRenderedAutoMixReady(
+        playbackInstanceId: Long,
+        nextSongId: String,
+        rendered: RenderedAutoMixTransition,
+    ) {
+        scope.launch {
+            if (isCrossfading) return@launch
+            if (player.currentPlaybackInstanceId != playbackInstanceId) return@launch
+            val token = nextTrackPreloadToken ?: return@launch
+            if (token.queueSongId != nextSongId && nextTrackPreloadSong?.id != nextSongId) return@launch
+            if (player.armAutoMixSplice(rendered)) {
+                val leadMs = minOf(220L, rendered.nextStartMs)
+                val handoffNextMs = (rendered.nextStartMs - 120L).coerceAtLeast(0L)
+                player.seekNextPlayback((handoffNextMs - leadMs).coerceAtLeast(0L))
+            }
+        }
+    }
+
+    /**
+     * Сэмпл-точный однопоточный DJ-переход:
+     * весь микс (`BASS_SWAP` / `FILTER_SWEEP` / `REVERB_WASH_DROP` + 2с WSOLA release) уже вклеен
+     * прямо в PCM-поток основного `exo` через `AutoMixSpliceAudioProcessor` (один `AudioTrack`, 0.00 мс дрейфа).
+     * В конце 0.65с чистого хвоста входящего трека (на скорости 1.0x) бесшовно разогреваем `nextPlayer` в тишине
+     * и за 30 мс передаём эстафету без щелчков и пауз.
+     */
+    fun startSpliceAutoMixTransition(rendered: RenderedAutoMixTransition) {
+        val token = nextTrackPreloadToken ?: return
+        val resource = nextTrackPreloadResource ?: return
+        val expectedInstanceId = nextTrackPreloadExpectedInstanceId
+        if (player.currentSong.value == null) return
+        val nextSong = nextTrackPreloadSong ?: player.songQueue.value.firstOrNull { it.id == token.queueSongId } ?: return
+        if (expectedInstanceId != player.currentPlaybackInstanceId) return
+        if (!isPreloadedPlaybackModeCurrent()) {
+            player.disarmAutoMixSplice()
+            cancelNextTrackPreload()
+            return
+        }
+
+        val plan = rendered.plan
+        isCrossfading = true
+        crossfadeCompletionGuard.arm(expectedInstanceId)
+        crossfadeJob?.cancel()
+        crossfadeJob =
+            scope.launch {
+                val cushionMs = minOf(120L, ((rendered.endOutMs - rendered.fadeEndMs) / 3L).coerceAtLeast(0L))
+                val handoffOutMs = (rendered.endOutMs - cushionMs).coerceAtLeast(rendered.fadeEndMs + 40L)
+                val handoffNextMs = (rendered.nextStartMs - cushionMs).coerceAtLeast(0L)
+                val warmupLeadMs = minOf(240L, handoffNextMs)
+                val nextSeekStartMs = (handoffNextMs - warmupLeadMs).coerceAtLeast(0L)
+
+                player.setCrossfadeVolumes(100f, 0f)
+                player.seekNextPlayback(nextSeekStartMs)
+                player.setNextPlaybackSpeed(player.playbackSpeed.value)
+
+                var nextWarmingUp = false
+                var nextWarmupStartedAt = 0L
+                var progress = 0f
+
+                crossfadeController.start(
+                    nextSong = nextSong,
+                    outgoingSong = player.currentSong.value,
+                    positionMs = plan.cueInMs,
+                    durationMs = player.nextPlaybackDurationMs,
+                )
+                AutoMixController.markMixing(plan, nextSong.id, nextSong.title, progress = 0f)
+
+                val playbackActive =
+                    combine(player.wantsPlaybackState, player.isPlaying, player.playbackStateFlow) { requested, playing, state ->
+                        requested && (playing || state == Player.STATE_ENDED)
+                    }
+                runCrossfadeFrames(playbackActive) {
+                    if (!isPreloadedPlaybackModeCurrent() || !player.isPreloadedPlaybackActive(token)) {
+                        val advanceAfterAbort = crossfadeCompletionGuard.takeConsumedCompletion()
+                        player.setTransitionVolume(100f)
+                        player.resetAutoMixEq()
+                        AutoMixController.clear()
+                        crossfadeController.cancel()
+                        crossfadeCompletionGuard.clear()
+                        cancelNextTrackPreload()
+                        isCrossfading = false
+                        crossfadeJob = null
+                        if (advanceAfterAbort) onAdvance()
+                        return@launch
+                    }
+
+                    val outPos = player.getRealtimePositionMs()
+                    val blendSpanMs = (rendered.fadeEndMs - rendered.fadeStartMs).coerceAtLeast(1L)
+                    val blendProgress =
+                        if (crossfadeCompletionGuard.hasConsumedCompletion) {
+                            1f
+                        } else {
+                            ((outPos - rendered.fadeStartMs).toFloat() / blendSpanMs.toFloat()).coerceIn(0f, 1f)
+                        }
+                    progress = maxOf(progress, blendProgress)
+
+                    val estimatedIncomingPos =
+                        if (nextWarmingUp && player.isNextPlaybackRendering) {
+                            player.nextPlaybackPositionMs
+                        } else {
+                            plan.incomingTimeFor(outPos.coerceAtLeast(rendered.fadeStartMs)).coerceAtLeast(0L)
+                        }
+
+                    AutoMixController.markMixing(plan, nextSong.id, nextSong.title, progress)
+                    crossfadeController.update(
+                        progress = progress,
+                        positionMs = estimatedIncomingPos,
+                        durationMs = player.nextPlaybackDurationMs,
+                    )
+
+                    val remainingToHandoffMs = handoffOutMs - outPos
+                    if (!nextWarmingUp && (remainingToHandoffMs <= warmupLeadMs || crossfadeCompletionGuard.hasConsumedCompletion)) {
+                        nextWarmingUp = true
+                        nextWarmupStartedAt = SystemClock.elapsedRealtime()
+                        if (!player.startNextPlayback()) {
+                            return@runCrossfadeFrames false
+                        }
+                    }
+
+                    val readyToSwap =
+                        crossfadeCompletionGuard.hasConsumedCompletion ||
+                            (
+                                remainingToHandoffMs <= 20L &&
+                                    (
+                                        player.isNextPlaybackRendering ||
+                                            (nextWarmupStartedAt > 0L && SystemClock.elapsedRealtime() - nextWarmupStartedAt >= 180L)
+                                    )
+                            )
+                    !readyToSwap
+                }
+
+                // 30мс бесшовная передача между двумя одинаковыми копиями чистого входящего трека (на 1.0x)
+                if (!nextWarmingUp && player.isPreloadedPlaybackActive(token)) {
+                    player.seekNextPlayback(handoffNextMs)
+                    player.startNextPlayback()
+                }
+                if (player.isPreloadedPlaybackActive(token) && !crossfadeCompletionGuard.hasConsumedCompletion) {
+                    val handoffSteps = 3
+                    for (step in 1..handoffSteps) {
+                        val frac = step.toFloat() / handoffSteps.toFloat()
+                        player.setCrossfadeVolumes((1f - frac) * 100f, frac * 100f)
+                        delay(10.milliseconds)
+                    }
+                } else {
+                    player.setCrossfadeVolumes(0f, 100f)
+                }
+
+                crossfadeController.complete()
+                var advanceAfterAbort = false
+                if (
+                    expectedInstanceId == player.currentPlaybackInstanceId && isPreloadedPlaybackModeCurrent() &&
+                    player.swapToPreloadedQueueNext(token, resource, preloadedQueueSongForPromotion())
+                ) {
+                    crossfadeCompletionGuard.discardConsumedCompletion()
+                    player.resetAutoMixEq()
+                    AutoMixController.clear()
+                    nextTrackPreloadJob = null
+                    nextTrackPreloadToken = null
+                    nextTrackPreloadResource = null
+                    nextTrackPreloadSong = null
+                    nextTrackPreloadSourceSong = null
+                    nextTrackPreloadExpectedInstanceId = 0L
+                    nextTrackPreloadAttempt = null
+                } else {
+                    crossfadeController.cancel()
+                    advanceAfterAbort = crossfadeCompletionGuard.takeConsumedCompletion()
+                    player.setCrossfadeVolumes(100f, 0f)
+                    player.resetAutoMixEq()
+                    AutoMixController.clear()
                     cancelNextTrackPreload(resetAttempt = false)
                     if (!advanceAfterAbort && expectedInstanceId == player.currentPlaybackInstanceId) player.skipToNext()
                 }

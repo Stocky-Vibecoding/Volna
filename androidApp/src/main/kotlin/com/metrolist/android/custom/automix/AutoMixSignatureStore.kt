@@ -236,6 +236,9 @@ object AutoMixAnalyzerService {
     @Volatile
     private var tempWorkDir: File? = null
 
+    val workDirectory: File?
+        get() = tempWorkDir
+
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
     private val failedUntilMs = ConcurrentHashMap<String, Long>()
 

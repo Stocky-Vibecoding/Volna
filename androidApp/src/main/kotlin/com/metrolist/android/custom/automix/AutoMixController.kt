@@ -3,6 +3,7 @@ package com.metrolist.android.custom.automix
 import android.util.Log
 import com.metrolist.android.custom.CommunityListsManager
 import com.metrolist.android.custom.CustomConfigStore
+import com.metrolist.android.custom.CustomMediaCacheManager
 import com.metrolist.android.custom.TrackBindingCache
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.isLive
@@ -14,22 +15,29 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Центральный контроллер состояния Volna AutoMix:
+ * Центральный контроллер Volna AutoMix:
  * - держит публичный `phase: StateFlow<AutoMixPhase>` для UI-капсулы и таймлайна в плеере;
- * - запускает фоновый анализ пары `(currentSong, nextSong)` как только следующий трек предзагружен;
- * - собирает `AutoMixPlan` и переводит состояние `Idle -> Preparing -> Armed -> Mixing -> Idle`.
+ * - запускает фоновый нейросетевой анализ пары `(currentSong, nextSong)` (`beats.mbm`);
+ * - строит `AutoMixPlan`, декодирует стерео-окна и заранее рендерит сэмпл-точный DJ-стык
+ *   `RenderedAutoMixTransition` (WSOLA + 4th-order Linkwitz-Riley + SweepFilter + ClubReverbWash);
+ * - вооружает готовый стык на однопоточном `AutoMixSpliceAudioProcessor` живого `ExoPlayer`.
  */
 object AutoMixController {
     private const val TAG = "VolnaAutoMix"
     private const val ANALYSIS_POLL_MS = 250L
     private const val MAX_WAIT_FOR_ANALYSIS_MS = 18_000L
+    private const val RENDER_TIMEOUT_MS = 12_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -41,6 +49,9 @@ object AutoMixController {
 
     @Volatile
     private var activePlan: AutoMixPlan? = null
+
+    @Volatile
+    private var activeRendered: RenderedAutoMixTransition? = null
 
     @Volatile
     private var activeExpectedInstanceId: Long = 0L
@@ -64,6 +75,19 @@ object AutoMixController {
         }
     }
 
+    fun armedRenderedFor(
+        playbackInstanceId: Long,
+        nextSongId: String,
+    ): RenderedAutoMixTransition? {
+        if (!isEnabled) return null
+        if (activeExpectedInstanceId != playbackInstanceId) return null
+        val cur = _phase.value
+        return when (cur) {
+            is AutoMixPhase.Armed -> cur.rendered?.takeIf { cur.nextSongId == nextSongId }
+            else -> null
+        }
+    }
+
     fun prepareForPair(
         playbackInstanceId: Long,
         outgoingSong: SongItem,
@@ -73,6 +97,8 @@ object AutoMixController {
         incomingResource: PlaybackResource?,
         userSpeed: Float = 1f,
         userPitch: Float = 1f,
+        targetSampleRateProvider: () -> Int = { 48_000 },
+        onRenderedReady: ((Long, String, RenderedAutoMixTransition) -> Unit)? = null,
     ) {
         if (!isEnabled) {
             clear()
@@ -86,6 +112,7 @@ object AutoMixController {
         prepareJob?.cancel()
         activePairKey = pairKey
         activePlan = null
+        activeRendered = null
         activeExpectedInstanceId = playbackInstanceId
 
         val isSameAlbum = songsShareAlbum(outgoingSong, incomingSong)
@@ -171,6 +198,7 @@ object AutoMixController {
                                     plan = decision,
                                     nextSongId = incomingSong.id,
                                     nextTitle = incomingSong.title,
+                                    rendered = null,
                                 )
                             Log.d(
                                 TAG,
@@ -178,10 +206,44 @@ object AutoMixController {
                                     "cueOut=${decision.cueOutMs}ms cueIn=${decision.cueInMs}ms len=${decision.overlapMs}ms " +
                                     "ratio=${"%.3f".format(decision.tempoRatio)} bpm=${decision.bpm} key=${decision.keyPair}",
                             )
+
+                            // Рендерим сэмпл-точный стерео-стык в фоне на точной частоте живого ExoPlayer
+                            val targetSr = targetSampleRateProvider().takeIf { it in 22_050..96_000 } ?: 48_000
+                            val rendered =
+                                renderTransitionOffline(
+                                    plan = decision,
+                                    outgoingSong = outgoingSong,
+                                    outgoingResource = outgoingResource,
+                                    outgoingDurationMs = outMeta.durationMs,
+                                    incomingSong = incomingSong,
+                                    incomingResource = incomingResource,
+                                    incomingDurationMs = inMeta.durationMs,
+                                    targetSampleRate = targetSr,
+                                    isCancelled = { activePairKey != pairKey || !isEnabled },
+                                )
+                            if (rendered != null && activePairKey == pairKey && isEnabled) {
+                                activeRendered = rendered
+                                if (_phase.value is AutoMixPhase.Armed) {
+                                    _phase.value =
+                                        AutoMixPhase.Armed(
+                                            plan = decision,
+                                            nextSongId = incomingSong.id,
+                                            nextTitle = incomingSong.title,
+                                            rendered = rendered,
+                                        )
+                                }
+                                Log.d(
+                                    TAG,
+                                    "Rendered sample-accurate splice (${rendered.sampleRate}Hz, ${rendered.totalFrames} frames, " +
+                                        "nextStartMs=${rendered.nextStartMs}) for '${outgoingSong.title}' -> '${incomingSong.title}'",
+                                )
+                                onRenderedReady?.invoke(playbackInstanceId, incomingSong.id, rendered)
+                            }
                         }
 
                         is AutoMixBypass -> {
                             activePlan = null
+                            activeRendered = null
                             _phase.value = AutoMixPhase.Idle
                             Log.d(TAG, "Bypass AutoMix (${decision.reason})")
                         }
@@ -192,10 +254,94 @@ object AutoMixController {
                     Log.w(TAG, "Failed to plan AutoMix: ${e.message}")
                     if (activePairKey == pairKey) {
                         activePlan = null
+                        activeRendered = null
                         _phase.value = AutoMixPhase.Idle
                     }
                 }
             }
+    }
+
+    private suspend fun renderTransitionOffline(
+        plan: AutoMixPlan,
+        outgoingSong: SongItem,
+        outgoingResource: PlaybackResource?,
+        outgoingDurationMs: Long,
+        incomingSong: SongItem,
+        incomingResource: PlaybackResource?,
+        incomingDurationMs: Long,
+        targetSampleRate: Int,
+        isCancelled: () -> Boolean,
+    ): RenderedAutoMixTransition? =
+        withTimeoutOrNull(RENDER_TIMEOUT_MS) {
+            withContext(Dispatchers.IO) {
+                val outSpec = buildSourceSpec(outgoingSong.id, outgoingResource) ?: return@withContext null
+                val inSpec = buildSourceSpec(incomingSong.id, incomingResource) ?: return@withContext null
+                val tempDir = AutoMixAnalyzerService.workDirectory
+
+                // Декодируем оба стерео-окна параллельно с запасом под 2с WSOLA release + handoff pad
+                val outStartMs = (plan.cueOutMs - 400L).coerceAtLeast(0L)
+                val outWinMs = (plan.overlapMs + 4_000L).coerceIn(5_000L, 26_000L)
+                val inStartMs = (plan.cueInMs - 400L).coerceAtLeast(0L)
+                val inWinMs = ((plan.overlapMs * plan.tempoRatio).toLong() + 5_000L).coerceIn(6_000L, 28_000L)
+
+                val (outWin, inWin) =
+                    coroutineScope {
+                        val a =
+                            async {
+                                AutoMixPcmDecoder.decodeStereoWindow(
+                                    source = outSpec,
+                                    startMs = outStartMs,
+                                    windowMs = outWinMs,
+                                    targetSampleRate = targetSampleRate,
+                                    knownDurationMs = outgoingDurationMs,
+                                    tempDir = tempDir,
+                                    isCancelled = isCancelled,
+                                )
+                            }
+                        val b =
+                            async {
+                                AutoMixPcmDecoder.decodeStereoWindow(
+                                    source = inSpec,
+                                    startMs = inStartMs,
+                                    windowMs = inWinMs,
+                                    targetSampleRate = targetSampleRate,
+                                    knownDurationMs = incomingDurationMs,
+                                    tempDir = tempDir,
+                                    isCancelled = isCancelled,
+                                )
+                            }
+                        a.await() to b.await()
+                    }
+                if (outWin == null || inWin == null || isCancelled()) return@withContext null
+
+                withContext(Dispatchers.Default) {
+                    AutoMixOfflineRenderer.render(
+                        plan = plan,
+                        outgoing = outWin,
+                        incoming = inWin,
+                        outgoingDurationMs = outgoingDurationMs,
+                        isCancelled = isCancelled,
+                    )
+                }
+            }
+        }
+
+    private fun buildSourceSpec(
+        songId: String,
+        resource: PlaybackResource?,
+    ): AutoMixPcmDecoder.SourceSpec? {
+        val local = CustomMediaCacheManager.findLocalAudioFile(songId)?.first
+        if (local != null && local.isFile) {
+            return AutoMixPcmDecoder.SourceSpec(urlOrPath = local.absolutePath)
+        }
+        if (resource != null && resource.url.isNotBlank() && !resource.isSabr) {
+            return AutoMixPcmDecoder.SourceSpec(
+                urlOrPath = resource.url,
+                headers = resource.headers,
+                mimeType = resource.mimeType,
+            )
+        }
+        return null
     }
 
     fun markMixing(
@@ -218,6 +364,7 @@ object AutoMixController {
         prepareJob = null
         activePairKey = null
         activePlan = null
+        activeRendered = null
         activeExpectedInstanceId = 0L
         _phase.value = AutoMixPhase.Idle
     }

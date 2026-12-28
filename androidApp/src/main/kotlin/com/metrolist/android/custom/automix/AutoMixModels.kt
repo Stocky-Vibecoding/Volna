@@ -213,6 +213,7 @@ enum class AutoMixTechnique(
 ) {
     BASS_SWAP("Бас-свап эквалайзером"),
     FILTER_SWEEP("Фильтр-микс"),
+    REVERB_WASH_DROP("Реверб-дроп"),
     ECHO_OUT("Эхо-сброс"),
     VINYL_BRAKE("Тормоз винила"),
     SMOOTH_FADE("Плавное сведение"),
@@ -263,6 +264,29 @@ data class AutoMixPlan(
 }
 
 /**
+ * Предварительно отрендеренный сэмпл-точный DJ-стык (interleaved S16LE stereo PCM на частоте живого `ExoPlayer`).
+ * Вклеивается в один поток уходящего трека на кадрах `[startFrame, endFrame)`, после чего плеер бесшовно
+ * продолжает входящий трек с позиции `nextStartMs`.
+ */
+@Suppress("ArrayInDataClass")
+data class RenderedAutoMixTransition(
+    val sampleRate: Int,
+    val startFrame: Long,
+    val fadeEndFrame: Long,
+    val endFrame: Long,
+    val pcm: ByteArray,
+    val fadeStartMs: Long,
+    val fadeEndMs: Long,
+    val nextStartMs: Long,
+    /** Оригинальный стерео-PCM входящего трека вокруг `nextStartMs` (±40 мс) для бесшовного стыка пакетов. */
+    val resumePcm: FloatArray,
+    val plan: AutoMixPlan,
+) {
+    val totalFrames: Long get() = (endFrame - startFrame).coerceAtLeast(0L)
+    val endOutMs: Long get() = (endFrame * 1_000L) / sampleRate.coerceAtLeast(1)
+}
+
+/**
  * Состояние автомикса для UI-капсулы плеера (Этап 3).
  */
 sealed interface AutoMixPhase {
@@ -277,6 +301,7 @@ sealed interface AutoMixPhase {
         val plan: AutoMixPlan,
         val nextSongId: String,
         val nextTitle: String,
+        val rendered: RenderedAutoMixTransition? = null,
     ) : AutoMixPhase
 
     data class Mixing(

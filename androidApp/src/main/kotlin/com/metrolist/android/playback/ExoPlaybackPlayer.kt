@@ -51,6 +51,8 @@ import com.metrolist.android.BuildConfig
 import com.metrolist.android.custom.CustomMediaCacheManager
 import com.metrolist.android.custom.HybridStreamResolver
 import com.metrolist.android.custom.automix.AutoMixEqAudioProcessor
+import com.metrolist.android.custom.automix.AutoMixSpliceAudioProcessor
+import com.metrolist.android.custom.automix.RenderedAutoMixTransition
 import com.metrolist.innertubex.sabr.ExperimentalSabrApi
 import com.metrolist.innertubex.sabr.SabrVideoStream
 import com.metrolist.innertubex.sabr.findSabrProtocolException
@@ -400,6 +402,7 @@ class ExoPlaybackPlayer(
     private val silenceSupport = mutableMapOf<ExoPlayer, SilenceSkippingSupport>()
     private val normalizationProcessors = WeakHashMap<ExoPlayer, NormalizationAudioProcessor>()
     private val autoMixEqProcessors = WeakHashMap<ExoPlayer, AutoMixEqAudioProcessor>()
+    private val autoMixSpliceProcessors = WeakHashMap<ExoPlayer, AutoMixSpliceAudioProcessor>()
     private var speedGlideJob: Job? = null
     private val audioTrackConfigurations = WeakHashMap<ExoPlayer, AudioTrackConfig>()
     private val playerInstanceIds = WeakHashMap<Player, Long>()
@@ -427,6 +430,7 @@ class ExoPlaybackPlayer(
         audioSessionId: Int = sharedAudioSessionId,
     ): ExoPlayer {
         val normalization = NormalizationAudioProcessor { it.normalizationGain() }
+        val autoMixSplice = AutoMixSpliceAudioProcessor()
         val autoMixEq = AutoMixEqAudioProcessor()
         lateinit var createdPlayer: ExoPlayer
         var routeObserved = false
@@ -434,7 +438,9 @@ class ExoPlaybackPlayer(
             SilenceSkippingSupport(
                 context,
                 normalization,
+                preProcessors = listOf(autoMixSplice),
                 postProcessors = listOf(autoMixEq),
+                bypassEdgeTrimWhen = { autoMixSplice.isArmedOrSplicing },
                 onAudioOutputEvent = { event, details ->
                     scope.launch {
                         recordPlaybackState(
@@ -472,6 +478,7 @@ class ExoPlaybackPlayer(
                 setAudioSessionId(audioSessionId)
                 setHandleAudioBecomingNoisy(true)
                 normalizationProcessors[this] = normalization
+                autoMixSpliceProcessors[this] = autoMixSplice
                 autoMixEqProcessors[this] = autoMixEq
                 silenceSupport[this] = silence
                 silence.attach(this)
@@ -2286,6 +2293,7 @@ class ExoPlaybackPlayer(
         val normalizationGain = normalizationProcessors[player]?.normalizationGain
         val canOffload =
             !SmartLoudnessController.isEnabled &&
+                autoMixSpliceProcessors[player]?.isArmedOrSplicing != true &&
                 player === exo && normalizationGain != null &&
                 (nextPlaylistIndex == C.INDEX_UNSET || nextResource.normalizationGain() == 1f) &&
                 AudioOffloadEligibility(
@@ -2445,8 +2453,10 @@ class ExoPlaybackPlayer(
 
     override fun resetAutoMixEq() {
         autoMixEqProcessors[exo]?.resetToOpen()
+        autoMixSpliceProcessors[exo]?.disarm()
         nextPlayer?.let { candidate ->
             autoMixEqProcessors[candidate]?.resetToOpen()
+            autoMixSpliceProcessors[candidate]?.disarm()
         }
         // Возвращаем скорость основной деки к пользовательской, если был VINYL_BRAKE
         val userSpeed = _playbackSpeed.value
@@ -2454,6 +2464,26 @@ class ExoPlaybackPlayer(
             setPlaybackParameters(exo, PlaybackParameters(userSpeed, _playbackPitch.value))
         }
     }
+
+    override fun currentAudioSampleRate(): Int =
+        autoMixSpliceProcessors[exo]?.activeSampleRate?.takeIf { it > 0 }
+            ?: exo.audioFormat?.sampleRate?.takeIf { it > 0 }
+            ?: 48_000
+
+    override fun armAutoMixSplice(transition: RenderedAutoMixTransition): Boolean =
+        autoMixSpliceProcessors[exo]?.arm(transition) == true
+
+    override fun disarmAutoMixSplice() {
+        autoMixSpliceProcessors[exo]?.disarm()
+    }
+
+    override fun isAutoMixSpliceArmed(): Boolean = autoMixSpliceProcessors[exo]?.isArmedOrSplicing == true
+
+    override fun isAutoMixSpliceStarted(): Boolean = autoMixSpliceProcessors[exo]?.spliceStarted == true
+
+    override fun isAutoMixSpliceFinished(): Boolean = autoMixSpliceProcessors[exo]?.spliceFinished == true
+
+    override fun autoMixSpliceFrame(): Long = autoMixSpliceProcessors[exo]?.currentFrame ?: 0L
 
     override fun currentDeckRmsPower(): Pair<Double, Double> {
         val outPow = autoMixEqProcessors[exo]?.currentRmsPower ?: 0.0
@@ -2620,7 +2650,11 @@ class ExoPlaybackPlayer(
         if (!preserveTransitionGain) transitionGain = 1f
         nextTransitionGain = 0f
         autoMixEqProcessors[exo]?.resetToOpen()
-        candidate?.let { autoMixEqProcessors[it]?.resetToOpen() }
+        autoMixSpliceProcessors[exo]?.disarm()
+        candidate?.let {
+            autoMixEqProcessors[it]?.resetToOpen()
+            autoMixSpliceProcessors[it]?.disarm()
+        }
         if (isPlayingPreload) restoreCurrentPlaylistItem(restorePositionMs)
         applyPlaybackGains()
     }
@@ -2700,6 +2734,7 @@ class ExoPlaybackPlayer(
         speedGlideJob = null
         smoothFadeGain = 1f
         autoMixEqProcessors[previous]?.resetToOpen()
+        autoMixSpliceProcessors[previous]?.disarm()
         if (usesPlaylist) {
             if (candidate.currentMediaItemIndex != playlistIndex) candidate.seekTo(playlistIndex, 0L)
         } else {

@@ -130,6 +130,20 @@ interface AndroidPlaybackPlayer {
 
     fun resetAutoMixEq() {}
 
+    fun currentAudioSampleRate(): Int = 0
+
+    fun armAutoMixSplice(transition: com.metrolist.android.custom.automix.RenderedAutoMixTransition): Boolean = false
+
+    fun disarmAutoMixSplice() {}
+
+    fun isAutoMixSpliceArmed(): Boolean = false
+
+    fun isAutoMixSpliceStarted(): Boolean = false
+
+    fun isAutoMixSpliceFinished(): Boolean = false
+
+    fun autoMixSpliceFrame(): Long = 0L
+
     fun currentDeckRmsPower(): Pair<Double, Double> = 0.0 to 0.0
 
     fun hasSeparateNextDeck(): Boolean = false
