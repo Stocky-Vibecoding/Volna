@@ -2168,15 +2168,6 @@ fun PlayerScreen(
                                                         modifier = Modifier.fillMaxWidth(),
                                                         buttonHeight = primaryControlSize,
                                                         playPauseFocusRequester = playPauseFocusRequester,
-                                                        mixProgress =
-                                                            if (
-                                                                CustomAutoMixBridge.enabled &&
-                                                                CustomAutoMixBridge.phaseKind == CustomAutoMixBridge.PHASE_MIXING
-                                                            ) {
-                                                                CustomAutoMixBridge.mixProgress
-                                                            } else {
-                                                                0f
-                                                            },
                                                     )
                                                 }
                                             }

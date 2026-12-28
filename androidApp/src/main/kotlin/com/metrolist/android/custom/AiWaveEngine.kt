@@ -23,7 +23,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
@@ -936,7 +938,12 @@ class AiWaveEngine(
                 val cfg = configStore.current
                 val targetCount = count.coerceIn(MIN_WAVE_BATCH_SIZE, MAX_WAVE_BATCH_SIZE)
                 if (!PlaybackNetworkStateStore.current.connected) {
-                    val offlineSongs = buildOfflineWaveSongs(excludeIds = excludeIds, limit = targetCount)
+                    val offlineSongs =
+                        orderSongsForDjAutoMixIfNeeded(
+                            songs = buildOfflineWaveSongs(excludeIds = excludeIds, limit = targetCount),
+                            cfg = cfg,
+                            anchorSong = seedSong,
+                        )
                     if (offlineSongs.isNotEmpty()) {
                         if (!backgroundLabel) {
                             MascotEventPhrases.emit(MascotEventType.OFFLINE_WAVE_FALLBACK)
@@ -1022,7 +1029,12 @@ class AiWaveEngine(
                             }
                         }
                     }
-                    val externalSongs = externalResult.getOrNull().orEmpty()
+                    val externalSongs =
+                        orderSongsForDjAutoMixIfNeeded(
+                            songs = externalResult.getOrNull().orEmpty(),
+                            cfg = cfg,
+                            anchorSong = seedSong,
+                        )
                     if (externalSongs.isNotEmpty()) {
                         if (pivotVibe) {
                             markAutoPivotTriggered(emitAutoEvent = !isManualPivot)
@@ -1073,14 +1085,25 @@ class AiWaveEngine(
                                     )
                                 }.orEmpty()
                             if (guestSongs.isNotEmpty()) {
+                                val orderedGuest =
+                                    orderSongsForDjAutoMixIfNeeded(
+                                        songs = guestSongs,
+                                        cfg = cfg,
+                                        anchorSong = seedSong,
+                                    )
                                 if (!backgroundLabel && isGuestNoAccounts) {
                                     _statusText.value = "Гостевая волна без входа"
                                 }
-                                return@withLock Result.success(guestSongs)
+                                return@withLock Result.success(orderedGuest)
                             }
                         }
                         if (!isAuthOrConfigError) {
-                            val offlineSongs = buildOfflineWaveSongs(excludeIds = excludeIds, limit = targetCount)
+                            val offlineSongs =
+                                orderSongsForDjAutoMixIfNeeded(
+                                    songs = buildOfflineWaveSongs(excludeIds = excludeIds, limit = targetCount),
+                                    cfg = cfg,
+                                    anchorSong = seedSong,
+                                )
                             if (offlineSongs.isNotEmpty()) {
                                 if (!backgroundLabel) {
                                     MascotEventPhrases.emit(MascotEventType.OFFLINE_WAVE_FALLBACK)
@@ -1477,6 +1500,13 @@ class AiWaveEngine(
                     return@withLock Result.failure(err)
                 }
 
+                val orderedFinalSongs =
+                    orderSongsForDjAutoMixIfNeeded(
+                        songs = finalSongs,
+                        cfg = cfg,
+                        anchorSong = seedSong,
+                    )
+
                 if (pivotVibe) {
                     markAutoPivotTriggered(emitAutoEvent = !isManualPivot)
                 } else if (softNudge) {
@@ -1486,7 +1516,7 @@ class AiWaveEngine(
 
                 if (seedSong == null && !usedOfflineFallback) {
                     val savedWave =
-                        finalSongs.map { song ->
+                        orderedFinalSongs.map { song ->
                             LikedTrackBackup(
                                 id = song.id,
                                 artist = song.artists.joinToString(", ") { it.name }.trim(),
@@ -1499,12 +1529,12 @@ class AiWaveEngine(
 
                 if (!usedOfflineFallback && PlaybackNetworkStateStore.current.connected) {
                     CustomMediaCacheManager.preloadUpcomingTracks(
-                        songs = finalSongs,
+                        songs = orderedFinalSongs,
                         vibeTag = currentVibeTag(cfg),
                     )
                 }
 
-                Result.success(finalSongs)
+                Result.success(orderedFinalSongs)
             } finally {
                 if (showUiProgress && !keepErrorStatus) {
                     _statusText.value = null
@@ -2761,11 +2791,23 @@ class AiWaveEngine(
                     }.map(::withFallbackCover)
 
             val diversified = diversifyWaveSongs(songs = cleanSongs, cfg = cfg)
+            val bpmById =
+                if (cfg.autoMixEnabled && diversified.size > 2) {
+                    resolveBatchBpmsForDjQueue(diversified)
+                } else {
+                    emptyMap()
+                }
             val smoothed =
                 WaveTasteModel.smoothSequenceByEnergyAndArtist(
                     items = diversified,
                     artistKeyOf = { it.primaryArtistKey() },
-                    bpmOf = { com.metrolist.android.custom.automix.AutoMixAnalyzerService.getSignature(it.id)?.primaryBpm?.toDouble() },
+                    bpmOf = {
+                        com.metrolist.android.custom.automix.AutoMixAnalyzerService
+                            .getSignature(it.id)
+                            ?.primaryBpm
+                            ?.toDouble()
+                            ?: bpmById[it.id]
+                    },
                     keyOf = { com.metrolist.android.custom.automix.AutoMixAnalyzerService.getSignature(it.id)?.primaryKey },
                     djAutoMixMode = cfg.autoMixEnabled,
                 )
@@ -3251,6 +3293,106 @@ class AiWaveEngine(
         return diversifyWaveCandidates(candidates = candidates, cfg = cfg, strictEra = WaveEra.ANY)
     }
 
+    /**
+     * Быстро подтягивает BPM для пачки кандидатов DJ-очереди:
+     * сначала из локального кэша `AutoMixAnalyzerService`, затем параллельно (до 4 запросов, бюджет 2.8 с) через `DeezerReferenceClient`.
+     */
+    private suspend fun resolveBatchBpmsForDjQueue(
+        songs: List<SongItem>,
+    ): Map<String, Double> {
+        if (songs.isEmpty()) return emptyMap()
+        val result = ConcurrentHashMap<String, Double>()
+        val needNetwork = ArrayList<SongItem>()
+        for (song in songs) {
+            val cachedBpm =
+                com.metrolist.android.custom.automix.AutoMixAnalyzerService
+                    .getSignature(song.id)
+                    ?.primaryBpm
+                    ?.toDouble()
+            if (cachedBpm != null && cachedBpm > 40.0) {
+                result[song.id] = cachedBpm
+            } else {
+                needNetwork.add(song)
+            }
+        }
+        if (needNetwork.isEmpty() ||
+            !PlaybackNetworkStateStore.current.connected ||
+            CustomHttp.isForeignNetworkDegraded()
+        ) {
+            return result
+        }
+        val semaphore = Semaphore(4)
+        withTimeoutOrNull(2_800L) {
+            coroutineScope {
+                needNetwork
+                    .take(16)
+                    .map { song ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                val artist = song.artists.joinToString(", ") { it.name }.trim()
+                                val bpm =
+                                    runCatching {
+                                        deezerClient.lookupBpmForTrack(
+                                            artist = artist,
+                                            title = song.title,
+                                            fallbackDurationSec = song.duration,
+                                        )
+                                    }.getOrNull()
+                                if (bpm != null && bpm > 40.0) {
+                                    result[song.id] = bpm
+                                }
+                            }
+                        }
+                    }.awaitAll()
+            }
+        }
+        return result
+    }
+
+    /**
+     * Упорядочивает пачку треков волны в плавную DJ-цепочку по BPM (±6–10%, включая х2/÷2) и колесу Камелота,
+     * когда включён режим `autoMixEnabled`. Если передан `anchorSong`, первый трек пачки подбирается к нему в темп.
+     */
+    private suspend fun orderSongsForDjAutoMixIfNeeded(
+        songs: List<SongItem>,
+        cfg: CustomAppConfig,
+        anchorSong: SongItem? = null,
+    ): List<SongItem> {
+        if (!cfg.autoMixEnabled || songs.size <= 2) return songs
+        val lookupPool = if (anchorSong != null) listOf(anchorSong) + songs else songs
+        val bpmById = resolveBatchBpmsForDjQueue(lookupPool)
+        val bpmOf: (SongItem) -> Double? = { song ->
+            com.metrolist.android.custom.automix.AutoMixAnalyzerService
+                .getSignature(song.id)
+                ?.primaryBpm
+                ?.toDouble()
+                ?: bpmById[song.id]
+        }
+        val keyOf: (SongItem) -> com.metrolist.android.custom.automix.CamelotKey? = { song ->
+            com.metrolist.android.custom.automix.AutoMixAnalyzerService
+                .getSignature(song.id)
+                ?.primaryKey
+        }
+        if (anchorSong != null && songs.none { it.id == anchorSong.id }) {
+            val anchored =
+                WaveTasteModel.smoothSequenceByEnergyAndArtist(
+                    items = listOf(anchorSong) + songs,
+                    artistKeyOf = { it.primaryArtistKey() },
+                    bpmOf = bpmOf,
+                    keyOf = keyOf,
+                    djAutoMixMode = true,
+                )
+            return anchored.drop(1)
+        }
+        return WaveTasteModel.smoothSequenceByEnergyAndArtist(
+            items = songs,
+            artistKeyOf = { it.primaryArtistKey() },
+            bpmOf = bpmOf,
+            keyOf = keyOf,
+            djAutoMixMode = true,
+        )
+    }
+
     private fun youtubeFallbackThumbnail(videoId: String): String? {
         if (videoId.length != 11) return null
         if (videoId.startsWith("ym_") || videoId.startsWith("vk_") || videoId.startsWith("dz_") || videoId.startsWith("local_")) return null
@@ -3526,7 +3668,8 @@ class AiWaveEngine(
         respectPlayedCooldown: Boolean = false,
     ): Boolean {
         val artist = song.artists.joinToString(", ") { it.name }.trim()
-        return !LocalCensorshipAdvisor.isAiSlopTrack(artist, song.title) &&
+        return !WaveQualityValidator.isLongAlbumOrMix(song.title, song.duration) &&
+            !LocalCensorshipAdvisor.isAiSlopTrack(artist, song.title) &&
             !configStore.isTrackDisliked(artist, song.title) &&
             !configStore.isArtistSuppressed(artist) &&
             (!respectSessionSkips || !isSessionSkipped(artist, song.title)) &&
@@ -3539,7 +3682,8 @@ class AiWaveEngine(
         respectPlayedCooldown: Boolean = true,
     ): List<AiTrackSuggestion> =
         suggestions.filter { item ->
-            !LocalCensorshipAdvisor.isAiSlopTrack(item.artist, item.title) &&
+            !WaveQualityValidator.isLongAlbumOrMix(item.title, null) &&
+                !LocalCensorshipAdvisor.isAiSlopTrack(item.artist, item.title) &&
                 !configStore.isTrackDisliked(item.artist, item.title) &&
                 !configStore.isArtistSuppressed(item.artist) &&
                 (!respectSessionSkips || !isSessionSkipped(item.artist, item.title)) &&

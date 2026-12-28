@@ -16,15 +16,20 @@ data class AutoMixFrameState(
     val outgoingTreble: Float,
     val incomingBass: Float,
     val incomingTreble: Float,
+    val outgoingEchoActive: Boolean = false,
+    val outgoingDryCut: Boolean = false,
+    /** Множитель скорости уходящей деки (для `VINYL_BRAKE` плавно тормозит 1.0 → 0.50). */
+    val outgoingSpeedFactor: Float = 1f,
 )
 
 /**
- * Кривые громкости и 2-полосного DJ EQ (Bass-Swap / Filter-Sweep / Smooth Fade)
- * с ограничением суммарного пика, чтобы два трека не клипповали на середине сведения.
+ * Кривые громкости, DJ EQ и эффектов (`BASS_SWAP`, `FILTER_SWEEP`, `ECHO_OUT`, `VINYL_BRAKE`, `SMOOTH_FADE`).
  */
 object AutoMixCurves {
     private const val MAX_SUM_SMOOTH = 1.22f
     private const val MAX_SUM_BASS_SWAP = 1.38f
+    const val ECHO_CUT_PROGRESS = 0.28f
+    const val BRAKE_DROP_PROGRESS = 0.56f
 
     fun evaluate(
         progress: Float,
@@ -36,74 +41,127 @@ object AutoMixCurves {
         val swapCenter = bassSwapPoint.coerceIn(0.25f, 0.75f)
         val halfW = bassSwapHalfWidth.coerceIn(0.03f, 0.2f)
 
-        val (rawOut, rawIn, outBass, outTreble, inBass, inTreble) =
-            when (technique) {
-                AutoMixTechnique.BASS_SWAP -> {
-                    val outG = if (t < swapCenter) 1f else cos(((t - swapCenter) / (1f - swapCenter)) * (PI / 2.0)).toFloat()
-                    val inG = if (t < swapCenter) sin((t / swapCenter) * (PI / 2.0)).toFloat() else 1f
-                    val swap = smoothStep((t - (swapCenter - halfW)) / (2f * halfW))
-                    // До точки swap бас держит уходящий трек, новый заходит без низа (0.0); в точке swap бас меняется местами
-                    SixValues(
-                        a = outG,
-                        b = inG,
-                        c = 1f - swap,
-                        d = 1f,
-                        e = swap,
-                        f = 1f,
-                    )
-                }
-
-                AutoMixTechnique.FILTER_SWEEP -> {
-                    val outG = cos(t * (PI / 2.0)).toFloat()
-                    val inG = sin(t * (PI / 2.0)).toFloat()
-                    val swap = smoothStep((t - (swapCenter - halfW)) / (2f * halfW))
-                    // Клубный резонансный LPF-свип на уходящем + плавное раскрытие и передача баса на входящий
-                    val outTr = (1f - 0.92f * smoothStep(t)).coerceIn(0.08f, 1f)
-                    val inTr = (0.14f + 0.86f * smoothStep(t)).coerceIn(0.14f, 1f)
-                    SixValues(
-                        a = outG,
-                        b = inG,
-                        c = 1f - swap,
-                        d = outTr,
-                        e = swap,
-                        f = inTr,
-                    )
-                }
-
-                AutoMixTechnique.SMOOTH_FADE -> {
-                    val outG = cos(t * (PI / 2.0)).toFloat()
-                    val inG = sin(t * (PI / 2.0)).toFloat()
-                    SixValues(a = outG, b = inG, c = 1f, d = 1f, e = 1f, f = 1f)
-                }
+        return when (technique) {
+            AutoMixTechnique.BASS_SWAP -> {
+                // DJ-плато: уходящий держит уровень до точки свапа, новый заходит без баса; на доле меняемся басом
+                val outG = if (t < swapCenter) 1f else cos(((t - swapCenter) / (1f - swapCenter)) * (PI / 2.0)).toFloat()
+                val inG = if (t < swapCenter) sin((t / swapCenter) * (PI / 2.0)).toFloat() else 1f
+                val swap = smoothStep((t - (swapCenter - halfW)) / (2f * halfW))
+                val (gOut, gIn) = capSum(outG, inG, MAX_SUM_BASS_SWAP)
+                AutoMixFrameState(
+                    outgoingGain = gOut,
+                    incomingGain = gIn,
+                    outgoingBass = (1f - swap).coerceIn(0f, 1f),
+                    outgoingTreble = 1f,
+                    incomingBass = swap.coerceIn(0f, 1f),
+                    incomingTreble = 1f,
+                )
             }
 
-        val cap = if (technique == AutoMixTechnique.SMOOTH_FADE) MAX_SUM_SMOOTH else MAX_SUM_BASS_SWAP
-        val sum = rawOut + rawIn
-        val trim = if (sum > cap && sum > 0f) cap / sum else 1f
+            AutoMixTechnique.FILTER_SWEEP -> {
+                val outG = cos(t * (PI / 2.0)).toFloat()
+                val inG = sin(t * (PI / 2.0)).toFloat()
+                val swap = smoothStep((t - (swapCenter - halfW)) / (2f * halfW))
+                val outTr = (1f - 0.92f * smoothStep(t)).coerceIn(0.08f, 1f)
+                val inTr = (0.14f + 0.86f * smoothStep(t)).coerceIn(0.14f, 1f)
+                val (gOut, gIn) = capSum(outG, inG, MAX_SUM_BASS_SWAP)
+                AutoMixFrameState(
+                    outgoingGain = gOut,
+                    incomingGain = gIn,
+                    outgoingBass = (1f - swap).coerceIn(0f, 1f),
+                    outgoingTreble = outTr,
+                    incomingBass = swap.coerceIn(0f, 1f),
+                    incomingTreble = inTr,
+                )
+            }
 
-        return AutoMixFrameState(
-            outgoingGain = (rawOut * trim).coerceIn(0f, 1f),
-            incomingGain = (rawIn * trim).coerceIn(0f, 1f),
-            outgoingBass = outBass.coerceIn(0f, 1f),
-            outgoingTreble = outTreble.coerceIn(0f, 1f),
-            incomingBass = inBass.coerceIn(0f, 1f),
-            incomingTreble = inTreble.coerceIn(0f, 1f),
-        )
+            AutoMixTechnique.ECHO_OUT -> {
+                // 0..0.28: преролл, заряжаем стерео-дилей последним тактом уходящего трека;
+                // 0.28..1.0: жёсткий dry-cut уходящего (звучит только затухающее ритм-эхо!) + чистый вход нового трека!
+                val afterCut = t >= ECHO_CUT_PROGRESS
+                val outGain =
+                    when {
+                        !afterCut -> 1f
+                        t < 0.84f -> 1f // даём эху звучать чисто и громко
+                        else -> (1f - smoothStep((t - 0.84f) / 0.16f)).coerceIn(0f, 1f)
+                    }
+                val inGain =
+                    if (!afterCut) {
+                        0f
+                    } else {
+                        smoothStep((t - ECHO_CUT_PROGRESS) / 0.04f).coerceIn(0f, 1f)
+                    }
+                AutoMixFrameState(
+                    outgoingGain = outGain,
+                    incomingGain = inGain,
+                    outgoingBass = if (afterCut) 0.15f else 1f, // лёгкий срез саб-баса на эхо-хвосте, чтобы не мутить новый трек
+                    outgoingTreble = 1f,
+                    incomingBass = 1f,
+                    incomingTreble = 1f,
+                    outgoingEchoActive = true,
+                    outgoingDryCut = afterCut,
+                )
+            }
+
+            AutoMixTechnique.VINYL_BRAKE -> {
+                // 0..0.56: уходящий тормозит по скорости (1.0 -> 0.50) + закрывает LPF и затихает;
+                // 0.56..1.0: на остановке чисто врывается новый трек!
+                val brakeFrac = (t / BRAKE_DROP_PROGRESS).coerceIn(0f, 1f)
+                val speedFactor = (1f - 0.50f * (brakeFrac * brakeFrac)).coerceIn(0.50f, 1f)
+                val outGain =
+                    if (t < BRAKE_DROP_PROGRESS - 0.08f) {
+                        1f
+                    } else {
+                        (1f - smoothStep((t - (BRAKE_DROP_PROGRESS - 0.08f)) / 0.10f)).coerceIn(0f, 1f)
+                    }
+                val outTreble = (1f - 0.90f * smoothStep(brakeFrac)).coerceIn(0.10f, 1f)
+                val inGain =
+                    if (t < BRAKE_DROP_PROGRESS) {
+                        0f
+                    } else {
+                        smoothStep((t - BRAKE_DROP_PROGRESS) / 0.06f).coerceIn(0f, 1f)
+                    }
+                AutoMixFrameState(
+                    outgoingGain = outGain,
+                    incomingGain = inGain,
+                    outgoingBass = 1f,
+                    outgoingTreble = outTreble,
+                    incomingBass = 1f,
+                    incomingTreble = 1f,
+                    outgoingSpeedFactor = speedFactor,
+                )
+            }
+
+            AutoMixTechnique.SMOOTH_FADE -> {
+                val outG = cos(t * (PI / 2.0)).toFloat()
+                val inG = sin(t * (PI / 2.0)).toFloat()
+                val (gOut, gIn) = capSum(outG, inG, MAX_SUM_SMOOTH)
+                AutoMixFrameState(
+                    outgoingGain = gOut,
+                    incomingGain = gIn,
+                    outgoingBass = 1f,
+                    outgoingTreble = 1f,
+                    incomingBass = 1f,
+                    incomingTreble = 1f,
+                )
+            }
+        }
+    }
+
+    private fun capSum(
+        outG: Float,
+        inG: Float,
+        cap: Float,
+    ): Pair<Float, Float> {
+        val sum = outG + inG
+        val trim = if (sum > cap && sum > 0f) cap / sum else 1f
+        return (outG * trim).coerceIn(0f, 1f) to (inG * trim).coerceIn(0f, 1f)
     }
 
     private fun smoothStep(x: Float): Float {
         val c = x.coerceIn(0f, 1f)
         return c * c * (3f - 2f * c)
     }
-
-    private data class SixValues(
-        val a: Float,
-        val b: Float,
-        val c: Float,
-        val d: Float,
-        val e: Float,
-        val f: Float,
-    )
 }
 
 /**

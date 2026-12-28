@@ -12,6 +12,7 @@ import com.metrolist.android.custom.automix.AutoMixLevelGuide
 import com.metrolist.android.custom.automix.AutoMixPhase
 import com.metrolist.android.custom.automix.AutoMixPhaseLock
 import com.metrolist.android.custom.automix.AutoMixPlan
+import com.metrolist.android.custom.automix.AutoMixTechnique
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.canSwitchToAudioTrack
 import com.metrolist.shared.model.isPodcast
@@ -757,6 +758,14 @@ internal class AndroidQueueTransitions(
                         0.08f
                     }
                 val initialFrame = AutoMixCurves.evaluate(0f, plan.technique, bassSwapFraction, swapHalfWidth)
+                val isDelayedEntry =
+                    plan.technique == AutoMixTechnique.ECHO_OUT || plan.technique == AutoMixTechnique.VINYL_BRAKE
+                val entryThreshold =
+                    when (plan.technique) {
+                        AutoMixTechnique.ECHO_OUT -> AutoMixCurves.ECHO_CUT_PROGRESS
+                        AutoMixTechnique.VINYL_BRAKE -> AutoMixCurves.BRAKE_DROP_PROGRESS
+                        else -> 0f
+                    }
 
                 player.setCrossfadeVolumes(100f, 0f)
                 player.setAutoMixEq(
@@ -765,6 +774,13 @@ internal class AndroidQueueTransitions(
                     incomingBass = initialFrame.incomingBass,
                     incomingTreble = initialFrame.incomingTreble,
                 )
+                if (plan.technique == AutoMixTechnique.ECHO_OUT) {
+                    player.setOutgoingEchoThrow(
+                        enabled = true,
+                        delayMs = plan.echoBeatMs.takeIf { it > 0L } ?: 440L,
+                        dryCut = false,
+                    )
+                }
                 if (plan.cueInMs > 0L) {
                     player.seekNextPlayback(plan.cueInMs)
                 }
@@ -772,42 +788,49 @@ internal class AndroidQueueTransitions(
                     player.setNextPlaybackSpeed(plan.tempoRatio)
                 }
 
-                if (!isPreloadedPlaybackModeCurrent() || !player.startNextPlayback()) {
-                    val advanceAfterAbort = crossfadeCompletionGuard.takeConsumedCompletion()
-                    crossfadeCompletionGuard.clear()
-                    AutoMixController.clear()
-                    player.resetAutoMixEq()
-                    cancelNextTrackPreload(resetAttempt = false)
-                    isCrossfading = false
-                    if (advanceAfterAbort) onAdvance()
-                    return@launch
-                }
-
-                val renderWaitStartedAt = SystemClock.elapsedRealtime()
-                while (
-                    isActive && isPreloadedPlaybackModeCurrent() && player.isPreloadedPlaybackActive(token) &&
-                    !player.isNextPlaybackRendering &&
-                    SystemClock.elapsedRealtime() - renderWaitStartedAt < NEXT_RENDER_WAIT_TIMEOUT_MS
-                ) {
-                    delay(CROSSFADE_UPDATE_INTERVAL_MS.milliseconds)
-                }
-                if (!isPreloadedPlaybackModeCurrent() || !player.isPreloadedPlaybackActive(token) || !player.isNextPlaybackRendering) {
-                    val advanceAfterAbort = crossfadeCompletionGuard.takeConsumedCompletion()
-                    crossfadeCompletionGuard.clear()
-                    AutoMixController.clear()
-                    player.resetAutoMixEq()
-                    cancelNextTrackPreload()
-                    isCrossfading = false
-                    crossfadeJob = null
-                    if (advanceAfterAbort) onAdvance()
-                    return@launch
+                var nextDeckStarted = false
+                if (!isDelayedEntry) {
+                    if (!isPreloadedPlaybackModeCurrent() || !player.startNextPlayback()) {
+                        val advanceAfterAbort = crossfadeCompletionGuard.takeConsumedCompletion()
+                        crossfadeCompletionGuard.clear()
+                        AutoMixController.clear()
+                        player.resetAutoMixEq()
+                        cancelNextTrackPreload(resetAttempt = false)
+                        isCrossfading = false
+                        if (advanceAfterAbort) onAdvance()
+                        return@launch
+                    }
+                    nextDeckStarted = true
+                    val renderWaitStartedAt = SystemClock.elapsedRealtime()
+                    while (
+                        isActive && isPreloadedPlaybackModeCurrent() && player.isPreloadedPlaybackActive(token) &&
+                        !player.isNextPlaybackRendering &&
+                        SystemClock.elapsedRealtime() - renderWaitStartedAt < NEXT_RENDER_WAIT_TIMEOUT_MS
+                    ) {
+                        delay(CROSSFADE_UPDATE_INTERVAL_MS.milliseconds)
+                    }
+                    if (!isPreloadedPlaybackModeCurrent() || !player.isPreloadedPlaybackActive(token) || !player.isNextPlaybackRendering) {
+                        val advanceAfterAbort = crossfadeCompletionGuard.takeConsumedCompletion()
+                        crossfadeCompletionGuard.clear()
+                        AutoMixController.clear()
+                        player.resetAutoMixEq()
+                        cancelNextTrackPreload()
+                        isCrossfading = false
+                        crossfadeJob = null
+                        if (advanceAfterAbort) onAdvance()
+                        return@launch
+                    }
                 }
 
                 val startPosMs = player.getRealtimePositionMs()
+                val startWallMs = SystemClock.elapsedRealtime()
+                val effectiveDurationMs = plan.overlapMs.coerceIn(1_800L, 24_000L)
                 val effectiveEndMs = maxOf(plan.endOutMs, startPosMs + 2_000L).coerceAtMost(player.duration.value.takeIf { it > 0L } ?: plan.endOutMs)
                 val phaseLock = AutoMixPhaseLock(plan)
                 val levelGuide = AutoMixLevelGuide()
                 var progress = if (crossfadeCompletionGuard.hasConsumedCompletion) 1f else 0f
+                var lastBrakeSpeed = 1f
+                val userSpeedBase = player.playbackSpeed.value
 
                 crossfadeController.start(
                     nextSong = nextSong,
@@ -838,18 +861,33 @@ internal class AndroidQueueTransitions(
 
                     val outPos = player.getRealtimePositionMs()
                     val inPos = player.nextPlaybackPositionMs
-                    progress =
-                        maxOf(
-                            progress,
+                    val computedProgress =
+                        if (isDelayedEntry) {
+                            val wallElapsed = (SystemClock.elapsedRealtime() - startWallMs).coerceAtLeast(0L)
+                            if (crossfadeCompletionGuard.hasConsumedCompletion) {
+                                1f
+                            } else {
+                                (wallElapsed.toFloat() / effectiveDurationMs.toFloat()).coerceIn(0f, 1f)
+                            }
+                        } else {
                             playbackCrossfadeProgress(
                                 startPosMs,
                                 effectiveEndMs,
                                 outPos,
                                 outgoingHasEnded = crossfadeCompletionGuard.hasConsumedCompletion,
-                            ),
-                        )
+                            )
+                        }
+                    progress = maxOf(progress, computedProgress)
 
-                    if (plan.beatLocked) {
+                    // Для ECHO_OUT и VINYL_BRAKE стартуем вторую деку ровно в момент среза/остановки!
+                    if (isDelayedEntry && !nextDeckStarted && progress >= entryThreshold) {
+                        nextDeckStarted = true
+                        if (!player.startNextPlayback()) {
+                            progress = 1f
+                        }
+                    }
+
+                    if (plan.beatLocked && nextDeckStarted) {
                         when (val lockAction = phaseLock.update(outPos, inPos, progress)) {
                             is AutoMixPhaseLock.Action.SeekIncoming -> player.seekNextPlayback(lockAction.targetMs)
                             is AutoMixPhaseLock.Action.SetIncomingSpeed -> player.setNextPlaybackSpeed(lockAction.speed)
@@ -858,8 +896,28 @@ internal class AndroidQueueTransitions(
                     }
 
                     val frame = AutoMixCurves.evaluate(progress, plan.technique, bassSwapFraction, swapHalfWidth)
-                    val (outPow, inPow) = player.currentDeckRmsPower()
-                    val levelTrim = levelGuide.correction(progress, frame.outgoingGain, frame.incomingGain, outPow, inPow)
+                    if (plan.technique == AutoMixTechnique.ECHO_OUT) {
+                        player.setOutgoingEchoThrow(
+                            enabled = frame.outgoingEchoActive,
+                            delayMs = plan.echoBeatMs.takeIf { it > 0L } ?: 440L,
+                            dryCut = frame.outgoingDryCut,
+                        )
+                    }
+                    if (plan.technique == AutoMixTechnique.VINYL_BRAKE) {
+                        val targetSpeed = (userSpeedBase * frame.outgoingSpeedFactor).coerceIn(0.45f, 1.15f)
+                        if (kotlin.math.abs(targetSpeed - lastBrakeSpeed) >= 0.015f) {
+                            lastBrakeSpeed = targetSpeed
+                            player.setOutgoingTransitionSpeed(targetSpeed)
+                        }
+                    }
+
+                    val levelTrim =
+                        if (isDelayedEntry) {
+                            1f
+                        } else {
+                            val (outPow, inPow) = player.currentDeckRmsPower()
+                            levelGuide.correction(progress, frame.outgoingGain, frame.incomingGain, outPow, inPow)
+                        }
                     val outVol = (frame.outgoingGain * levelTrim * 100f).coerceIn(0f, 100f)
                     val inVol = (frame.incomingGain * levelTrim * 100f).coerceIn(0f, 100f)
 
@@ -877,6 +935,12 @@ internal class AndroidQueueTransitions(
                         durationMs = player.nextPlaybackDurationMs,
                     )
                     progress < 1f
+                }
+
+                // Если трек успел завершиться раньше порога старта для delayed entry — запускаем вторую деку перед swap
+                if (isDelayedEntry && !nextDeckStarted && player.isPreloadedPlaybackActive(token)) {
+                    player.setCrossfadeVolumes(0f, 100f)
+                    player.startNextPlayback()
                 }
 
                 crossfadeController.complete()

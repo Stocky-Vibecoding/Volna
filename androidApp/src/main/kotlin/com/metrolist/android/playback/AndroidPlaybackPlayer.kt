@@ -118,6 +118,14 @@ interface AndroidPlaybackPlayer {
         incomingTreble: Float,
     ) {}
 
+    fun setOutgoingEchoThrow(
+        enabled: Boolean,
+        delayMs: Long = 450L,
+        dryCut: Boolean = false,
+    ) {}
+
+    fun setOutgoingTransitionSpeed(speed: Float) {}
+
     fun resetAutoMixEq() {}
 
     fun currentDeckRmsPower(): Pair<Double, Double> = 0.0 to 0.0

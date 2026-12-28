@@ -41,12 +41,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.ripple
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -154,7 +148,6 @@ fun PlayerPrimaryControls(
     previousText: String = stringResource(Res.string.previous),
     nextText: String = stringResource(Res.string.next),
     showLoadingIndicator: Boolean = true,
-    mixProgress: Float = 0f,
 ) {
     val haptics = rememberMetrolistHaptics()
     val prevInteractionSource = remember { MutableInteractionSource() }
@@ -262,8 +255,6 @@ fun PlayerPrimaryControls(
 
         Spacer(Modifier.width(if (isCompact) 6.dp else 8.dp))
 
-        val clampedMix = mixProgress.coerceIn(0f, 1f)
-        val mixAccent = Color(0xFF2EE6D6)
         FilledTonalButton(
             onClick = {
                 haptics.toggle(!isPlaying)
@@ -283,35 +274,7 @@ fun PlayerPrimaryControls(
                     .pointerHoverIcon(PointerIcon.Hand)
                     .widthIn(min = minPlayWidth)
                     .weight(playPauseWeight)
-                    .drawWithContent {
-                        drawContent()
-                        if (clampedMix > 0f) {
-                            val strokePx = 3.dp.toPx()
-                            val inset = strokePx / 2f
-                            val w = (size.width - strokePx).coerceAtLeast(1f)
-                            val h = (size.height - strokePx).coerceAtLeast(1f)
-                            val r = (h / 2f).coerceAtMost(28.dp.toPx())
-                            // Мягкая подложка кольца
-                            drawRoundRect(
-                                color = mixAccent.copy(alpha = 0.24f),
-                                topLeft = Offset(inset, inset),
-                                size = Size(w, h),
-                                cornerRadius = CornerRadius(r, r),
-                                style = Stroke(width = strokePx),
-                            )
-                            // Дуга/прогресс сведения вокруг кнопки
-                            val sweep = 360f * clampedMix
-                            drawArc(
-                                color = mixAccent,
-                                startAngle = -90f,
-                                sweepAngle = sweep,
-                                useCenter = false,
-                                topLeft = Offset(inset, inset),
-                                size = Size(w, h),
-                                style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                            )
-                        }
-                    }.tvFocusHighlight(playShape, scale = 1f, color = centerButtonContentColor)
+                    .tvFocusHighlight(playShape, scale = 1f, color = centerButtonContentColor)
                     .then(
                         if (playPauseFocusRequester != null) {
                             Modifier.focusRequester(playPauseFocusRequester)

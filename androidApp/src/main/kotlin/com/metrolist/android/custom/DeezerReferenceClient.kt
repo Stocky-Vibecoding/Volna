@@ -482,6 +482,26 @@ class DeezerReferenceClient {
             bpm
         }
 
+    /** Быстрый подбор BPM по «артист + название» (с кэшем и пропуском при деградации зарубежной сети). */
+    suspend fun lookupBpmForTrack(
+        artist: String,
+        title: String,
+        fallbackDurationSec: Long? = null,
+    ): Double? {
+        val cleanArtist = TrackMatcher.cleanSearchTerm(artist)
+        val cleanTitle = TrackMatcher.cleanSearchTerm(title)
+        if (cleanTitle.isBlank()) return null
+        val key = "bpm::${cleanArtist.lowercase()}::${cleanTitle.lowercase()}"
+        trackBpmCache[key]?.let { return it.takeIf { v -> v > 40.0 } }
+        if (CustomHttp.isForeignNetworkDegraded()) return null
+        val ref = lookup(cleanArtist, cleanTitle, fallbackDurationSec, fallbackExplicit = false)
+        val dzId = ref.deezerId ?: return null
+        val bpm = fetchTrackBpm(dzId)
+        if (trackBpmCache.size > 800) trackBpmCache.clear()
+        trackBpmCache[key] = bpm ?: -1.0
+        return bpm
+    }
+
     private suspend fun lookupArtistId(cleanArtist: String): String? {
         val cacheKey = cleanArtist.lowercase()
         artistIdCache[cacheKey]?.let { return it }

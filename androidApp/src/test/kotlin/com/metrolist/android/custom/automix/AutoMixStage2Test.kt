@@ -129,6 +129,50 @@ class AutoMixStage2Test {
         assertTrue("Level guide should lift dipped equal-gain midpoint (>1.05), got $mid", mid > 1.05f && mid <= 1.26f)
     }
 
+    @Test
+    fun echoThrowStageRingsAudibleTailAfterDryCut() {
+        val sr = 44_100
+        val delayMs = 300L
+        val proc = AutoMixEqAudioProcessor()
+        proc.setEchoThrow(enabled = true, delayMs = delayMs, dryCut = false)
+
+        // 1. Заряжаем 0.5с импульс-сигналом (1 кГц)
+        val primeFrames = sr / 2
+        val primeBuf = ShortArray(primeFrames * 2)
+        for (f in 0 until primeFrames) {
+            val s = (sin(2.0 * PI * 1000.0 * f / sr) * 16000.0).toInt().toShort()
+            primeBuf[f * 2] = s
+            primeBuf[f * 2 + 1] = s
+        }
+        proc.processPcm16InPlace(primeBuf, primeBuf.size, sr, channels = 2)
+
+        // 2. Включаем dryCut = true и подаём 0.6с тишины -> должен звучать хвост эха!
+        proc.setEchoThrow(enabled = true, delayMs = delayMs, dryCut = true)
+        val tailBuf = ShortArray((sr * 0.6).toInt() * 2) // нули (сухой сигнал вырезан)
+        proc.processPcm16InPlace(tailBuf, tailBuf.size, sr, channels = 2)
+        val tailRms = rms(tailBuf, (sr * 0.1).toInt() * 2, (sr * 0.5).toInt() * 2)
+        assertTrue("Echo tail after dry-cut must be clearly audible (>1200 RMS), got $tailRms", tailRms > 1200.0)
+    }
+
+    @Test
+    fun echoOutAndVinylBrakeCurvesTriggerDelayedCleanEntry() {
+        val echoPre = AutoMixCurves.evaluate(0.15f, AutoMixTechnique.ECHO_OUT)
+        assertTrue(echoPre.outgoingEchoActive && !echoPre.outgoingDryCut)
+        assertEquals(0f, echoPre.incomingGain, 0.001f)
+
+        val echoPost = AutoMixCurves.evaluate(0.50f, AutoMixTechnique.ECHO_OUT)
+        assertTrue(echoPost.outgoingEchoActive && echoPost.outgoingDryCut)
+        assertEquals(1f, echoPost.incomingGain, 0.01f)
+
+        val brakeMid = AutoMixCurves.evaluate(0.35f, AutoMixTechnique.VINYL_BRAKE)
+        assertTrue("Vinyl brake should slow outgoing deck (<0.9), got ${brakeMid.outgoingSpeedFactor}", brakeMid.outgoingSpeedFactor < 0.9f)
+        assertEquals(0f, brakeMid.incomingGain, 0.001f)
+
+        val brakeDrop = AutoMixCurves.evaluate(0.75f, AutoMixTechnique.VINYL_BRAKE)
+        assertEquals(0f, brakeDrop.outgoingGain, 0.01f)
+        assertEquals(1f, brakeDrop.incomingGain, 0.01f)
+    }
+
     private fun rms(
         samples: ShortArray,
         from: Int,

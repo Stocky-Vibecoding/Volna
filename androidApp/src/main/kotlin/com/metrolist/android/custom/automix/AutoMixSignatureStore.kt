@@ -39,6 +39,10 @@ private data class StoredWindow(
     val grid: StoredBeatGrid? = null,
     val camelot: String? = null,
     val keyConfidence: Float = 0f,
+    val vocalTailRatio: Float = 0f,
+    val lowEndTailRatio: Float = 0.5f,
+    val startsHot: Boolean = false,
+    val isHardEnding: Boolean = false,
 )
 
 @Serializable
@@ -180,6 +184,10 @@ class AutoMixSignatureStore(
                 grid = grid?.let { StoredBeatGrid(it.bpm, it.firstDownbeatMs, it.confidence, it.barConfidence) },
                 camelot = camelotKey?.label,
                 keyConfidence = keyConfidence,
+                vocalTailRatio = vocalTailRatio,
+                lowEndTailRatio = lowEndTailRatio,
+                startsHot = startsHot,
+                isHardEnding = isHardEnding,
             )
 
         private fun StoredWindow.toDomain() =
@@ -194,6 +202,10 @@ class AutoMixSignatureStore(
                 grid = grid?.let { BeatGrid(it.bpm, it.firstDownbeatMs, it.confidence, it.barConfidence) },
                 camelotKey = CamelotKey.parse(camelot),
                 keyConfidence = keyConfidence,
+                vocalTailRatio = vocalTailRatio,
+                lowEndTailRatio = lowEndTailRatio,
+                startsHot = startsHot,
+                isHardEnding = isHardEnding,
             )
     }
 }

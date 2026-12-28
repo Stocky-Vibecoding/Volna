@@ -141,25 +141,55 @@ class AutoMixStage1Test {
     }
 
     @Test
-    fun plannerUsesFilterSweepWhenTemposDifferWidelyAndSmoothFadeIfEqDisabled() {
-        val outSig = fakeSignature(id = "out", durMs = 190_000L, bpm = 85f, key = CamelotKey(5, 'A'))
-        val inSig = fakeSignature(id = "in", durMs = 195_000L, bpm = 145f, key = CamelotKey(5, 'A'))
+    fun plannerUsesEchoOutWhenTemposDifferWidelyAndVinylBrakeOnHardEnding() {
+        val outSig = fakeSignature(id = "out", durMs = 190_000L, bpm = 133f, key = CamelotKey(5, 'A'))
+        val inSig = fakeSignature(id = "in", durMs = 195_000L, bpm = 101f, key = CamelotKey(5, 'A'))
 
-        val djPlan =
+        val echoPlan =
             AutoMixTransitionPlanner.plan(
                 AutoMixPlanInput(
-                    outgoing = AutoMixTrackMeta("out", "Slow", "Artist A", 190_000L),
-                    incoming = AutoMixTrackMeta("in", "Fast", "Artist B", 195_000L),
+                    outgoing = AutoMixTrackMeta("out", "Fast", "Artist A", 190_000L),
+                    incoming = AutoMixTrackMeta("in", "Slow", "Artist B", 195_000L),
                     outgoingSignature = outSig,
                     incomingSignature = inSig,
                     bassSwapEnabled = true,
                 ),
             ) as AutoMixPlan
 
-        assertEquals(AutoMixTechnique.FILTER_SWEEP, djPlan.technique)
-        assertFalse(djPlan.beatLocked)
-        assertEquals(1f, djPlan.tempoRatio, 0.0001f)
-        assertNotNull(djPlan.bassSwapAtMs)
+        assertEquals(AutoMixTechnique.ECHO_OUT, echoPlan.technique)
+        assertFalse(echoPlan.beatLocked)
+        assertTrue("Echo beat should be synced to outgoing BPM (~451ms), got ${echoPlan.echoBeatMs}", echoPlan.echoBeatMs in 420L..480L)
+
+        // Жёсткая концовка уходящего + большой сброс BPM -> VINYL_BRAKE
+        val hardOutSig = outSig.copy(outro = outSig.outro!!.copy(isHardEnding = true))
+        val brakePlan =
+            AutoMixTransitionPlanner.plan(
+                AutoMixPlanInput(
+                    outgoing = AutoMixTrackMeta("out", "HardOut", "Artist A", 190_000L),
+                    incoming = AutoMixTrackMeta("in", "Slow", "Artist B", 195_000L),
+                    outgoingSignature = hardOutSig,
+                    incomingSignature = inSig,
+                    bassSwapEnabled = true,
+                ),
+            ) as AutoMixPlan
+        assertEquals(AutoMixTechnique.VINYL_BRAKE, brakePlan.technique)
+
+        // Речевое аутро (высокая голосовая полоса, нет баса) -> ECHO_OUT даже при одинаковом BPM
+        val spokenOutSig =
+            outSig.copy(
+                outro = outSig.outro!!.copy(vocalTailRatio = 0.72f, lowEndTailRatio = 0.14f),
+            )
+        val spokenPlan =
+            AutoMixTransitionPlanner.plan(
+                AutoMixPlanInput(
+                    outgoing = AutoMixTrackMeta("out", "SpokenOutro", "Artist A", 190_000L),
+                    incoming = AutoMixTrackMeta("in", "SameBpm", "Artist B", 195_000L),
+                    outgoingSignature = spokenOutSig,
+                    incomingSignature = fakeSignature(id = "in2", durMs = 195_000L, bpm = 133f, key = CamelotKey(5, 'A')),
+                    bassSwapEnabled = true,
+                ),
+            ) as AutoMixPlan
+        assertEquals(AutoMixTechnique.ECHO_OUT, spokenPlan.technique)
 
         val plainPlan =
             AutoMixTransitionPlanner.plan(
@@ -174,6 +204,29 @@ class AutoMixStage1Test {
 
         assertEquals(AutoMixTechnique.SMOOTH_FADE, plainPlan.technique)
         assertFalse(plainPlan.beatLocked)
+    }
+
+    @Test
+    fun voiceBandDetectorDistinguishesSpeechFromSubBassBeat() {
+        val sr = 22_050
+        val speechPcm = FloatArray(sr * 2) { i -> (sin(2.0 * PI * 900.0 * i / sr) * 0.7).toFloat() }
+        val bassPcm = FloatArray(sr * 2) { i -> (sin(2.0 * PI * 70.0 * i / sr) * 0.7).toFloat() }
+
+        val (speechVoice, speechLow) = AutoMixDspAnalyzer.measureEdgeBandRatios(speechPcm, 0, speechPcm.size, sr)
+        val (bassVoice, bassLow) = AutoMixDspAnalyzer.measureEdgeBandRatios(bassPcm, 0, bassPcm.size, sr)
+
+        assertTrue("900Hz tone should have high voice ratio (>0.65), got $speechVoice", speechVoice > 0.65f)
+        assertTrue("900Hz tone should have low sub-bass ratio (<0.25), got $speechLow", speechLow < 0.25f)
+        assertTrue("70Hz tone should have high low-end ratio (>0.70), got $bassLow", bassLow > 0.70f)
+        assertTrue("70Hz tone should have low voice ratio (<0.30), got $bassVoice", bassVoice < 0.30f)
+    }
+
+    @Test
+    fun waveQualityValidatorFiltersFullAlbumsAndLongMixes() {
+        assertTrue(com.metrolist.android.custom.WaveQualityValidator.isLongAlbumOrMix("2alive geek pack (full album)", 240L))
+        assertTrue(com.metrolist.android.custom.WaveQualityValidator.isLongAlbumOrMix("Some DJ Set 2026", 180L))
+        assertTrue(com.metrolist.android.custom.WaveQualityValidator.isLongAlbumOrMix("Normal Title", 620L))
+        assertFalse(com.metrolist.android.custom.WaveQualityValidator.isLongAlbumOrMix("LET GO", 174L))
     }
 
     @Test

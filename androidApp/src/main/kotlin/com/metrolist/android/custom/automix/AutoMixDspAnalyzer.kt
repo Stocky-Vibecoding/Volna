@@ -106,6 +106,50 @@ object AutoMixDspAnalyzer {
         // 6. Тональность (Camelot)
         val (camelotKey, keyConfidence) = detectCamelotKey(pcm, sampleRate)
 
+        // 7. Голосовая полоса (300–3400 Гц), доля низа (<180 Гц), резкий старт / жёсткая концовка
+        val edgeSliceStartSample =
+            if (isIntro) {
+                (firstAudibleFrame * rmsHop).coerceIn(0, (pcm.size - 1).coerceAtLeast(0))
+            } else {
+                val edgeStartMs = (audibleEndMs - windowStartMs - 6_500L).coerceAtLeast(0L)
+                ((edgeStartMs * sampleRate) / 1_000L).toInt().coerceIn(0, (pcm.size - 1).coerceAtLeast(0))
+            }
+        val edgeSliceEndSample =
+            if (isIntro) {
+                (edgeSliceStartSample + sampleRate * 6).coerceAtMost(pcm.size)
+            } else {
+                ((lastAudibleFrame + 1) * rmsHop).coerceIn(edgeSliceStartSample, pcm.size)
+            }
+        val (vocalTailRatio, lowEndTailRatio) = measureEdgeBandRatios(pcm, edgeSliceStartSample, edgeSliceEndSample, sampleRate)
+
+        // startsHot: в первые 1.2с после audibleStart уровень сразу >= 74% от пика окна
+        val startsHot =
+            if (isIntro) {
+                val checkEnd = (firstAudibleFrame + 24).coerceAtMost(rmsFrames)
+                var hotCount = 0
+                for (f in firstAudibleFrame until checkEnd) {
+                    if (rmsValues[f] >= peakRms * 0.72f) hotCount++
+                }
+                hotCount >= 8
+            } else {
+                false
+            }
+
+        // isHardEnding: в последние 1.8с перед audibleEnd уровень остаётся >= 58% от пика (нет плавного fade-out)
+        val isHardEnding =
+            if (!isIntro) {
+                val checkStart = (lastAudibleFrame - 35).coerceAtLeast(firstAudibleFrame)
+                var sumTail = 0f
+                var cnt = 0
+                for (f in checkStart..lastAudibleFrame) {
+                    sumTail += rmsValues[f]
+                    cnt++
+                }
+                cnt > 4 && (sumTail / cnt) >= peakRms * 0.56f
+            } else {
+                false
+            }
+
         return WindowAcousticAnalysis(
             startMs = windowStartMs,
             endMs = windowEndMs,
@@ -117,7 +161,48 @@ object AutoMixDspAnalyzer {
             grid = grid,
             camelotKey = camelotKey,
             keyConfidence = keyConfidence,
+            vocalTailRatio = vocalTailRatio,
+            lowEndTailRatio = lowEndTailRatio,
+            startsHot = startsHot,
+            isHardEnding = isHardEnding,
         )
+    }
+
+    /**
+     * Измеряет долю голосовой полосы (300–3400 Гц) и долю баса (<180 Гц) на участке PCM.
+     * Позволяет распознавать речевые аутро / акапельные вступления даже без синхронного LRC.
+     */
+    internal fun measureEdgeBandRatios(
+        pcm: FloatArray,
+        from: Int,
+        to: Int,
+        sampleRate: Int,
+    ): Pair<Float, Float> {
+        val len = to - from
+        if (len < sampleRate / 4 || sampleRate <= 0) return 0f to 0.5f
+        val alphaLow = (1.0 - exp(-2.0 * PI * 180.0 / sampleRate))
+        val alphaVoiceHp = (1.0 - exp(-2.0 * PI * 300.0 / sampleRate))
+        val alphaVoiceLp = (1.0 - exp(-2.0 * PI * 3_400.0 / sampleRate))
+        var lpLow = 0.0
+        var hpVoiceState = 0.0
+        var lpVoiceState = 0.0
+        var totalSq = 0.0
+        var lowSq = 0.0
+        var voiceSq = 0.0
+        for (i in from until to) {
+            val x = pcm[i].toDouble()
+            totalSq += x * x
+            lpLow += alphaLow * (x - lpLow)
+            lowSq += lpLow * lpLow
+            hpVoiceState += alphaVoiceHp * (x - hpVoiceState)
+            val hpOut = x - hpVoiceState
+            lpVoiceState += alphaVoiceLp * (hpOut - lpVoiceState)
+            voiceSq += lpVoiceState * lpVoiceState
+        }
+        if (totalSq <= 1e-8) return 0f to 0.5f
+        val voiceRatio = sqrt(voiceSq / totalSq).toFloat().coerceIn(0f, 1f)
+        val lowRatio = sqrt(lowSq / totalSq).toFloat().coerceIn(0f, 1f)
+        return voiceRatio to lowRatio
     }
 
     /**

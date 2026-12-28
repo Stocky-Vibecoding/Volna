@@ -139,8 +139,20 @@ data class WindowAcousticAnalysis(
     val grid: BeatGrid?,
     val camelotKey: CamelotKey?,
     val keyConfidence: Float,
+    /** Доля энергии голосовой полосы 300–3400 Гц на краю трека (0..1) для детекта вокала/речи без LRC. */
+    val vocalTailRatio: Float = 0f,
+    /** Доля низкочастотной энергии (<180 Гц) на краю трека (0..1) — отличает речь/акапеллу от бита. */
+    val lowEndTailRatio: Float = 0.5f,
+    /** True если трек с первых 1.2 с слышимого звука сразу бьёт в полный уровень (нельзя наваливать долгий кроссфейд). */
+    val startsHot: Boolean = false,
+    /** True если уходящий трек держит плотный уровень вплоть до последнего 1.5 с (резкая концовка). */
+    val isHardEnding: Boolean = false,
 ) {
     val durationMs: Long get() = (endMs - startMs).coerceAtLeast(1L)
+
+    /** Речь или чистый вокал без баса на краю окна (например, голосовой автоответчик/скит в аутро). */
+    val isSpokenOrVocalEdge: Boolean
+        get() = vocalTailRatio >= 0.56f && lowEndTailRatio <= 0.30f
 
     /** Средняя нормированная энергия (0..1) на отрезке `[fromMs, toMs]` внутри окна. */
     fun averageEnergy(
@@ -197,6 +209,8 @@ enum class AutoMixTechnique(
 ) {
     BASS_SWAP("Бас-свап эквалайзером"),
     FILTER_SWEEP("Фильтр-переход"),
+    ECHO_OUT("Эхо-сброс"),
+    VINYL_BRAKE("Тормоз винила"),
     SMOOTH_FADE("Плавное сведение"),
 }
 
@@ -223,6 +237,8 @@ data class AutoMixPlan(
     /** Момент передачи баса на шкале уходящего трека (мс), если используется BASS_SWAP / FILTER_SWEEP. */
     val bassSwapAtMs: Long? = null,
     val bassSwapRampMs: Long = 0L,
+    /** Длина 1 доли (или 3/4 доли) в мс для ритмического стерео-дилея `ECHO_OUT`. */
+    val echoBeatMs: Long = 0L,
     val bpm: Float? = null,
     val incomingBpm: Float? = null,
     val keyPair: String? = null,

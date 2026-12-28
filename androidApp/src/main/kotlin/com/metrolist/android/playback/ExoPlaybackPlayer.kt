@@ -2418,10 +2418,28 @@ class ExoPlaybackPlayer(
         }
     }
 
+    override fun setOutgoingEchoThrow(
+        enabled: Boolean,
+        delayMs: Long,
+        dryCut: Boolean,
+    ) {
+        autoMixEqProcessors[exo]?.setEchoThrow(enabled = enabled, delayMs = delayMs, dryCut = dryCut)
+    }
+
+    override fun setOutgoingTransitionSpeed(speed: Float) {
+        val safeSpeed = speed.coerceIn(0.45f, 1.15f)
+        setPlaybackParameters(exo, PlaybackParameters(safeSpeed, _playbackPitch.value))
+    }
+
     override fun resetAutoMixEq() {
         autoMixEqProcessors[exo]?.resetToOpen()
         nextPlayer?.let { candidate ->
             autoMixEqProcessors[candidate]?.resetToOpen()
+        }
+        // Возвращаем скорость основной деки к пользовательской, если был VINYL_BRAKE
+        val userSpeed = _playbackSpeed.value
+        if (kotlin.math.abs(exo.playbackParameters.speed - userSpeed) > 0.002f && speedGlideJob?.isActive != true) {
+            setPlaybackParameters(exo, PlaybackParameters(userSpeed, _playbackPitch.value))
         }
     }
 

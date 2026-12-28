@@ -42,7 +42,36 @@ object WaveQualityValidator {
         }
 
     private val EXPLICIT_NON_TRACK_BRACKET_REGEX =
-        Regex("""[\(\[\{]\s*(skit|скит|intro|интро|outro|аутро|interlude|интерлюдия)\s*[\)\]\}]""")
+        Regex("""[\(\[\{]\s*(skit|скит|intro|интро|outro|аутро|interlude|интерлюдия|full\s+album|полный\s+альбом)\s*[\)\]\}]""")
+
+    private val FULL_ALBUM_OR_MIX_SUBSTRINGS =
+        listOf(
+            "full album",
+            "полный альбом",
+            "альбом целиком",
+            "megamix",
+            "мегамикс",
+            "continuous mix",
+            "non-stop mix",
+            "nonstop mix",
+            "dj set",
+            "1 hour",
+            "2 hours",
+            "hour mix",
+            "hour loop",
+        )
+
+    private const val MAX_WAVE_TRACK_DURATION_SEC = 540L // 9 минут — отсекаем полные альбомы и часовые сеты
+
+    fun isLongAlbumOrMix(
+        title: String,
+        durationSec: Long? = null,
+    ): Boolean {
+        if (durationSec != null && durationSec > MAX_WAVE_TRACK_DURATION_SEC) return true
+        val lower = title.trim().lowercase()
+        if (lower.isBlank()) return false
+        return FULL_ALBUM_OR_MIX_SUBSTRINGS.any { lower.contains(it) }
+    }
 
     private val ALWAYS_UNWANTED_SUBSTRINGS =
         listOf(
@@ -120,6 +149,7 @@ object WaveQualityValidator {
     ): Boolean {
         val clean = title.trim()
         if (clean.isBlank()) return true
+        if (isLongAlbumOrMix(clean, durationSec)) return true
         if (minDurationSec > 0 && durationSec != null && durationSec in 1L until minDurationSec.toLong()) return true
         val lower = clean.lowercase()
         if (EXPLICIT_NON_TRACK_BRACKET_REGEX.containsMatchIn(lower)) return true
