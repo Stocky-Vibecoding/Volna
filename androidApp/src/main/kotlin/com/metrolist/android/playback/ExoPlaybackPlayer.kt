@@ -434,7 +434,7 @@ class ExoPlaybackPlayer(
             SilenceSkippingSupport(
                 context,
                 normalization,
-                autoMixEq,
+                postProcessors = listOf(autoMixEq),
                 onAudioOutputEvent = { event, details ->
                     scope.launch {
                         recordPlaybackState(
@@ -2430,6 +2430,8 @@ class ExoPlaybackPlayer(
         val inPow = nextPlayer?.let { autoMixEqProcessors[it]?.currentRmsPower } ?: 0.0
         return outPow to inPow
     }
+
+    override fun hasSeparateNextDeck(): Boolean = nextPlayer != null && nextPlaylistIndex == C.INDEX_UNSET
 
     override fun glideCurrentPlaybackSpeedToUser(durationMs: Long) {
         speedGlideJob?.cancel()

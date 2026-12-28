@@ -141,23 +141,39 @@ class AutoMixStage1Test {
     }
 
     @Test
-    fun plannerFallsBackToSmoothFadeWhenTemposDifferWidely() {
+    fun plannerUsesFilterSweepWhenTemposDifferWidelyAndSmoothFadeIfEqDisabled() {
         val outSig = fakeSignature(id = "out", durMs = 190_000L, bpm = 85f, key = CamelotKey(5, 'A'))
         val inSig = fakeSignature(id = "in", durMs = 195_000L, bpm = 145f, key = CamelotKey(5, 'A'))
 
-        val plan =
+        val djPlan =
             AutoMixTransitionPlanner.plan(
                 AutoMixPlanInput(
                     outgoing = AutoMixTrackMeta("out", "Slow", "Artist A", 190_000L),
                     incoming = AutoMixTrackMeta("in", "Fast", "Artist B", 195_000L),
                     outgoingSignature = outSig,
                     incomingSignature = inSig,
+                    bassSwapEnabled = true,
                 ),
             ) as AutoMixPlan
 
-        assertEquals(AutoMixTechnique.SMOOTH_FADE, plan.technique)
-        assertFalse(plan.beatLocked)
-        assertEquals(1f, plan.tempoRatio, 0.0001f)
+        assertEquals(AutoMixTechnique.FILTER_SWEEP, djPlan.technique)
+        assertFalse(djPlan.beatLocked)
+        assertEquals(1f, djPlan.tempoRatio, 0.0001f)
+        assertNotNull(djPlan.bassSwapAtMs)
+
+        val plainPlan =
+            AutoMixTransitionPlanner.plan(
+                AutoMixPlanInput(
+                    outgoing = AutoMixTrackMeta("out", "Slow", "Artist A", 190_000L),
+                    incoming = AutoMixTrackMeta("in", "Fast", "Artist B", 195_000L),
+                    outgoingSignature = outSig,
+                    incomingSignature = inSig,
+                    bassSwapEnabled = false,
+                ),
+            ) as AutoMixPlan
+
+        assertEquals(AutoMixTechnique.SMOOTH_FADE, plainPlan.technique)
+        assertFalse(plainPlan.beatLocked)
     }
 
     @Test

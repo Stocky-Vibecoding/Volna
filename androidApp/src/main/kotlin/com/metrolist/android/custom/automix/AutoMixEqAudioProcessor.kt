@@ -16,11 +16,11 @@ import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
- * Поканальный DJ EQ процессор для Volna AutoMix (`PCM16` в цепочке ExoPlayer):
- * - 2-й порядок Butterworth High-Pass (`12 Гц → 180 Гц`) для чистого Bass-Swap без каши двух бочек;
- * - 2-й порядок Butterworth Low-Pass (`20 кГц → 2.2 кГц`) для Filter-Sweep;
- * - плавное включение/выключение (`engagement` за 20 мс) без щелчков;
- * - 100% bit-identical байпас в покое (`bass == 1f && treble == 1f && engagement == 0f`);
+ * Поканальный DJ EQ процессор для Volna AutoMix (`PCM16` в цепочке ExoPlayer, ПОСЛЕ `SmartLoudness`):
+ * - 4-й порядок (24 дБ/окт, каскад 2x Butterworth) High-Pass (`12 Гц → 260 Гц`) — настоящий DJ-изолятор баса для чёткого Bass-Swap;
+ * - резонансный DJ Low-Pass (`18 кГц → 850 Гц`, Q до `1.65` в середине свипа) — слышимый клубный Filter-Sweep;
+ * - плавное включение/выключение (`engagement` за 18 мс) без щелчков;
+ * - 100% bit-identical байпас в покое (`bass >= 0.999f && treble >= 0.999f && engagement <= 0f`);
  * - живой замер RMS мощности (`currentRmsPower`) для выравнивания громкости между деками (`AutoMixLevelGuide`);
  * - мягкий антиклип-лимитер (`tanh` выше 0.94) при активном сведении.
  */
@@ -44,7 +44,8 @@ internal class AutoMixEqAudioProcessor : BaseAudioProcessor() {
     private var engagement = 0f
     private var sampleRate = 0
     private var channelCount = 0
-    private val highPass = BiquadSection()
+    private val highPass1 = BiquadSection()
+    private val highPass2 = BiquadSection()
     private val lowPass = BiquadSection()
     private var pcmScratch = ShortArray(0)
 
@@ -71,10 +72,7 @@ internal class AutoMixEqAudioProcessor : BaseAudioProcessor() {
         }
         sampleRate = inputAudioFormat.sampleRate
         channelCount = inputAudioFormat.channelCount
-        highPass.invalidate()
-        lowPass.invalidate()
-        highPass.reset()
-        lowPass.reset()
+        resetFilters(invalidate = true)
         return inputAudioFormat
     }
 
@@ -117,10 +115,7 @@ internal class AutoMixEqAudioProcessor : BaseAudioProcessor() {
         if (sr <= 0 || channels !in 1..2 || sampleCount <= 0) return
         if (sr != sampleRate) {
             sampleRate = sr
-            highPass.invalidate()
-            lowPass.invalidate()
-            highPass.reset()
-            lowPass.reset()
+            resetFilters(invalidate = true)
         }
         val frames = sampleCount / channels
         val bassGoal = targetBass
@@ -130,7 +125,6 @@ internal class AutoMixEqAudioProcessor : BaseAudioProcessor() {
         var powerSum = 0.0
 
         for (frame in 0 until frames) {
-            // Плавный сдвиг параметров EQ, чтобы не было артефактов на шагах UI-таймера 20 мс
             smoothedBass = moveToward(smoothedBass, bassGoal, paramStep)
             smoothedTreble = moveToward(smoothedTreble, trebleGoal, paramStep)
 
@@ -145,8 +139,12 @@ internal class AutoMixEqAudioProcessor : BaseAudioProcessor() {
             if (frame % COEFF_BLOCK_FRAMES == 0 && (filterNeeded || engagement > 0f)) {
                 val hpHz = BASS_OPEN_HZ * (BASS_CUT_HZ / BASS_OPEN_HZ).pow((1f - smoothedBass).toDouble())
                 val lpHz = TREBLE_OPEN_HZ * (TREBLE_CUT_HZ / TREBLE_OPEN_HZ).pow((1f - smoothedTreble).toDouble())
-                highPass.tune(sr, hpHz, highPass = true)
-                lowPass.tune(sr, lpHz, highPass = false)
+                // Резонансный пик DJ-фильтра в середине свипа (0.707 на краях, до 1.65 в центре хода)
+                val sweepDepth = (1f - smoothedTreble).coerceIn(0f, 1f)
+                val lpQ = BUTTERWORTH_Q + 0.94 * sin(sweepDepth * PI)
+                highPass1.tune(sr, hpHz, highPass = true, q = BUTTERWORTH_Q)
+                highPass2.tune(sr, hpHz, highPass = true, q = BUTTERWORTH_Q)
+                lowPass.tune(sr, lpHz, highPass = false, q = lpQ)
             }
 
             for (ch in 0 until channels) {
@@ -154,7 +152,8 @@ internal class AutoMixEqAudioProcessor : BaseAudioProcessor() {
                 val dry = samples[idx] / 32768.0
                 val out =
                     if (engagement > 0f || filterNeeded) {
-                        val wet = lowPass.process(ch, highPass.process(ch, dry))
+                        val hp = highPass2.process(ch, highPass1.process(ch, dry))
+                        val wet = lowPass.process(ch, hp)
                         val mixed = dry + engagement * (wet - dry)
                         softLimit(mixed)
                     } else {
@@ -177,22 +176,17 @@ internal class AutoMixEqAudioProcessor : BaseAudioProcessor() {
         }
 
         if (engagement <= 0f && bassGoal >= 0.999f && trebleGoal >= 0.999f) {
-            highPass.reset()
-            lowPass.reset()
+            resetFilters(invalidate = false)
         }
     }
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
-        highPass.reset()
-        lowPass.reset()
+        resetFilters(invalidate = false)
         currentRmsPower = 0.0
     }
 
     override fun onReset() {
-        highPass.reset()
-        lowPass.reset()
-        highPass.invalidate()
-        lowPass.invalidate()
+        resetFilters(invalidate = true)
         targetBass = 1f
         targetTreble = 1f
         smoothedBass = 1f
@@ -202,6 +196,17 @@ internal class AutoMixEqAudioProcessor : BaseAudioProcessor() {
         currentRmsPower = 0.0
         sampleRate = 0
         channelCount = 0
+    }
+
+    private fun resetFilters(invalidate: Boolean) {
+        highPass1.reset()
+        highPass2.reset()
+        lowPass.reset()
+        if (invalidate) {
+            highPass1.invalidate()
+            highPass2.invalidate()
+            lowPass.invalidate()
+        }
     }
 
     private fun moveToward(
@@ -229,11 +234,13 @@ internal class AutoMixEqAudioProcessor : BaseAudioProcessor() {
         private var a1 = 0.0
         private var a2 = 0.0
         private var tunedHz = Double.NaN
+        private var tunedQ = Double.NaN
         private val z1 = DoubleArray(2)
         private val z2 = DoubleArray(2)
 
         fun invalidate() {
             tunedHz = Double.NaN
+            tunedQ = Double.NaN
         }
 
         fun reset() {
@@ -245,12 +252,15 @@ internal class AutoMixEqAudioProcessor : BaseAudioProcessor() {
             sampleRate: Int,
             cutoffHz: Double,
             highPass: Boolean,
+            q: Double = BUTTERWORTH_Q,
         ) {
             val hz = cutoffHz.coerceIn(10.0, sampleRate * 0.45)
-            if (hz == tunedHz) return
+            val safeQ = q.coerceIn(0.5, 2.5)
+            if (hz == tunedHz && abs(safeQ - tunedQ) < 1e-4) return
             tunedHz = hz
+            tunedQ = safeQ
             val w0 = 2.0 * PI * hz / sampleRate
-            val alpha = sin(w0) / sqrt(2.0)
+            val alpha = sin(w0) / (2.0 * safeQ)
             val cosW0 = cos(w0)
             val a0 = 1.0 + alpha
             if (highPass) {
@@ -277,12 +287,13 @@ internal class AutoMixEqAudioProcessor : BaseAudioProcessor() {
     }
 
     companion object {
+        private const val BUTTERWORTH_Q = 0.7071067811865476
         private const val BASS_OPEN_HZ = 12.0
-        private const val BASS_CUT_HZ = 180.0
-        private const val TREBLE_OPEN_HZ = 20_000.0
-        private const val TREBLE_CUT_HZ = 2_200.0
-        private const val ENGAGE_MS = 20f
-        private const val PARAM_SLEW_MS = 45f
+        private const val BASS_CUT_HZ = 260.0
+        private const val TREBLE_OPEN_HZ = 18_000.0
+        private const val TREBLE_CUT_HZ = 850.0
+        private const val ENGAGE_MS = 18f
+        private const val PARAM_SLEW_MS = 30f
         private const val COEFF_BLOCK_FRAMES = 32
         private const val SOFT_CLIP_KNEE = 0.94
     }

@@ -122,6 +122,8 @@ interface AndroidPlaybackPlayer {
 
     fun currentDeckRmsPower(): Pair<Double, Double> = 0.0 to 0.0
 
+    fun hasSeparateNextDeck(): Boolean = false
+
     fun glideCurrentPlaybackSpeedToUser(durationMs: Long = 3_500L) {}
 
     fun isPreloadedPlaybackActive(token: PlaybackPreloadToken): Boolean

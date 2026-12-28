@@ -266,24 +266,30 @@ object AutoMixDspAnalyzer {
         val meanOnset = (onsetSum / numFrames).toFloat()
         if (meanOnset < 1e-4f) return null
 
-        // Вычитаем скользящее среднее (±250 мс), чтобы оставить только ритмические пики
+        // Вычитаем скользящее среднее (±250 мс) с адаптивным порогом, чтобы выделить реальные ритмические атаки
         val normOnset = FloatArray(numFrames)
         val halfWin = 25
+        var normSum = 0.0
         for (f in 0 until numFrames) {
             val s = (f - halfWin).coerceAtLeast(0)
             val e = (f + halfWin).coerceAtMost(numFrames - 1)
             var loc = 0f
             for (k in s..e) loc += onset[k]
             val localMean = loc / (e - s + 1)
-            normOnset[f] = (onset[f] - localMean * 0.9f).coerceAtLeast(0f)
+            val v = (onset[f] - localMean * 1.12f).coerceAtLeast(0f)
+            normOnset[f] = v
+            normSum += v
         }
+        val normMean = (normSum / numFrames).toFloat()
+        if (normMean < 1e-5f) return null
 
         val frameRate = sampleRate.toDouble() / hopSamples // ~100 Гц
         val minLag = (frameRate * 60.0 / MAX_BPM).roundToInt().coerceAtLeast(15)
         val maxLag = (frameRate * 60.0 / MIN_BPM).roundToInt().coerceAtMost(numFrames / 3)
         if (maxLag <= minLag) return null
 
-        // Автокорреляция с октавным усилением (1x + 2x + 4x лаг) и мягким приором на 92..152 BPM
+        // Центрированная автокорреляция с октавным усилением (1x + 2x лаг) и мягким приором на 92..152 BPM
+        val centered = FloatArray(numFrames) { i -> normOnset[i] - normMean }
         val scores = DoubleArray(maxLag + 1)
         var maxScore = 0.0
         var bestLag = minLag
@@ -294,25 +300,24 @@ object AutoMixDspAnalyzer {
             var corr1 = 0.0
             val limit1 = numFrames - lag
             for (i in 0 until limit1) {
-                corr1 += normOnset[i] * normOnset[i + lag]
+                corr1 += centered[i] * centered[i + lag]
             }
-            corr1 /= limit1.coerceAtLeast(1)
+            corr1 = (corr1 / limit1.coerceAtLeast(1)).coerceAtLeast(0.0)
 
-            // Поддержка 2-го и 4-го тактового гармоника (укрепляет истинный бит)
             var corr2 = 0.0
             val lag2 = lag * 2
             if (lag2 < numFrames - 10) {
                 val limit2 = numFrames - lag2
-                for (i in 0 until limit2) corr2 += normOnset[i] * normOnset[i + lag2]
-                corr2 /= limit2.coerceAtLeast(1)
+                for (i in 0 until limit2) corr2 += centered[i] * centered[i + lag2]
+                corr2 = (corr2 / limit2.coerceAtLeast(1)).coerceAtLeast(0.0)
             }
 
             val bpm = frameRate * 60.0 / lag
             val prior =
                 when {
                     bpm in PREFERRED_LOW_BPM..PREFERRED_HIGH_BPM -> 1.0
-                    bpm < PREFERRED_LOW_BPM -> 0.86 + 0.14 * ((bpm - MIN_BPM) / (PREFERRED_LOW_BPM - MIN_BPM)).coerceIn(0.0, 1.0)
-                    else -> 0.86 + 0.14 * ((MAX_BPM - bpm) / (MAX_BPM - PREFERRED_HIGH_BPM)).coerceIn(0.0, 1.0)
+                    bpm < PREFERRED_LOW_BPM -> 0.88 + 0.12 * ((bpm - MIN_BPM) / (PREFERRED_LOW_BPM - MIN_BPM)).coerceIn(0.0, 1.0)
+                    else -> 0.88 + 0.12 * ((MAX_BPM - bpm) / (MAX_BPM - PREFERRED_HIGH_BPM)).coerceIn(0.0, 1.0)
                 }
             val combined = (corr1 * 0.65 + corr2 * 0.35) * prior
             scores[lag] = combined
@@ -408,9 +413,9 @@ object AutoMixDspAnalyzer {
                 0.5f
             }
 
-        // Итоговая уверенность сетки (0..1) из отношения пика к фону + чёткости фазы
-        val tempoConf = ((peakToMean - 1.35) / 2.2).coerceIn(0.0, 1.0)
-        val phaseConf = ((phaseSharpness - 1.25) / 1.8).coerceIn(0.0, 1.0)
+        // Итоговая уверенность сетки (0..1), откалиброванная под реальный сведённый мастеринг
+        val tempoConf = ((peakToMean - 1.15) / 1.85).coerceIn(0.0, 1.0)
+        val phaseConf = ((phaseSharpness - 1.10) / 1.15).coerceIn(0.0, 1.0)
         val confidence = (tempoConf * 0.58 + phaseConf * 0.42).toFloat().coerceIn(0f, 1f)
 
         val firstDownbeatMs = windowStartMs + ((bestPhase + bestDownbeatSlot * beatPeriodFrames) / frameRate) * 1000.0

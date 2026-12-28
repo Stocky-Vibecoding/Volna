@@ -257,7 +257,10 @@ internal class AndroidQueueTransitions(
                     val nextSong = nextTrackPreloadSong
                     val nextRes = nextTrackPreloadResource
                     val expectedInst = nextTrackPreloadExpectedInstanceId
-                    if (curSong != null && nextSong != null && nextRes != null &&
+                    if (nextTrackPreloadToken != null && !player.hasSeparateNextDeck() && !isCrossfading) {
+                        // Если следующий трек был предзагружен в gapless-плейлист, пересоздаём его на отдельной деке nextPlayer
+                        cancelNextTrackPreload(resetAttempt = true)
+                    } else if (curSong != null && nextSong != null && nextRes != null &&
                         expectedInst == player.currentPlaybackInstanceId && !isCrossfading
                     ) {
                         AutoMixController.prepareForPair(

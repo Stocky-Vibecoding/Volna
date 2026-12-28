@@ -57,9 +57,9 @@ object AutoMixCurves {
                     val outG = cos(t * (PI / 2.0)).toFloat()
                     val inG = sin(t * (PI / 2.0)).toFloat()
                     val swap = smoothStep((t - (swapCenter - halfW)) / (2f * halfW))
-                    // Уходящий плавно прикрывает верх (LPF), входящий раскрывается и забирает бас
-                    val outTr = (1f - 0.85f * smoothStep(t)).coerceIn(0.15f, 1f)
-                    val inTr = (0.20f + 0.80f * smoothStep(t)).coerceIn(0.20f, 1f)
+                    // Клубный резонансный LPF-свип на уходящем + плавное раскрытие и передача баса на входящий
+                    val outTr = (1f - 0.92f * smoothStep(t)).coerceIn(0.08f, 1f)
+                    val inTr = (0.14f + 0.86f * smoothStep(t)).coerceIn(0.14f, 1f)
                     SixValues(
                         a = outG,
                         b = inG,

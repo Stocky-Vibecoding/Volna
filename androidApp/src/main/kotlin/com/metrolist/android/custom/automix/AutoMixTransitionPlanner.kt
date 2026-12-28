@@ -41,15 +41,15 @@ data class AutoMixPlanInput(
  */
 object AutoMixTransitionPlanner {
     const val MIN_TRACK_MS = 30_000L
-    private const val MIN_BEAT_CONFIDENCE = 0.50f
-    private const val MIN_KEY_CONFIDENCE = 0.48f
-    private const val MAX_TEMPO_STRETCH = 0.065f
+    private const val MIN_BEAT_CONFIDENCE = 0.35f
+    private const val MIN_KEY_CONFIDENCE = 0.45f
+    private const val MAX_TEMPO_STRETCH = 0.09f
     private const val MAX_INTRO_TRIM_MS = 22_000L
     private const val MAX_OUTRO_TRIM_MS = 24_000L
     private const val AUTO_BEATMIX_MAX_MS = 20_000L
     private const val MAX_PHRASE_SEARCH_BARS = 8
-    private const val MAX_VOCAL_CLASH_FOR_BEATMIX_MS = 3_000L
-    private const val DEFAULT_SMOOTH_FADE_MS = 6_500L
+    private const val MAX_VOCAL_CLASH_FOR_BEATMIX_MS = 3_500L
+    private const val DEFAULT_SMOOTH_FADE_MS = 7_500L
 
     fun plan(input: AutoMixPlanInput): AutoMixDecision {
         if (input.outgoing.isPodcastOrLive || input.incoming.isPodcastOrLive) {
@@ -228,6 +228,7 @@ object AutoMixTransitionPlanner {
             bassSwapAtMs = swapAt,
             bassSwapRampMs = outGrid.beatMs.roundToLong().coerceIn(250L, 900L),
             bpm = outGrid.bpm,
+            incomingBpm = inGrid.bpm,
             keyPair = keyPairStr,
             vocalSafe = chosen.vocalClashMs == 0L,
             bars = chosen.bars,
@@ -248,21 +249,22 @@ object AutoMixTransitionPlanner {
         val targetOverlap =
             when {
                 input.preferredDurationSec > 0 -> (input.preferredDurationSec * 1000L).coerceIn(3_000L, 12_000L)
-                outro != null && outro.audibleEndMs - outro.energyAnchorMs in 3_500L..10_000L ->
+                outro != null && outro.audibleEndMs - outro.energyAnchorMs in 4_000L..11_000L ->
                     (outro.audibleEndMs - outro.energyAnchorMs)
                 else -> DEFAULT_SMOOTH_FADE_MS
             }.coerceAtMost(outDur / 4L)
-                .coerceAtLeast(2_500L)
+                .coerceAtLeast(3_000L)
 
         val cueIn =
             if (intro != null) {
-                // Для плавного сведения обрезаем только тишину (не прыгаем резко в середину куплета)
-                inAudibleStart.coerceIn(0L, minOf(10_000L, if (inDur > 0L) inDur / 6L else 10_000L))
+                // Обрезаем тишину/вялое вступление, чтобы трек входил живо
+                val candidate = if (intro.energyAnchorMs - inAudibleStart in 1_000L..12_000L) intro.energyAnchorMs else inAudibleStart
+                candidate.coerceIn(0L, minOf(14_000L, if (inDur > 0L) inDur / 6L else 14_000L))
             } else {
                 0L
             }
         val cueOut = (outAudibleEnd - targetOverlap).coerceAtLeast(outDur / 2L)
-        val actualOverlap = (outAudibleEnd - cueOut).coerceAtLeast(2_500L)
+        val actualOverlap = (outAudibleEnd - cueOut).coerceAtLeast(3_000L)
         val clash =
             estimateVocalClashMs(
                 outVocals = input.outgoingSignature?.vocals,
@@ -275,17 +277,19 @@ object AutoMixTransitionPlanner {
 
         val outKey = outro?.camelotKey?.takeIf { outro.keyConfidence >= MIN_KEY_CONFIDENCE }
         val inKey = intro?.camelotKey?.takeIf { intro.keyConfidence >= MIN_KEY_CONFIDENCE }
+        val useDjFilter = input.bassSwapEnabled
 
         return AutoMixPlan(
             cueOutMs = cueOut,
             cueInMs = cueIn,
             overlapMs = actualOverlap,
-            technique = AutoMixTechnique.SMOOTH_FADE,
+            technique = if (useDjFilter) AutoMixTechnique.FILTER_SWEEP else AutoMixTechnique.SMOOTH_FADE,
             tempoRatio = 1f,
             beatLocked = false,
-            bassSwapAtMs = null,
-            bassSwapRampMs = 0L,
+            bassSwapAtMs = if (useDjFilter) cueOut + actualOverlap / 2L else null,
+            bassSwapRampMs = if (useDjFilter) 900L else 0L,
             bpm = outro?.grid?.bpm,
+            incomingBpm = intro?.grid?.bpm,
             keyPair = if (outKey != null && inKey != null) "${outKey.label} → ${inKey.label}" else null,
             vocalSafe = clash == 0L,
             bars = null,

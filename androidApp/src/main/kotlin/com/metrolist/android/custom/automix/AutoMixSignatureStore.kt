@@ -204,12 +204,13 @@ class AutoMixSignatureStore(
  */
 object AutoMixAnalyzerService {
     private const val TAG = "AutoMixAnalyzer"
-    private const val ANALYSIS_TIMEOUT_MS = 22_000L
+    private const val ANALYSIS_TIMEOUT_MS = 18_000L
+    private const val RETRY_COOLDOWN_MS = 60_000L
 
     private val workerScope =
         CoroutineScope(
             SupervisorJob() +
-                Executors.newSingleThreadExecutor { runnable ->
+                Executors.newFixedThreadPool(2) { runnable ->
                     Thread({
                         Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
                         runnable.run()
@@ -220,19 +221,26 @@ object AutoMixAnalyzerService {
     @Volatile
     private var store: AutoMixSignatureStore? = null
 
+    @Volatile
+    private var tempWorkDir: File? = null
+
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
-    private val failed = ConcurrentHashMap.newKeySet<String>()
+    private val failedUntilMs = ConcurrentHashMap<String, Long>()
 
     fun init(context: Context) {
         if (store != null) return
-        val dir = File(context.applicationContext.cacheDir, "automix_signatures")
-        store = AutoMixSignatureStore(dir)
+        val baseCache = context.applicationContext.cacheDir
+        store = AutoMixSignatureStore(File(baseCache, "automix_signatures"))
+        tempWorkDir = File(baseCache, "automix_tmp")
     }
 
     fun getSignature(trackKey: String): TrackAcousticSignature? = store?.get(trackKey)
 
-    fun isSettled(trackKey: String): Boolean =
-        trackKey in failed || store?.get(trackKey) != null
+    fun isSettled(trackKey: String): Boolean {
+        if (store?.get(trackKey) != null) return true
+        val until = failedUntilMs[trackKey] ?: return false
+        return System.currentTimeMillis() < until
+    }
 
     fun requestAnalysis(
         song: SongItem,
@@ -247,20 +255,28 @@ object AutoMixAnalyzerService {
             onCompleted?.invoke(cached)
             return
         }
-        if (key in failed || !inFlight.add(key)) return
+        val cooldownUntil = failedUntilMs[key] ?: 0L
+        val localFileNow = CustomMediaCacheManager.findLocalAudioFile(key)?.first
+        // Если локальный файл уже докачался в кэш, не ждём кулдаун — анализируем сразу
+        if (System.currentTimeMillis() < cooldownUntil && localFileNow == null) return
+        if (!inFlight.add(key)) return
 
         workerScope.launch {
             var result: TrackAcousticSignature? = null
             try {
                 result =
                     withTimeoutOrNull(ANALYSIS_TIMEOUT_MS) {
-                        val localFile = CustomMediaCacheManager.findLocalAudioFile(key)?.first
+                        val localFile = localFileNow ?: CustomMediaCacheManager.findLocalAudioFile(key)?.first
                         val sourceSpec =
                             when {
                                 localFile != null && localFile.isFile ->
                                     AutoMixPcmDecoder.SourceSpec(urlOrPath = localFile.absolutePath)
                                 resource != null && resource.url.isNotBlank() && !resource.isSabr ->
-                                    AutoMixPcmDecoder.SourceSpec(urlOrPath = resource.url, headers = resource.headers)
+                                    AutoMixPcmDecoder.SourceSpec(
+                                        urlOrPath = resource.url,
+                                        headers = resource.headers,
+                                        mimeType = resource.mimeType,
+                                    )
                                 else -> null
                             } ?: return@withTimeoutOrNull null
 
@@ -273,6 +289,8 @@ object AutoMixAnalyzerService {
                             AutoMixPcmDecoder.decodeIntroAndOutro(
                                 source = sourceSpec,
                                 knownDurationMs = knownDurMs,
+                                windowMs = 24_000L,
+                                tempDir = tempWorkDir,
                             ) ?: return@withTimeoutOrNull null
 
                         val (durationMs, introPcm, outroPcm) = decoded
@@ -302,19 +320,20 @@ object AutoMixAnalyzerService {
                     }
 
                 if (result != null) {
+                    failedUntilMs.remove(key)
                     activeStore.put(result)
                     Log.d(
                         TAG,
                         "Analyzed ${song.title}: bpm=${result.primaryBpm?.let { "%.1f".format(it) }}, key=${result.primaryKey}, vocals=${result.vocals?.size ?: 0}",
                     )
                 } else {
-                    failed.add(key)
+                    failedUntilMs[key] = System.currentTimeMillis() + RETRY_COOLDOWN_MS
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Analysis error for ${song.title}: ${e.message}")
-                failed.add(key)
+                failedUntilMs[key] = System.currentTimeMillis() + RETRY_COOLDOWN_MS
             } finally {
                 inFlight.remove(key)
                 onCompleted?.invoke(result)
@@ -323,7 +342,7 @@ object AutoMixAnalyzerService {
     }
 
     fun clearCache() {
-        failed.clear()
+        failedUntilMs.clear()
         store?.clear()
     }
 }

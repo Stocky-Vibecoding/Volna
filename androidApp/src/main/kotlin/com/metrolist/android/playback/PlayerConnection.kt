@@ -515,10 +515,21 @@ class PlayerConnection(
                         CustomAutoMixBridge.techniqueLabel = phase.plan.technique.uiLabel
                         CustomAutoMixBridge.mixProgress = 0f
                         CustomAutoMixBridge.metaBadge =
-                            listOfNotNull(
-                                phase.plan.bpm?.let { "${it.toInt()} BPM" },
-                                phase.plan.keyPair,
-                            ).joinToString(" • ").takeIf { it.isNotBlank() }
+                            run {
+                                val outB = phase.plan.bpm?.toInt()
+                                val inB = phase.plan.incomingBpm?.toInt()
+                                val bpmPart =
+                                    when {
+                                        outB != null && inB != null && phase.plan.beatLocked ->
+                                            if (outB == inB) "$outB BPM (в бит)" else "$outB→$inB BPM (в бит)"
+                                        outB != null && inB != null -> "$outB / $inB BPM"
+                                        outB != null -> "$outB BPM"
+                                        else -> null
+                                    }
+                                listOfNotNull(bpmPart, phase.plan.keyPair)
+                                    .joinToString(" • ")
+                                    .takeIf { it.isNotBlank() }
+                            }
                     }
 
                     is AutoMixPhase.Mixing -> {
@@ -532,10 +543,21 @@ class PlayerConnection(
                         CustomAutoMixBridge.techniqueLabel = phase.plan.technique.uiLabel
                         CustomAutoMixBridge.mixProgress = phase.progress
                         CustomAutoMixBridge.metaBadge =
-                            listOfNotNull(
-                                phase.plan.bpm?.let { "${it.toInt()} BPM" },
-                                phase.plan.keyPair,
-                            ).joinToString(" • ").takeIf { it.isNotBlank() }
+                            run {
+                                val outB = phase.plan.bpm?.toInt()
+                                val inB = phase.plan.incomingBpm?.toInt()
+                                val bpmPart =
+                                    when {
+                                        outB != null && inB != null && phase.plan.beatLocked ->
+                                            if (outB == inB) "$outB BPM (в бит)" else "$outB→$inB BPM (в бит)"
+                                        outB != null && inB != null -> "$outB / $inB BPM"
+                                        outB != null -> "$outB BPM"
+                                        else -> null
+                                    }
+                                listOfNotNull(bpmPart, phase.plan.keyPair)
+                                    .joinToString(" • ")
+                                    .takeIf { it.isNotBlank() }
+                            }
                     }
                 }
             }

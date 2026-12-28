@@ -224,6 +224,7 @@ data class AutoMixPlan(
     val bassSwapAtMs: Long? = null,
     val bassSwapRampMs: Long = 0L,
     val bpm: Float? = null,
+    val incomingBpm: Float? = null,
     val keyPair: String? = null,
     val vocalSafe: Boolean = true,
     val bars: Int? = null,

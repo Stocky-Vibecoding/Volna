@@ -96,6 +96,7 @@ object SmartLoudnessController {
 internal class SilenceSkippingSupport(
     context: Context,
     vararg extraProcessors: AudioProcessor,
+    postProcessors: List<AudioProcessor> = emptyList(),
     onAudioOutputEvent: ((String, Map<String, String>) -> Unit)? = null,
     onOutputSignal: (AudioOutputSignal) -> Unit = {},
 ) {
@@ -132,7 +133,16 @@ internal class SilenceSkippingSupport(
                 return pitchSafeAudioSink(
                     context,
                     enableAudioOutputPlaybackParams,
-                    playoutTracker.wrap(musicAudioProcessorChain(equalizer, *extraProcessors, edgeTrimmer, smartLoudness, detector)),
+                    playoutTracker.wrap(
+                        musicAudioProcessorChain(
+                            equalizer,
+                            *extraProcessors,
+                            edgeTrimmer,
+                            smartLoudness,
+                            *postProcessors.toTypedArray(),
+                            detector,
+                        ),
+                    ),
                     outputProvider = {
                         playoutTracker.wrap(
                             audioPositionDiagnostics.wrap(
