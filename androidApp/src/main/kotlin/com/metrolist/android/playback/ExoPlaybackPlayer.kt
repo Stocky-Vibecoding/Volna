@@ -50,6 +50,7 @@ import androidx.media3.exoplayer.util.EventLogger
 import com.metrolist.android.BuildConfig
 import com.metrolist.android.custom.CustomMediaCacheManager
 import com.metrolist.android.custom.HybridStreamResolver
+import com.metrolist.android.custom.automix.AutoMixEqAudioProcessor
 import com.metrolist.innertubex.sabr.ExperimentalSabrApi
 import com.metrolist.innertubex.sabr.SabrVideoStream
 import com.metrolist.innertubex.sabr.findSabrProtocolException
@@ -398,6 +399,8 @@ class ExoPlaybackPlayer(
             .build()
     private val silenceSupport = mutableMapOf<ExoPlayer, SilenceSkippingSupport>()
     private val normalizationProcessors = WeakHashMap<ExoPlayer, NormalizationAudioProcessor>()
+    private val autoMixEqProcessors = WeakHashMap<ExoPlayer, AutoMixEqAudioProcessor>()
+    private var speedGlideJob: Job? = null
     private val audioTrackConfigurations = WeakHashMap<ExoPlayer, AudioTrackConfig>()
     private val playerInstanceIds = WeakHashMap<Player, Long>()
     private val pendingVolumeLogs = mutableMapOf<Player, Job>()
@@ -424,12 +427,14 @@ class ExoPlaybackPlayer(
         audioSessionId: Int = sharedAudioSessionId,
     ): ExoPlayer {
         val normalization = NormalizationAudioProcessor { it.normalizationGain() }
+        val autoMixEq = AutoMixEqAudioProcessor()
         lateinit var createdPlayer: ExoPlayer
         var routeObserved = false
         val silence =
             SilenceSkippingSupport(
                 context,
                 normalization,
+                autoMixEq,
                 onAudioOutputEvent = { event, details ->
                     scope.launch {
                         recordPlaybackState(
@@ -467,6 +472,7 @@ class ExoPlaybackPlayer(
                 setAudioSessionId(audioSessionId)
                 setHandleAudioBecomingNoisy(true)
                 normalizationProcessors[this] = normalization
+                autoMixEqProcessors[this] = autoMixEq
                 silenceSupport[this] = silence
                 silence.attach(this)
                 val player = this
@@ -1476,6 +1482,8 @@ class ExoPlaybackPlayer(
     }
 
     override fun setPlaybackSpeed(speed: Float) {
+        speedGlideJob?.cancel()
+        speedGlideJob = null
         val normalizedSpeed = normalizePlaybackTempo(speed) ?: return
         synchronized(tempoPitchLock) {
             if (_playbackSpeed.value == normalizedSpeed) return
@@ -2385,6 +2393,73 @@ class ExoPlaybackPlayer(
         }
     }
 
+    override fun seekNextPlayback(positionMs: Long) {
+        val candidate = nextPlayer ?: return
+        val target = positionMs.coerceAtLeast(0L)
+        recordSeek(candidate, target, PlaybackSeekSource("automix", mapOf("reason" to "automix_cue")))
+        candidate.seekTo(target)
+    }
+
+    override fun setNextPlaybackSpeed(speed: Float) {
+        val candidate = nextPlayer ?: return
+        val safeSpeed = speed.coerceIn(0.85f, 1.15f)
+        setPlaybackParameters(candidate, PlaybackParameters(safeSpeed, _playbackPitch.value))
+    }
+
+    override fun setAutoMixEq(
+        outgoingBass: Float,
+        outgoingTreble: Float,
+        incomingBass: Float,
+        incomingTreble: Float,
+    ) {
+        autoMixEqProcessors[exo]?.setLevels(bass = outgoingBass, treble = outgoingTreble, activeMix = true)
+        nextPlayer?.let { candidate ->
+            autoMixEqProcessors[candidate]?.setLevels(bass = incomingBass, treble = incomingTreble, activeMix = true)
+        }
+    }
+
+    override fun resetAutoMixEq() {
+        autoMixEqProcessors[exo]?.resetToOpen()
+        nextPlayer?.let { candidate ->
+            autoMixEqProcessors[candidate]?.resetToOpen()
+        }
+    }
+
+    override fun currentDeckRmsPower(): Pair<Double, Double> {
+        val outPow = autoMixEqProcessors[exo]?.currentRmsPower ?: 0.0
+        val inPow = nextPlayer?.let { autoMixEqProcessors[it]?.currentRmsPower } ?: 0.0
+        return outPow to inPow
+    }
+
+    override fun glideCurrentPlaybackSpeedToUser(durationMs: Long) {
+        speedGlideJob?.cancel()
+        val targetSpeed = _playbackSpeed.value
+        val targetPitch = _playbackPitch.value
+        val activePlayer = exo
+        val startSpeed = activePlayer.playbackParameters.speed
+        if (kotlin.math.abs(startSpeed - targetSpeed) < 0.002f) {
+            setPlaybackParameters(activePlayer, PlaybackParameters(targetSpeed, targetPitch))
+            return
+        }
+        val totalMs = durationMs.coerceIn(400L, 6_000L)
+        val steps = (totalMs / 80L).toInt().coerceIn(5, 60)
+        speedGlideJob =
+            scope.launch {
+                for (step in 1..steps) {
+                    delay(80L.milliseconds)
+                    if (exo !== activePlayer) return@launch
+                    val frac = step.toFloat() / steps.toFloat()
+                    val eased = frac * frac * (3f - 2f * frac)
+                    val speed = startSpeed + (targetSpeed - startSpeed) * eased
+                    setPlaybackParameters(activePlayer, PlaybackParameters(speed, targetPitch))
+                }
+                if (exo === activePlayer) {
+                    setPlaybackParameters(activePlayer, PlaybackParameters(targetSpeed, targetPitch))
+                }
+                speedGlideJob = null
+            }
+    }
+
     private fun syncNextPlayback() {
         if (nextStarted) nextPlayer?.let(systemAudioEffects::attach)
         nextPlayer?.playWhenReady =
@@ -2512,6 +2587,8 @@ class ExoPlaybackPlayer(
         )
         if (!preserveTransitionGain) transitionGain = 1f
         nextTransitionGain = 0f
+        autoMixEqProcessors[exo]?.resetToOpen()
+        candidate?.let { autoMixEqProcessors[it]?.resetToOpen() }
         if (isPlayingPreload) restoreCurrentPlaylistItem(restorePositionMs)
         applyPlaybackGains()
     }
@@ -2587,7 +2664,10 @@ class ExoPlaybackPlayer(
         pendingFadeInOnStart = false
         pendingNetworkRecovery = null
         cancelSmoothFade(resetGain = false)
+        speedGlideJob?.cancel()
+        speedGlideJob = null
         smoothFadeGain = 1f
+        autoMixEqProcessors[previous]?.resetToOpen()
         if (usesPlaylist) {
             if (candidate.currentMediaItemIndex != playlistIndex) candidate.seekTo(playlistIndex, 0L)
         } else {

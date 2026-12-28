@@ -433,6 +433,7 @@ data class CustomAppConfig(
     val fallbackCoverStyle: FallbackCoverStyle = FallbackCoverStyle.VOLNA,
     val waveCrossfadeEnabled: Boolean = true,
     val waveCrossfadeDurationSec: Int = 3,
+    val autoMixEnabled: Boolean = false,
     val waveAutoPivotEnabled: Boolean = true,
     val minWaveTrackDurationSec: Int = 60,
     val likeSyncMode: LikeSyncMode = LikeSyncMode.OFF,
@@ -1504,6 +1505,7 @@ class CustomConfigStore(
             put("fallbackCoverStyle", cfg.fallbackCoverStyle.name)
             put("waveCrossfadeEnabled", cfg.waveCrossfadeEnabled)
             put("waveCrossfadeDurationSec", cfg.waveCrossfadeDurationSec)
+            put("autoMixEnabled", cfg.autoMixEnabled)
             put("waveAutoPivotEnabled", cfg.waveAutoPivotEnabled)
             put("minWaveTrackDurationSec", cfg.minWaveTrackDurationSec)
             put("likeSyncMode", cfg.likeSyncMode.name)
@@ -1851,6 +1853,7 @@ class CustomConfigStore(
             fallbackCoverStyle = enumByName(obj.optString("fallbackCoverStyle"), defaults.fallbackCoverStyle),
             waveCrossfadeEnabled = obj.optBoolean("waveCrossfadeEnabled", defaults.waveCrossfadeEnabled),
             waveCrossfadeDurationSec = obj.optInt("waveCrossfadeDurationSec", defaults.waveCrossfadeDurationSec).coerceIn(2, 4),
+            autoMixEnabled = obj.optBoolean("autoMixEnabled", defaults.autoMixEnabled),
             waveAutoPivotEnabled = obj.optBoolean("waveAutoPivotEnabled", defaults.waveAutoPivotEnabled),
             minWaveTrackDurationSec = obj.optInt("minWaveTrackDurationSec", defaults.minWaveTrackDurationSec).coerceIn(0, 300),
             likeSyncMode = enumByName(obj.optString("likeSyncMode"), defaults.likeSyncMode),

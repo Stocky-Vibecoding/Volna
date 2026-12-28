@@ -1,0 +1,144 @@
+package com.metrolist.android.custom.automix
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+class AutoMixStage2Test {
+    @Test
+    fun eqProcessorIsBitIdenticalWhenIdle() {
+        val proc = AutoMixEqAudioProcessor()
+        proc.resetToOpen()
+        val original = ShortArray(2048) { i -> (sin(i * 0.13) * 16000.0).toInt().toShort() }
+        val copy = original.copyOf()
+        proc.processPcm16InPlace(copy, copy.size, sr = 44_100, channels = 2)
+        assertArrayEquals(original, copy)
+    }
+
+    @Test
+    fun eqProcessorAttenuatesSubBassWhilePreservingMidrange() {
+        val sr = 44_100
+        val frames = sr / 2 // 0.5 sec (enough for 20ms engagement + 45ms slew to settle)
+        val bassWave = ShortArray(frames * 2)
+        val midWave = ShortArray(frames * 2)
+        for (f in 0 until frames) {
+            val t = f.toDouble() / sr
+            val b = (sin(2.0 * PI * 55.0 * t) * 16000.0).toInt().toShort()
+            val m = (sin(2.0 * PI * 1200.0 * t) * 16000.0).toInt().toShort()
+            bassWave[f * 2] = b
+            bassWave[f * 2 + 1] = b
+            midWave[f * 2] = m
+            midWave[f * 2 + 1] = m
+        }
+
+        val bassProc = AutoMixEqAudioProcessor()
+        bassProc.setLevels(bass = 0f, treble = 1f, activeMix = true)
+        bassProc.processPcm16InPlace(bassWave, bassWave.size, sr, channels = 2)
+
+        val midProc = AutoMixEqAudioProcessor()
+        midProc.setLevels(bass = 0f, treble = 1f, activeMix = true)
+        midProc.processPcm16InPlace(midWave, midWave.size, sr, channels = 2)
+
+        val tailStart = (frames * 0.6).toInt() * 2
+        val bassTailRms = rms(bassWave, tailStart, bassWave.size)
+        val midTailRms = rms(midWave, tailStart, midWave.size)
+
+        assertTrue("55Hz bass should be strongly attenuated (<25% of original), got $bassTailRms", bassTailRms < 0.25 * 11313.0)
+        assertTrue("1200Hz mid should stay mostly intact (>80% of original), got $midTailRms", midTailRms > 0.80 * 11313.0)
+        assertTrue("Live RMS power meter should be populated", midProc.currentRmsPower > 0.05)
+    }
+
+    @Test
+    fun bassSwapCurveHoldsBassOnOutgoingThenSwapsToIncoming() {
+        val early = AutoMixCurves.evaluate(0.15f, AutoMixTechnique.BASS_SWAP)
+        assertEquals(1f, early.outgoingBass, 0.01f)
+        assertEquals(0f, early.incomingBass, 0.01f)
+        assertTrue(early.outgoingGain > early.incomingGain)
+
+        val mid = AutoMixCurves.evaluate(0.50f, AutoMixTechnique.BASS_SWAP)
+        assertEquals(0.5f, mid.outgoingBass, 0.05f)
+        assertEquals(0.5f, mid.incomingBass, 0.05f)
+        assertTrue("Summed gain must stay capped <= 1.38", mid.outgoingGain + mid.incomingGain <= 1.39f)
+
+        val late = AutoMixCurves.evaluate(0.85f, AutoMixTechnique.BASS_SWAP)
+        assertEquals(0f, late.outgoingBass, 0.01f)
+        assertEquals(1f, late.incomingBass, 0.01f)
+        assertTrue(late.incomingGain > late.outgoingGain)
+    }
+
+    @Test
+    fun filterSweepCurveClosesOutgoingTrebleAndOpensIncomingTreble() {
+        val start = AutoMixCurves.evaluate(0.05f, AutoMixTechnique.FILTER_SWEEP)
+        val end = AutoMixCurves.evaluate(0.95f, AutoMixTechnique.FILTER_SWEEP)
+        assertTrue(start.outgoingTreble > start.incomingTreble)
+        assertTrue(end.incomingTreble > end.outgoingTreble)
+    }
+
+    @Test
+    fun phaseLockSeeksEarlyOnLargeDriftAndNudgesSpeedOnSmallDrift() {
+        val plan =
+            AutoMixPlan(
+                cueOutMs = 150_000L,
+                cueInMs = 10_000L,
+                overlapMs = 15_000L,
+                technique = AutoMixTechnique.BASS_SWAP,
+                tempoRatio = 1.02f,
+                beatLocked = true,
+            )
+        val lock = AutoMixPhaseLock(plan)
+
+        // Large drift (+80ms) during early quiet window -> should request a seek on SETTLE_SAMPLES (5th) update
+        var seekAction: AutoMixPhaseLock.Action = AutoMixPhaseLock.Action.None
+        for (i in 0 until 5) {
+            val outPos = 150_500L + i * 20L
+            val expectedIn = plan.incomingTimeFor(outPos)
+            val res = lock.update(outgoingPosMs = outPos, incomingPosMs = expectedIn + 80L, progress = 0.06f)
+            if (res !is AutoMixPhaseLock.Action.None) seekAction = res
+        }
+        assertTrue("Expected SeekIncoming on +80ms early drift, got $seekAction", seekAction is AutoMixPhaseLock.Action.SeekIncoming)
+
+        // Small drift (+18ms) mid-transition -> should nudge speed slightly below tempoRatio
+        var speedAction: AutoMixPhaseLock.Action = AutoMixPhaseLock.Action.None
+        for (i in 0 until 6) {
+            val outPos = 156_000L + i * 20L
+            val expectedIn = plan.incomingTimeFor(outPos)
+            val res = lock.update(outgoingPosMs = outPos, incomingPosMs = expectedIn + 18L, progress = 0.40f)
+            if (res !is AutoMixPhaseLock.Action.None) speedAction = res
+        }
+        assertTrue("Expected SetIncomingSpeed on +18ms drift, got $speedAction", speedAction is AutoMixPhaseLock.Action.SetIncomingSpeed)
+        val nudged = (speedAction as AutoMixPhaseLock.Action.SetIncomingSpeed).speed
+        assertTrue("Nudged speed ($nudged) should slow down slightly from ${plan.tempoRatio}", nudged < plan.tempoRatio)
+        assertTrue("Nudge must stay bounded within ±2%", abs(nudged - plan.tempoRatio) <= 0.02f)
+    }
+
+    @Test
+    fun levelGuideBoostsQuietMidpointAndTapersToUnityAtEdges() {
+        val guide = AutoMixLevelGuide()
+        val edge = guide.correction(progress = 0.0f, outGain = 1f, inGain = 0f, outPower = 0.2, inPower = 0.05)
+        assertEquals(1f, edge, 0.01f)
+
+        var mid = 1f
+        repeat(20) {
+            mid = guide.correction(progress = 0.5f, outGain = 0.6f, inGain = 0.6f, outPower = 0.2, inPower = 0.2)
+        }
+        assertTrue("Level guide should lift dipped equal-gain midpoint (>1.05), got $mid", mid > 1.05f && mid <= 1.26f)
+    }
+
+    private fun rms(
+        samples: ShortArray,
+        from: Int,
+        to: Int,
+    ): Double {
+        var sum = 0.0
+        for (i in from until to) {
+            val v = samples[i].toDouble()
+            sum += v * v
+        }
+        return sqrt(sum / (to - from).coerceAtLeast(1))
+    }
+}

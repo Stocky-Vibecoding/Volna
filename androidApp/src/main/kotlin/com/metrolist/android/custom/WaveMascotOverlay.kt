@@ -3271,6 +3271,29 @@ private fun WaveFilterSheetContent(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    text = "DJ-автомикс (сведение в бит)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Подгон BPM, бас-свап EQ, пропуск тихого вступления и цепочка по темпу",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            ExpressiveSwitch(
+                checked = config.autoMixEnabled,
+                onCheckedChange = { enabled -> onUpdate { it.copy(autoMixEnabled = enabled) } },
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (hasActiveFilters) {
@@ -4309,6 +4332,15 @@ fun CustomEngineSettingsContent(
                             description = "Меняет жанр после 5 быстрых скипов подряд • мягкая докрутка на 3 скипах и двойной тап по маскоту работают всегда",
                             checked = cfg.waveAutoPivotEnabled,
                             onCheckedChange = { v -> configStore.update { it.copy(waveAutoPivotEnabled = v) } },
+                        ),
+                    )
+                    add(
+                        customSwitchItem(
+                            icon = MetrolistIcons.Outlined.Equalizer,
+                            title = "DJ-автомикс (битматчинг и бас-свап)",
+                            description = "Сводит треки в бит по сетке долей, меняет бас эквалайзером и пропускает тихие вступления",
+                            checked = cfg.autoMixEnabled,
+                            onCheckedChange = { v -> configStore.update { it.copy(autoMixEnabled = v) } },
                         ),
                     )
                     add(

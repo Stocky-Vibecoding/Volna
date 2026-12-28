@@ -2765,6 +2765,9 @@ class AiWaveEngine(
                 WaveTasteModel.smoothSequenceByEnergyAndArtist(
                     items = diversified,
                     artistKeyOf = { it.primaryArtistKey() },
+                    bpmOf = { com.metrolist.android.custom.automix.AutoMixAnalyzerService.getSignature(it.id)?.primaryBpm?.toDouble() },
+                    keyOf = { com.metrolist.android.custom.automix.AutoMixAnalyzerService.getSignature(it.id)?.primaryKey },
+                    djAutoMixMode = cfg.autoMixEnabled,
                 )
             if (smoothed.isNotEmpty()) {
                 val topReasons =

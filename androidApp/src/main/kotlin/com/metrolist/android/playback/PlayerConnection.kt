@@ -38,7 +38,10 @@ import com.metrolist.shared.settings.MusicVideoQuality
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.state.SongLikeState
+import com.metrolist.shared.ui.player.CustomAutoMixBridge
 import com.metrolist.shared.ui.player.CustomPlayerMenuBridge
+import com.metrolist.android.custom.automix.AutoMixController
+import com.metrolist.android.custom.automix.AutoMixPhase
 import com.metrolist.shared.utils.normalizePlaybackTempo
 import com.metrolist.shared.youtube.playback.PlaybackResource
 import kotlinx.coroutines.CancellationException
@@ -449,6 +452,93 @@ class PlayerConnection(
         }
         CustomPlayerMenuBridge.onSelectSourceForSong = { songId, prefName ->
             switchSourceFromMenu(songId, prefName)
+        }
+        CustomAutoMixBridge.onToggleAutoMix = {
+            val store = CustomConfigStore.sharedInstance
+            if (store != null) {
+                val nextVal = !store.current.autoMixEnabled
+                store.update { it.copy(autoMixEnabled = nextVal) }
+                if (!nextVal) {
+                    AutoMixController.clear()
+                }
+            }
+        }
+        scope.launch {
+            CustomConfigStore.sharedInstance?.config?.collect { cfg ->
+                CustomAutoMixBridge.enabled = cfg.autoMixEnabled
+                if (!cfg.autoMixEnabled) {
+                    CustomAutoMixBridge.phaseKind = CustomAutoMixBridge.PHASE_IDLE
+                    CustomAutoMixBridge.mixProgress = 0f
+                    CustomAutoMixBridge.cueOutMs = 0L
+                }
+            }
+        }
+        scope.launch {
+            combine(AutoMixController.phase, _queueSongs, _currentMediaItemIndex) { phase, songs, idx ->
+                Triple(phase, songs, idx)
+            }.collect { (phase, songs, idx) ->
+                val queueNext = songs.getOrNull(idx + 1)
+                when (phase) {
+                    is AutoMixPhase.Idle -> {
+                        CustomAutoMixBridge.phaseKind = CustomAutoMixBridge.PHASE_IDLE
+                        CustomAutoMixBridge.nextSongId = queueNext?.id
+                        CustomAutoMixBridge.nextTitle = queueNext?.title
+                        CustomAutoMixBridge.nextThumbnailUrl = queueNext?.thumbnail
+                        CustomAutoMixBridge.cueOutMs = 0L
+                        CustomAutoMixBridge.overlapMs = 0L
+                        CustomAutoMixBridge.techniqueLabel = ""
+                        CustomAutoMixBridge.mixProgress = 0f
+                        CustomAutoMixBridge.metaBadge = null
+                    }
+
+                    is AutoMixPhase.Preparing -> {
+                        val matched = songs.firstOrNull { it.id == phase.nextSongId } ?: queueNext
+                        CustomAutoMixBridge.phaseKind = CustomAutoMixBridge.PHASE_PREPARING
+                        CustomAutoMixBridge.nextSongId = phase.nextSongId
+                        CustomAutoMixBridge.nextTitle = phase.nextTitle
+                        CustomAutoMixBridge.nextThumbnailUrl = matched?.thumbnail
+                        CustomAutoMixBridge.cueOutMs = 0L
+                        CustomAutoMixBridge.overlapMs = 0L
+                        CustomAutoMixBridge.techniqueLabel = ""
+                        CustomAutoMixBridge.mixProgress = 0f
+                        CustomAutoMixBridge.metaBadge = null
+                    }
+
+                    is AutoMixPhase.Armed -> {
+                        val matched = songs.firstOrNull { it.id == phase.nextSongId } ?: queueNext
+                        CustomAutoMixBridge.phaseKind = CustomAutoMixBridge.PHASE_ARMED
+                        CustomAutoMixBridge.nextSongId = phase.nextSongId
+                        CustomAutoMixBridge.nextTitle = phase.nextTitle
+                        CustomAutoMixBridge.nextThumbnailUrl = matched?.thumbnail
+                        CustomAutoMixBridge.cueOutMs = phase.plan.cueOutMs
+                        CustomAutoMixBridge.overlapMs = phase.plan.overlapMs
+                        CustomAutoMixBridge.techniqueLabel = phase.plan.technique.uiLabel
+                        CustomAutoMixBridge.mixProgress = 0f
+                        CustomAutoMixBridge.metaBadge =
+                            listOfNotNull(
+                                phase.plan.bpm?.let { "${it.toInt()} BPM" },
+                                phase.plan.keyPair,
+                            ).joinToString(" • ").takeIf { it.isNotBlank() }
+                    }
+
+                    is AutoMixPhase.Mixing -> {
+                        val matched = songs.firstOrNull { it.id == phase.nextSongId } ?: queueNext
+                        CustomAutoMixBridge.phaseKind = CustomAutoMixBridge.PHASE_MIXING
+                        CustomAutoMixBridge.nextSongId = phase.nextSongId
+                        CustomAutoMixBridge.nextTitle = phase.nextTitle
+                        CustomAutoMixBridge.nextThumbnailUrl = matched?.thumbnail
+                        CustomAutoMixBridge.cueOutMs = phase.plan.cueOutMs
+                        CustomAutoMixBridge.overlapMs = phase.plan.overlapMs
+                        CustomAutoMixBridge.techniqueLabel = phase.plan.technique.uiLabel
+                        CustomAutoMixBridge.mixProgress = phase.progress
+                        CustomAutoMixBridge.metaBadge =
+                            listOfNotNull(
+                                phase.plan.bpm?.let { "${it.toInt()} BPM" },
+                                phase.plan.keyPair,
+                            ).joinToString(" • ").takeIf { it.isNotBlank() }
+                    }
+                }
+            }
         }
         scope.launch {
             combine(_currentSong, _currentPlaybackResource, ResolverDiagnostics.revision) { song, res, _ ->

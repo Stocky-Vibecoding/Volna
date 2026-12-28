@@ -32,6 +32,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -84,6 +85,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -922,6 +924,25 @@ fun PlayerScreen(
                                     onClick = {
                                         showPlayerMenu = false
                                         showSourcePickerDialog = true
+                                    },
+                                ),
+                            )
+                        }
+                        if (CustomAutoMixBridge.onToggleAutoMix != null) {
+                            add(
+                                PlayerMenuAction(
+                                    icon = MetrolistIcons.Outlined.Equalizer,
+                                    title = if (CustomAutoMixBridge.enabled) "DJ-автомикс: вкл" else "DJ-автомикс: выкл",
+                                    description =
+                                        if (CustomAutoMixBridge.enabled) {
+                                            CustomAutoMixBridge.metaBadge
+                                                ?: "Битматчинг, бас-свап EQ и умные переходы"
+                                        } else {
+                                            "Включить сведение треков в бит"
+                                        },
+                                    onClick = {
+                                        showPlayerMenu = false
+                                        CustomAutoMixBridge.onToggleAutoMix?.invoke()
                                     },
                                 ),
                             )
@@ -2147,8 +2168,35 @@ fun PlayerScreen(
                                                         modifier = Modifier.fillMaxWidth(),
                                                         buttonHeight = primaryControlSize,
                                                         playPauseFocusRequester = playPauseFocusRequester,
+                                                        mixProgress =
+                                                            if (
+                                                                CustomAutoMixBridge.enabled &&
+                                                                CustomAutoMixBridge.phaseKind == CustomAutoMixBridge.PHASE_MIXING
+                                                            ) {
+                                                                CustomAutoMixBridge.mixProgress
+                                                            } else {
+                                                                0f
+                                                            },
                                                     )
                                                 }
+                                            }
+                                            val showAutoMixCapsule =
+                                                CustomAutoMixBridge.enabled &&
+                                                    CustomAutoMixBridge.onToggleAutoMix != null &&
+                                                    (CustomAutoMixBridge.phaseKind != CustomAutoMixBridge.PHASE_IDLE || nextSong != null)
+                                            AnimatedVisibility(
+                                                visible = showAutoMixCapsule,
+                                                enter = fadeIn() + expandVertically(),
+                                                exit = fadeOut() + shrinkVertically(),
+                                            ) {
+                                                AutoMixLiveCapsule(
+                                                    viewModel = viewModel,
+                                                    fallbackNextTitle = nextSong?.title,
+                                                    fallbackNextThumb = nextSong?.thumbnail,
+                                                    textColor = textBackgroundColor,
+                                                    onToggleAutoMix = { CustomAutoMixBridge.onToggleAutoMix?.invoke() },
+                                                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                                                )
                                             }
                                         }
                                     }
@@ -2534,6 +2582,165 @@ fun PlayerScreen(
             }
         }
     }
+}
+
+@Composable
+private fun AutoMixLiveCapsule(
+    viewModel: PlayerViewModel,
+    fallbackNextTitle: String?,
+    fallbackNextThumb: String?,
+    textColor: Color,
+    onToggleAutoMix: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val positionMs by viewModel.currentPosition.collectAsState()
+    val phase = CustomAutoMixBridge.phaseKind
+    val isMixing = phase == CustomAutoMixBridge.PHASE_MIXING
+    val isArmed = phase == CustomAutoMixBridge.PHASE_ARMED
+    val isPreparing = phase == CustomAutoMixBridge.PHASE_PREPARING
+    val nextTitle = CustomAutoMixBridge.nextTitle?.takeIf { it.isNotBlank() } ?: fallbackNextTitle.orEmpty()
+    val nextThumb = CustomAutoMixBridge.nextThumbnailUrl ?: fallbackNextThumb
+    val metaBadge = CustomAutoMixBridge.metaBadge
+    val accent = Color(0xFF2EE6D6)
+
+    val statusText =
+        when {
+            isMixing -> {
+                val tech = CustomAutoMixBridge.techniqueLabel.ifBlank { "Бас-свап эквалайзером" }
+                "Смешиваем · $tech"
+            }
+
+            isArmed -> {
+                val remainingMs = (CustomAutoMixBridge.cueOutMs - positionMs).coerceAtLeast(0L)
+                val countdown = formatAutoMixCountdown(remainingMs)
+                "Далее · переход через $countdown"
+            }
+
+            isPreparing -> "Далее · готовит переход…"
+            else -> "Далее · DJ-автомикс активен"
+        }
+
+    val subtitleText =
+        when {
+            nextTitle.isNotBlank() && !metaBadge.isNullOrBlank() -> "$nextTitle · $metaBadge"
+            nextTitle.isNotBlank() -> nextTitle
+            !metaBadge.isNullOrBlank() -> metaBadge
+            else -> "Подбор точки входа и BPM"
+        }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color =
+            if (isMixing) {
+                accent.copy(alpha = 0.16f)
+            } else {
+                textColor.copy(alpha = 0.10f)
+            },
+        border =
+            BorderStroke(
+                width = 1.dp,
+                color = if (isMixing) accent.copy(alpha = 0.55f) else textColor.copy(alpha = 0.14f),
+            ),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (!nextThumb.isNullOrBlank()) {
+                    AsyncImage(
+                        url = nextThumb,
+                        contentDescription = nextTitle,
+                        contentScale = ContentScale.Crop,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)),
+                    )
+                } else {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(accent.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = MetrolistIcons.Outlined.Equalizer,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isMixing || isArmed) accent else textColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = subtitleText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = textColor.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Surface(
+                    onClick = onToggleAutoMix,
+                    shape = RoundedCornerShape(999.dp),
+                    color = accent.copy(alpha = 0.20f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.50f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = MetrolistIcons.Outlined.Equalizer,
+                            contentDescription = "Выключить DJ-автомикс",
+                            tint = accent,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "DJ",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = accent,
+                        )
+                    }
+                }
+            }
+
+            if (isMixing) {
+                LinearProgressIndicator(
+                    progress = { CustomAutoMixBridge.mixProgress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(2.5.dp),
+                    color = accent,
+                    trackColor = accent.copy(alpha = 0.16f),
+                )
+            }
+        }
+    }
+}
+
+private fun formatAutoMixCountdown(remainingMs: Long): String {
+    val totalSec = ((remainingMs + 500L) / 1_000L).coerceAtLeast(0L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    val secStr = if (sec < 10L) "0$sec" else "$sec"
+    return "$min:$secStr"
 }
 
 @Composable

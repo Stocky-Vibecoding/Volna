@@ -213,6 +213,7 @@ class App :
         CustomAuthWebViewHelper.registerContext(applicationContext)
         GeminiUsageTracker.init(applicationContext)
         CommunityListsManager.init(applicationContext)
+        com.metrolist.android.custom.automix.AutoMixAnalyzerService.init(applicationContext)
         ExternalLyricsBridge.primaryFetcher = { title, artist, _, videoId ->
             val binding = TrackBindingCache.get(videoId.orEmpty(), artist, title)
             val ymId =

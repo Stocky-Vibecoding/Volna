@@ -107,6 +107,23 @@ interface AndroidPlaybackPlayer {
 
     fun resumeNextPlayback()
 
+    fun seekNextPlayback(positionMs: Long) {}
+
+    fun setNextPlaybackSpeed(speed: Float) {}
+
+    fun setAutoMixEq(
+        outgoingBass: Float,
+        outgoingTreble: Float,
+        incomingBass: Float,
+        incomingTreble: Float,
+    ) {}
+
+    fun resetAutoMixEq() {}
+
+    fun currentDeckRmsPower(): Pair<Double, Double> = 0.0 to 0.0
+
+    fun glideCurrentPlaybackSpeedToUser(durationMs: Long = 3_500L) {}
+
     fun isPreloadedPlaybackActive(token: PlaybackPreloadToken): Boolean
 
     fun setAudioOutputEnabled(enabled: Boolean)

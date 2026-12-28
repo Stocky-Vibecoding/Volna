@@ -1,0 +1,231 @@
+package com.metrolist.android.custom.automix
+
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Состояние обеих дек в конкретный момент перехода (`progress` 0..1).
+ */
+data class AutoMixFrameState(
+    val outgoingGain: Float,
+    val incomingGain: Float,
+    val outgoingBass: Float,
+    val outgoingTreble: Float,
+    val incomingBass: Float,
+    val incomingTreble: Float,
+)
+
+/**
+ * Кривые громкости и 2-полосного DJ EQ (Bass-Swap / Filter-Sweep / Smooth Fade)
+ * с ограничением суммарного пика, чтобы два трека не клипповали на середине сведения.
+ */
+object AutoMixCurves {
+    private const val MAX_SUM_SMOOTH = 1.22f
+    private const val MAX_SUM_BASS_SWAP = 1.38f
+
+    fun evaluate(
+        progress: Float,
+        technique: AutoMixTechnique,
+        bassSwapPoint: Float = 0.5f,
+        bassSwapHalfWidth: Float = 0.08f,
+    ): AutoMixFrameState {
+        val t = progress.coerceIn(0f, 1f)
+        val swapCenter = bassSwapPoint.coerceIn(0.25f, 0.75f)
+        val halfW = bassSwapHalfWidth.coerceIn(0.03f, 0.2f)
+
+        val (rawOut, rawIn, outBass, outTreble, inBass, inTreble) =
+            when (technique) {
+                AutoMixTechnique.BASS_SWAP -> {
+                    val outG = if (t < swapCenter) 1f else cos(((t - swapCenter) / (1f - swapCenter)) * (PI / 2.0)).toFloat()
+                    val inG = if (t < swapCenter) sin((t / swapCenter) * (PI / 2.0)).toFloat() else 1f
+                    val swap = smoothStep((t - (swapCenter - halfW)) / (2f * halfW))
+                    // До точки swap бас держит уходящий трек, новый заходит без низа (0.0); в точке swap бас меняется местами
+                    SixValues(
+                        a = outG,
+                        b = inG,
+                        c = 1f - swap,
+                        d = 1f,
+                        e = swap,
+                        f = 1f,
+                    )
+                }
+
+                AutoMixTechnique.FILTER_SWEEP -> {
+                    val outG = cos(t * (PI / 2.0)).toFloat()
+                    val inG = sin(t * (PI / 2.0)).toFloat()
+                    val swap = smoothStep((t - (swapCenter - halfW)) / (2f * halfW))
+                    // Уходящий плавно прикрывает верх (LPF), входящий раскрывается и забирает бас
+                    val outTr = (1f - 0.85f * smoothStep(t)).coerceIn(0.15f, 1f)
+                    val inTr = (0.20f + 0.80f * smoothStep(t)).coerceIn(0.20f, 1f)
+                    SixValues(
+                        a = outG,
+                        b = inG,
+                        c = 1f - swap,
+                        d = outTr,
+                        e = swap,
+                        f = inTr,
+                    )
+                }
+
+                AutoMixTechnique.SMOOTH_FADE -> {
+                    val outG = cos(t * (PI / 2.0)).toFloat()
+                    val inG = sin(t * (PI / 2.0)).toFloat()
+                    SixValues(a = outG, b = inG, c = 1f, d = 1f, e = 1f, f = 1f)
+                }
+            }
+
+        val cap = if (technique == AutoMixTechnique.SMOOTH_FADE) MAX_SUM_SMOOTH else MAX_SUM_BASS_SWAP
+        val sum = rawOut + rawIn
+        val trim = if (sum > cap && sum > 0f) cap / sum else 1f
+
+        return AutoMixFrameState(
+            outgoingGain = (rawOut * trim).coerceIn(0f, 1f),
+            incomingGain = (rawIn * trim).coerceIn(0f, 1f),
+            outgoingBass = outBass.coerceIn(0f, 1f),
+            outgoingTreble = outTreble.coerceIn(0f, 1f),
+            incomingBass = inBass.coerceIn(0f, 1f),
+            incomingTreble = inTreble.coerceIn(0f, 1f),
+        )
+    }
+
+    private fun smoothStep(x: Float): Float {
+        val c = x.coerceIn(0f, 1f)
+        return c * c * (3f - 2f * c)
+    }
+
+    private data class SixValues(
+        val a: Float,
+        val b: Float,
+        val c: Float,
+        val d: Float,
+        val e: Float,
+        val f: Float,
+    )
+}
+
+/**
+ * Держит входящую деку точно в фазе сетки долей уходящего трека во время битматчинга:
+ * - если в начале (пока входящая дека тихая, `progress < 0.18`) рассинхрон > 35 мс — отдаёт точечный seek;
+ * - дальше подстраивает скорость в пределах ±1.5% (`tempoRatio * (1 + nudge)`), чтобы убрать дрейф часов двух ExoPlayer.
+ */
+class AutoMixPhaseLock(
+    private val plan: AutoMixPlan,
+) {
+    sealed interface Action {
+        data object None : Action
+
+        data class SeekIncoming(
+            val targetMs: Long,
+        ) : Action
+
+        data class SetIncomingSpeed(
+            val speed: Float,
+        ) : Action
+    }
+
+    private var smoothedErrorMs = 0.0
+    private var samples = 0
+    private var seeks = 0
+    private var lastSpeed = plan.tempoRatio
+    private var givenUp = false
+
+    fun update(
+        outgoingPosMs: Long,
+        incomingPosMs: Long,
+        progress: Float,
+    ): Action {
+        if (!plan.beatLocked || givenUp) return Action.None
+        if (progress >= RELEASE_PROGRESS) {
+            return if (abs(lastSpeed - plan.tempoRatio) >= MIN_SPEED_STEP) {
+                lastSpeed = plan.tempoRatio
+                Action.SetIncomingSpeed(plan.tempoRatio)
+            } else {
+                Action.None
+            }
+        }
+        val expectedInMs = plan.incomingTimeFor(outgoingPosMs)
+        val err = (incomingPosMs - expectedInMs).toDouble()
+        smoothedErrorMs = if (samples == 0) err else smoothedErrorMs * 0.70 + err * 0.30
+        samples++
+        if (samples < SETTLE_SAMPLES) return Action.None
+
+        if (abs(smoothedErrorMs) > SEEK_THRESHOLD_MS && seeks < MAX_SEEKS && progress < SEEK_WINDOW_PROGRESS) {
+            seeks++
+            samples = 0
+            val corrected = (incomingPosMs - smoothedErrorMs).toLong().coerceAtLeast(0L)
+            return Action.SeekIncoming(corrected)
+        }
+        if (abs(smoothedErrorMs) > GIVE_UP_MS && progress >= SEEK_WINDOW_PROGRESS) {
+            givenUp = true
+            lastSpeed = plan.tempoRatio
+            return Action.SetIncomingSpeed(plan.tempoRatio)
+        }
+
+        val nudge =
+            if (abs(smoothedErrorMs) < DEADBAND_MS) {
+                0.0
+            } else {
+                (-smoothedErrorMs / CORRECTION_HORIZON_MS).coerceIn(-MAX_NUDGE, MAX_NUDGE)
+            }
+        val nextSpeed = (plan.tempoRatio * (1.0 + nudge)).toFloat().coerceIn(0.85f, 1.15f)
+        if (abs(nextSpeed - lastSpeed) >= MIN_SPEED_STEP) {
+            lastSpeed = nextSpeed
+            return Action.SetIncomingSpeed(nextSpeed)
+        }
+        return Action.None
+    }
+
+    companion object {
+        private const val SETTLE_SAMPLES = 5
+        private const val SEEK_THRESHOLD_MS = 35.0
+        private const val MAX_SEEKS = 2
+        private const val SEEK_WINDOW_PROGRESS = 0.18f
+        private const val RELEASE_PROGRESS = 0.90f
+        private const val DEADBAND_MS = 6.0
+        private const val CORRECTION_HORIZON_MS = 1_400.0
+        private const val MAX_NUDGE = 0.015
+        private const val MIN_SPEED_STEP = 0.0015f
+        private const val GIVE_UP_MS = 160.0
+    }
+}
+
+/**
+ * Автоматически удерживает ровную суммарную громкость во время сведения
+ * (не даёт провала при входе тихого интро под громкое аутро и не перегружает сумму).
+ */
+class AutoMixLevelGuide {
+    private var smoothed = 1f
+
+    fun correction(
+        progress: Float,
+        outGain: Float,
+        inGain: Float,
+        outPower: Double,
+        inPower: Double,
+    ): Float {
+        val wanted =
+            if (outPower < MIN_POWER || inPower < MIN_POWER) {
+                1f
+            } else {
+                val predicted = outGain * outGain * outPower + inGain * inGain * inPower
+                val target = (1.0 - progress) * outPower + progress * inPower
+                val raw = sqrt(target / predicted.coerceAtLeast(MIN_POWER)).toFloat().coerceIn(MIN_TRIM, MAX_TRIM)
+                val edge = (minOf(progress, 1f - progress) / EDGE_PROGRESS).coerceIn(0f, 1f)
+                val taper = sin(edge * (PI / 2.0)).toFloat().let { it * it }
+                1f + (raw - 1f) * taper
+            }
+        smoothed += (wanted - smoothed) * SMOOTHING
+        return smoothed
+    }
+
+    companion object {
+        private const val MIN_POWER = 1e-7
+        private const val MIN_TRIM = 0.74f // ~ -2.6 dB
+        private const val MAX_TRIM = 1.26f // ~ +2.0 dB
+        private const val EDGE_PROGRESS = 0.10f
+        private const val SMOOTHING = 0.16f
+    }
+}

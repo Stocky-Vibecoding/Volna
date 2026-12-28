@@ -1,0 +1,245 @@
+package com.metrolist.android.custom.automix
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.sin
+
+class AutoMixStage1Test {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun dspAnalyzerDetectsBpmLeadingSilenceAndCamelotKey() {
+        val sampleRate = 22_050
+        val totalSec = 24
+        val pcm = FloatArray(sampleRate * totalSec)
+        val silenceSec = 2.0
+        val targetBpm = 128.0
+        val beatPeriodSec = 60.0 / targetBpm
+
+        // Синтезируем 2с тишины + чёткий 4/4 кик (128 BPM) с акцентом на 1-ю долю + аккорд C-minor (C4, Eb4, G4)
+        val cMinorFreqs = doubleArrayOf(261.63, 311.13, 392.00, 523.25)
+        for (i in pcm.indices) {
+            val t = i.toDouble() / sampleRate
+            if (t < silenceSec) continue
+            val localT = t - silenceSec
+            val beatIndex = (localT / beatPeriodSec).toInt()
+            val posInBeat = localT - beatIndex * beatPeriodSec
+
+            // Бочка с экспоненциальным спадом (1-я доля такта громче)
+            val accent = if (beatIndex % 4 == 0) 1.0 else 0.72
+            val kickEnv = exp(-posInBeat * 28.0)
+            val kickFreq = 55.0 + 95.0 * exp(-posInBeat * 35.0)
+            val kick = accent * kickEnv * sin(2.0 * PI * kickFreq * posInBeat) * 0.65
+
+            // Мягкий аккорд C-minor (Camelot 5A)
+            var chord = 0.0
+            for (f in cMinorFreqs) chord += sin(2.0 * PI * f * t)
+            chord *= 0.09
+
+            pcm[i] = (kick + chord).toFloat().coerceIn(-1f, 1f)
+        }
+
+        val analysis =
+            AutoMixDspAnalyzer.analyzeWindow(
+                pcm = pcm,
+                sampleRate = sampleRate,
+                windowStartMs = 0L,
+                isIntro = true,
+            )
+        assertNotNull(analysis)
+        val win = analysis!!
+        assertTrue("Audible start should detect ~2s silence, got ${win.audibleStartMs}", win.audibleStartMs in 1_850L..2_200L)
+        assertEquals(40, win.energyProfile.size)
+        assertNotNull("BeatGrid must be detected", win.grid)
+        val grid = win.grid!!
+        assertTrue("BPM expected ~128, got ${grid.bpm}", abs(grid.bpm - 128f) <= 2.0f)
+        assertTrue("Beat confidence should be high, got ${grid.confidence}", grid.confidence >= 0.55f)
+        assertEquals("C-minor should map to Camelot 5A", CamelotKey(5, 'A'), win.camelotKey)
+        assertTrue("Key confidence should be confident, got ${win.keyConfidence}", win.keyConfidence >= 0.5f)
+    }
+
+    @Test
+    fun camelotWheelEvaluatesHarmonicCompatibility() {
+        assertEquals(HarmonicCompatibility.PERFECT, CamelotWheel.evaluate(CamelotKey(5, 'A'), CamelotKey(5, 'A')))
+        assertEquals(HarmonicCompatibility.PERFECT, CamelotWheel.evaluate(CamelotKey(5, 'A'), CamelotKey(5, 'B')))
+        assertEquals(HarmonicCompatibility.ADJACENT, CamelotWheel.evaluate(CamelotKey(12, 'A'), CamelotKey(1, 'A')))
+        assertEquals(HarmonicCompatibility.ENERGY_BOOST, CamelotWheel.evaluate(CamelotKey(5, 'A'), CamelotKey(7, 'A')))
+        assertEquals(HarmonicCompatibility.CLASH, CamelotWheel.evaluate(CamelotKey(5, 'A'), CamelotKey(11, 'A')))
+    }
+
+    @Test
+    fun lrcParserExtractsVocalSpansAndSkipsInstrumentalLines() {
+        val lrc =
+            """
+            [00:02.00] ♪
+            [00:10.50] Первая строчка куплета
+            [00:14.00] Вторая строчка куплета
+            [00:18.00] ...
+            [02:40.00] Финальный припев
+            """.trimIndent()
+        val spans = AutoMixDspAnalyzer.parseVocalSpansFromLrc(lrc, durationMs = 180_000L)
+        assertEquals(3, spans.size)
+        assertEquals(10_500L, spans[0].startMs)
+        assertEquals(14_000L, spans[0].endMs)
+        assertEquals(14_000L, spans[1].startMs)
+        assertEquals(18_000L, spans[1].endMs)
+        assertEquals(160_000L, spans[2].startMs)
+    }
+
+    @Test
+    fun plannerSelectsBassSwapForCompatibleTracksAndSkipsSilentIntro() {
+        val outSig = fakeSignature(id = "out", durMs = 190_000L, bpm = 126f, key = CamelotKey(5, 'A'), introSilenceMs = 0L)
+        val inSig = fakeSignature(id = "in", durMs = 200_000L, bpm = 128f, key = CamelotKey(6, 'A'), introSilenceMs = 9_500L)
+
+        val decision =
+            AutoMixTransitionPlanner.plan(
+                AutoMixPlanInput(
+                    outgoing = AutoMixTrackMeta("out", "Track A", "Artist A", 190_000L),
+                    incoming = AutoMixTrackMeta("in", "Track B", "Artist B", 200_000L),
+                    outgoingSignature = outSig,
+                    incomingSignature = inSig,
+                ),
+            )
+        assertTrue("Expected AutoMixPlan, got $decision", decision is AutoMixPlan)
+        val plan = decision as AutoMixPlan
+        assertEquals(AutoMixTechnique.BASS_SWAP, plan.technique)
+        assertTrue(plan.beatLocked)
+        assertTrue("Tempo ratio should match ~126/128, got ${plan.tempoRatio}", abs(plan.tempoRatio - (126f / 128f)) < 0.01f)
+        assertNotNull(plan.bassSwapAtMs)
+        assertTrue("Bass swap must lie inside overlap", plan.bassSwapAtMs!! in plan.cueOutMs..plan.endOutMs)
+        assertTrue("Incoming cue should skip ~9.5s intro silence, got ${plan.cueInMs}", plan.cueInMs >= 9_000L)
+        assertEquals("5A → 6A", plan.keyPair)
+    }
+
+    @Test
+    fun plannerSwitchesToShortFilterSweepOnHarmonicClash() {
+        val outSig = fakeSignature(id = "out", durMs = 190_000L, bpm = 128f, key = CamelotKey(5, 'A'))
+        val inSig = fakeSignature(id = "in", durMs = 195_000L, bpm = 128f, key = CamelotKey(11, 'A'))
+
+        val plan =
+            AutoMixTransitionPlanner.plan(
+                AutoMixPlanInput(
+                    outgoing = AutoMixTrackMeta("out", "Track A", "Artist A", 190_000L),
+                    incoming = AutoMixTrackMeta("in", "Track B", "Artist B", 195_000L),
+                    outgoingSignature = outSig,
+                    incomingSignature = inSig,
+                ),
+            ) as AutoMixPlan
+
+        assertEquals(AutoMixTechnique.FILTER_SWEEP, plan.technique)
+        assertEquals(4, plan.bars)
+        assertTrue(plan.beatLocked)
+    }
+
+    @Test
+    fun plannerFallsBackToSmoothFadeWhenTemposDifferWidely() {
+        val outSig = fakeSignature(id = "out", durMs = 190_000L, bpm = 85f, key = CamelotKey(5, 'A'))
+        val inSig = fakeSignature(id = "in", durMs = 195_000L, bpm = 145f, key = CamelotKey(5, 'A'))
+
+        val plan =
+            AutoMixTransitionPlanner.plan(
+                AutoMixPlanInput(
+                    outgoing = AutoMixTrackMeta("out", "Slow", "Artist A", 190_000L),
+                    incoming = AutoMixTrackMeta("in", "Fast", "Artist B", 195_000L),
+                    outgoingSignature = outSig,
+                    incomingSignature = inSig,
+                ),
+            ) as AutoMixPlan
+
+        assertEquals(AutoMixTechnique.SMOOTH_FADE, plan.technique)
+        assertFalse(plan.beatLocked)
+        assertEquals(1f, plan.tempoRatio, 0.0001f)
+    }
+
+    @Test
+    fun plannerBypassesShortOrAlbumConsecutiveTracks() {
+        val shortDecision =
+            AutoMixTransitionPlanner.plan(
+                AutoMixPlanInput(
+                    outgoing = AutoMixTrackMeta("s1", "Skit", "Artist", 18_000L),
+                    incoming = AutoMixTrackMeta("s2", "Track", "Artist", 180_000L),
+                ),
+            )
+        assertTrue(shortDecision is AutoMixBypass)
+
+        val albumDecision =
+            AutoMixTransitionPlanner.plan(
+                AutoMixPlanInput(
+                    outgoing = AutoMixTrackMeta("a1", "Part 1", "Artist", 180_000L, albumId = "alb1"),
+                    incoming = AutoMixTrackMeta("a2", "Part 2", "Artist", 190_000L, albumId = "alb1"),
+                    isConsecutiveAlbumTrack = true,
+                ),
+            )
+        assertTrue(albumDecision is AutoMixBypass)
+    }
+
+    @Test
+    fun signatureStoreRoundTripsToDisk() {
+        val store = AutoMixSignatureStore(tempFolder.newFolder("automix_sigs"))
+        val original =
+            fakeSignature(id = "ym_123456", durMs = 210_000L, bpm = 124.5f, key = CamelotKey(8, 'B'))
+                .copy(vocals = listOf(VocalSpan(12_000L, 16_000L), VocalSpan(180_000L, 184_000L)))
+        store.put(original)
+
+        // Создаём новый экземпляр store поверх той же папки — читаем строго с диска
+        val reloaded = AutoMixSignatureStore(store.let { tempFolder.root.resolve("automix_sigs") }).get("ym_123456")
+        assertNotNull(reloaded)
+        assertEquals(original.durationMs, reloaded!!.durationMs)
+        assertEquals(original.primaryBpm!!, reloaded.primaryBpm!!, 0.01f)
+        assertEquals(CamelotKey(8, 'B'), reloaded.primaryKey)
+        assertEquals(2, reloaded.vocals?.size)
+    }
+
+    private fun fakeSignature(
+        id: String,
+        durMs: Long,
+        bpm: Float,
+        key: CamelotKey,
+        introSilenceMs: Long = 0L,
+    ): TrackAcousticSignature {
+        val barMs = (60_000.0 / bpm) * 4.0
+        val intro =
+            WindowAcousticAnalysis(
+                startMs = 0L,
+                endMs = 40_000L,
+                audibleStartMs = introSilenceMs,
+                audibleEndMs = 40_000L,
+                energyAnchorMs = introSilenceMs + 1_000L,
+                meanRmsDb = -12f,
+                energyProfile = FloatArray(40) { i -> if (i * 1000L < introSilenceMs) 0.05f else 0.85f },
+                grid = BeatGrid(bpm = bpm, firstDownbeatMs = introSilenceMs.toDouble(), confidence = 0.88f, barConfidence = 0.8f),
+                camelotKey = key,
+                keyConfidence = 0.78f,
+            )
+        val outroStart = (durMs - 40_000L).coerceAtLeast(0L)
+        val outro =
+            WindowAcousticAnalysis(
+                startMs = outroStart,
+                endMs = durMs,
+                audibleStartMs = outroStart,
+                audibleEndMs = durMs - 1_500L,
+                energyAnchorMs = durMs - 12_000L,
+                meanRmsDb = -13f,
+                energyProfile = FloatArray(40) { i -> (1f - i / 50f).coerceIn(0.15f, 0.9f) },
+                grid = BeatGrid(bpm = bpm, firstDownbeatMs = outroStart + (barMs * 0.5), confidence = 0.86f, barConfidence = 0.75f),
+                camelotKey = key,
+                keyConfidence = 0.76f,
+            )
+        return TrackAcousticSignature(
+            trackKey = id,
+            durationMs = durMs,
+            intro = intro,
+            outro = outro,
+            vocals = emptyList(),
+        )
+    }
+}

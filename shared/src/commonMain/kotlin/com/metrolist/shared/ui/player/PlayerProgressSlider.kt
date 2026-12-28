@@ -6,9 +6,12 @@
 package com.metrolist.shared.ui.player
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -150,7 +153,48 @@ internal fun PlayerProgressSlider(
             stringResource(Res.string.playback_position_time, elapsedText, durationText)
         }
 
+    val cueOutFraction =
+        if (
+            CustomAutoMixBridge.enabled &&
+            !isLive &&
+            duration > 0L &&
+            (
+                CustomAutoMixBridge.phaseKind == CustomAutoMixBridge.PHASE_ARMED ||
+                    CustomAutoMixBridge.phaseKind == CustomAutoMixBridge.PHASE_MIXING
+            ) &&
+            CustomAutoMixBridge.cueOutMs in 1L until duration
+        ) {
+            (CustomAutoMixBridge.cueOutMs.toFloat() / duration.toFloat()).coerceIn(0.05f, 0.98f)
+        } else {
+            null
+        }
+    val cueAccentColor = Color(0xFF2EE6D6)
+
     key(songId, isLive) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .drawWithContent {
+                        drawContent()
+                        if (cueOutFraction != null && size.width > 0f) {
+                            val padPx = 10.dp.toPx()
+                            val usableW = (size.width - padPx * 2f).coerceAtLeast(1f)
+                            val cx = padPx + usableW * cueOutFraction
+                            val cy = size.height / 2f
+                            drawCircle(
+                                color = cueAccentColor.copy(alpha = 0.28f),
+                                radius = 7.dp.toPx(),
+                                center = Offset(cx, cy),
+                            )
+                            drawCircle(
+                                color = cueAccentColor,
+                                radius = 3.5.dp.toPx(),
+                                center = Offset(cx, cy),
+                            )
+                        }
+                    },
+        ) {
         PlaybackProgressSlider(
             modifier =
                 Modifier
@@ -220,6 +264,7 @@ internal fun PlayerProgressSlider(
                     )
                 },
         )
+        }
     }
 
     if (showTimers) {

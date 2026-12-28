@@ -1,5 +1,8 @@
 package com.metrolist.android.custom
 
+import com.metrolist.android.custom.automix.CamelotKey
+import com.metrolist.android.custom.automix.CamelotWheel
+import com.metrolist.android.custom.automix.HarmonicCompatibility
 import java.util.Calendar
 import kotlin.math.abs
 import kotlin.math.exp
@@ -186,12 +189,16 @@ object WaveTasteModel {
     /**
      * Плавное упорядочивание пачки:
      * - не ставит одного артиста подряд;
-     * - если известны BPM, выбирает следующий трек с ближайшим темпом (плавная кривая энергии без скачков).
+     * - если известны BPM, выбирает следующий трек с ближайшим темпом (плавная кривая энергии без скачков);
+     * - в режиме `djAutoMixMode = true` расширяет окно поиска и строит DJ-цепочку по совместимому BPM (±6–8%, включая х2/÷2)
+     *   и гармонической совместимости по колесу Камелота (`CamelotKey`).
      */
     fun <T> smoothSequenceByEnergyAndArtist(
         items: List<T>,
         artistKeyOf: (T) -> String,
         bpmOf: (T) -> Double? = { null },
+        keyOf: (T) -> CamelotKey? = { null },
+        djAutoMixMode: Boolean = false,
     ): List<T> {
         if (items.size <= 2) return items
         val remaining = items.toMutableList()
@@ -202,13 +209,47 @@ object WaveTasteModel {
             val prev = ordered.last()
             val prevArtist = artistKeyOf(prev)
             val prevBpm = bpmOf(prev)
+            val prevKey = keyOf(prev)
 
             // Сначала берём кандидатов другого артиста (если есть)
             val poolIndices =
                 remaining.indices.filter { artistKeyOf(remaining[it]) != prevArtist }.ifEmpty { remaining.indices.toList() }
 
             val bestIdx =
-                if (prevBpm != null && prevBpm > 40.0) {
+                if (djAutoMixMode && (prevBpm != null && prevBpm > 40.0 || prevKey != null)) {
+                    val window = poolIndices.take(14)
+                    window.minByOrNull { idx ->
+                        val cand = remaining[idx]
+                        val candBpm = bpmOf(cand)
+                        val candKey = keyOf(cand)
+                        val bpmCost =
+                            if (prevBpm != null && prevBpm > 40.0 && candBpm != null && candBpm > 40.0) {
+                                val ratios = listOf(prevBpm / candBpm, prevBpm / (candBpm * 2.0), (prevBpm * 2.0) / candBpm)
+                                val minRatioDiff = ratios.minOf { abs(it - 1.0) }
+                                when {
+                                    minRatioDiff <= 0.065 -> minRatioDiff * 40.0
+                                    minRatioDiff <= 0.10 -> 4.0 + (minRatioDiff - 0.065) * 120.0
+                                    else -> 12.0 + minRatioDiff * 80.0
+                                }
+                            } else {
+                                8.5
+                            }
+                        val keyCost =
+                            if (prevKey != null && candKey != null) {
+                                when (CamelotWheel.evaluate(prevKey, candKey)) {
+                                    HarmonicCompatibility.PERFECT -> -2.2
+                                    HarmonicCompatibility.ADJACENT -> -1.4
+                                    HarmonicCompatibility.ENERGY_BOOST -> -0.8
+                                    HarmonicCompatibility.NEUTRAL -> 0.5
+                                    HarmonicCompatibility.CLASH -> 3.5
+                                }
+                            } else {
+                                0.0
+                            }
+                        val rankPenalty = idx * 0.15
+                        bpmCost + keyCost + rankPenalty
+                    } ?: poolIndices.first()
+                } else if (prevBpm != null && prevBpm > 40.0) {
                     // Смотрим в верхнем окне (топ-6 по скору), чтобы сохранять качество и выравнивать темп
                     val window = poolIndices.take(6)
                     window.minByOrNull { idx ->
