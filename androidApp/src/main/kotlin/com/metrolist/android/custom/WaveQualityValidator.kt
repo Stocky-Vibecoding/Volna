@@ -61,6 +61,17 @@ object WaveQualityValidator {
             "hour loop",
         )
 
+    private val NON_SONG_BEAT_SUBSTRINGS =
+        listOf(
+            "type beat",
+            "[free]",
+            "(free)",
+            "free beat",
+            "free for profit",
+            "buy 1 get 1",
+            "instrumental beat",
+        )
+
     private const val MAX_WAVE_TRACK_DURATION_SEC = 540L // 9 минут — отсекаем полные альбомы и часовые сеты
 
     fun isLongAlbumOrMix(
@@ -70,7 +81,8 @@ object WaveQualityValidator {
         if (durationSec != null && durationSec > MAX_WAVE_TRACK_DURATION_SEC) return true
         val lower = title.trim().lowercase()
         if (lower.isBlank()) return false
-        return FULL_ALBUM_OR_MIX_SUBSTRINGS.any { lower.contains(it) }
+        return FULL_ALBUM_OR_MIX_SUBSTRINGS.any { lower.contains(it) } ||
+            NON_SONG_BEAT_SUBSTRINGS.any { lower.contains(it) }
     }
 
     private val ALWAYS_UNWANTED_SUBSTRINGS =

@@ -270,11 +270,13 @@ class AutoMixStage2Test {
         val blockFrames = 1024
         val blockBefore = ByteArray(blockFrames * 4) { 0x22 }
         val blockBeforeOrig = blockBefore.copyOf()
-        splicer.applySpliceInPlace(tr, tr.startFrame - blockFrames - 10, blockBefore, blockFrames)
+        val beforeOut = splicer.applySpliceInPlace(tr, tr.startFrame - blockFrames - 10, blockBefore, blockFrames)
+        assertEquals(blockFrames, beforeOut)
         assertArrayEquals("Frames strictly before startFrame must stay untouched", blockBeforeOrig, blockBefore)
 
         val blockInside = ByteArray(blockFrames * 4) { 0x11 }
-        splicer.applySpliceInPlace(tr, tr.startFrame, blockInside, blockFrames)
+        val insideOut = splicer.applySpliceInPlace(tr, tr.startFrame, blockInside, blockFrames)
+        assertEquals(blockFrames, insideOut)
         assertTrue(splicer.spliceStarted)
         assertArrayEquals(
             "Frames inside [startFrame, endFrame) must be byte-exact copy of rendered PCM",
@@ -283,33 +285,42 @@ class AutoMixStage2Test {
         )
 
         val blockAfter = ByteArray(blockFrames * 4) { 0x33 }
-        splicer.applySpliceInPlace(tr, tr.endFrame, blockAfter, blockFrames)
+        val afterOut = splicer.applySpliceInPlace(tr, tr.endFrame, blockAfter, blockFrames)
         assertTrue(splicer.spliceFinished)
-        assertTrue("Frames after endFrame must be muted until handoff", blockAfter.all { it == 0.toByte() })
+        assertEquals("Frames after endFrame must be dropped (0 output) so ExoPlayer hits EOF seamlessly", 0, afterOut)
     }
 
     @Test
-    fun offlineRendererProducesCleanReverbWashDrop() {
+    fun offlineRendererProducesCleanReverbWashDropStartingIncomingAtZero() {
         val sr = 44_100
         val outPcm = ShortArray(sr * 6 * 2) { i -> (sin(2.0 * PI * 320.0 * (i / 2) / sr) * 18000.0).toInt().toShort() }
-        val inPcm = ShortArray(sr * 6 * 2) { i -> (sin(2.0 * PI * 90.0 * (i / 2) / sr) * 20000.0).toInt().toShort() }
+        // Первая 0.5 с входящего трека имеет мощный маркер-импульс (90 Гц), дальше тише — проверяем, что он НЕ съеден до дропа!
+        val inPcm =
+            ShortArray(sr * 6 * 2) { i ->
+                val frame = i / 2
+                val amp = if (frame < sr / 2) 24000.0 else 6000.0
+                (sin(2.0 * PI * 90.0 * frame / sr) * amp).toInt().toShort()
+            }
         val outgoingWin = DecodedStereoWindow(outPcm, sr, startFrame = sr * 60L, durationMs = 66_000L)
         val incomingWin = DecodedStereoWindow(inPcm, sr, startFrame = 0L, durationMs = 150_000L)
         val plan =
             AutoMixPlan(
                 cueOutMs = 60_500L,
                 cueInMs = 0L,
-                overlapMs = 2_500L,
+                overlapMs = 2_600L,
                 technique = AutoMixTechnique.REVERB_WASH_DROP,
                 tempoRatio = 1f,
                 beatLocked = false,
             )
         val tr = AutoMixOfflineRenderer.render(plan, outgoingWin, incomingWin, outgoingDurationMs = 66_000L)
         assertTrue("REVERB_WASH_DROP must render cleanly", tr != null)
-        val bb = java.nio.ByteBuffer.wrap(tr!!.pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        // Проверяем, что nextStartMs соответствует только post-drop длительности (~1.46с + 0.50с pad ≈ 1.96с), а не съеденным 3.1с!
+        assertTrue("REVERB_WASH_DROP must start incoming at dropFrame (nextStartMs ~1700..2250ms), got ${tr!!.nextStartMs}", tr.nextStartMs in 1_650L..2_300L)
+        val bb = java.nio.ByteBuffer.wrap(tr.pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         val shorts = ShortArray(tr.pcm.size / 2) { bb.getShort(it * 2) }
-        val dropTailRms = rms(shorts, shorts.size / 2, shorts.size)
-        assertTrue("Post-drop audio must be loud and clean (> 3000 RMS), got $dropTailRms", dropTailRms > 3000.0)
+        val dropStartSample = ((tr.fadeEndFrame - tr.startFrame) * AutoMixOfflineRenderer.REVERB_DROP_AT).toInt() * 2
+        val postDropHeadRms = rms(shorts, dropStartSample + sr / 20 * 2, dropStartSample + sr / 3 * 2)
+        assertTrue("Incoming track's first 0.5s must play loudly right after drop (> 4500 RMS), got $postDropHeadRms", postDropHeadRms > 4500.0)
     }
 
     private fun rms(

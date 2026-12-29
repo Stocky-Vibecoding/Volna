@@ -71,6 +71,7 @@ object AutoMixController {
         val cur = _phase.value
         return when (cur) {
             is AutoMixPhase.Armed -> cur.plan.takeIf { cur.nextSongId == nextSongId }
+            is AutoMixPhase.Mixing -> cur.plan.takeIf { cur.nextSongId == nextSongId }
             else -> null
         }
     }
@@ -84,6 +85,7 @@ object AutoMixController {
         val cur = _phase.value
         return when (cur) {
             is AutoMixPhase.Armed -> cur.rendered?.takeIf { cur.nextSongId == nextSongId }
+            is AutoMixPhase.Mixing -> activeRendered?.takeIf { cur.nextSongId == nextSongId }
             else -> null
         }
     }

@@ -119,5 +119,24 @@ class AutoMixStage3Test {
                 upcoming = alreadyGood,
             )
         assertEquals(null, noSwap)
+
+        // Полная перестановка окна (как в VK-волне): 93 -> 157 -> 130 -> 133 -> 96 должна собраться в плавную DJ-цепочку от 128 BPM!
+        val unsortedVkWindow =
+            listOf(
+                AutoMixQueueCandidate(1, "vk1", "art_1", sig("vk1", 93f, CamelotKey(11, 'A'))),
+                AutoMixQueueCandidate(2, "vk2", "art_2", sig("vk2", 157f, CamelotKey(2, 'B'))),
+                AutoMixQueueCandidate(3, "vk3", "art_3", sig("vk3", 130f, CamelotKey(6, 'A'))),
+                AutoMixQueueCandidate(4, "vk4", "art_4", sig("vk4", 133f, CamelotKey(6, 'B'))),
+                AutoMixQueueCandidate(5, "vk5", "art_5", sig("vk5", 96f, CamelotKey(10, 'A'))),
+            )
+        val chainedOrder =
+            AutoMixTransitionPlanner.orderUpcomingWindow(
+                anchorSignature = current,
+                anchorArtistKey = "artist_a",
+                upcoming = unsortedVkWindow,
+            )
+        assertTrue("Unsorted VK window must be reordered into a DJ chain", chainedOrder != null)
+        assertEquals("130 BPM (6A) must come first after 128 BPM (5A)", 3, chainedOrder!![0])
+        assertEquals("133 BPM (6B) must follow 130 BPM (6A)", 4, chainedOrder[1])
     }
 }

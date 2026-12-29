@@ -237,6 +237,7 @@ internal class SilenceSkippingSupport(
                                 positionMs = { player.currentPosition },
                                 durationMs = { player.duration },
                                 seekTo = { position ->
+                                    if (bypassEdgeTrimWhen()) return@skipWhenConfirmed
                                     val curPos = player.currentPosition
                                     val dur = player.duration
                                     val inEdgeWindow =

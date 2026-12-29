@@ -24,6 +24,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.StuckPlayerException
@@ -39,17 +40,20 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ForwardingTimeline
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.WrappingMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.util.EventLogger
 import com.metrolist.android.BuildConfig
 import com.metrolist.android.custom.CustomMediaCacheManager
 import com.metrolist.android.custom.HybridStreamResolver
+import com.metrolist.android.custom.automix.AutoMixController
 import com.metrolist.android.custom.automix.AutoMixEqAudioProcessor
 import com.metrolist.android.custom.automix.AutoMixSpliceAudioProcessor
 import com.metrolist.android.custom.automix.RenderedAutoMixTransition
@@ -438,7 +442,7 @@ class ExoPlaybackPlayer(
             SilenceSkippingSupport(
                 context,
                 normalization,
-                preProcessors = listOf(autoMixSplice),
+                preProcessors = listOf(autoMixSplice, autoMixSplice.resampler),
                 postProcessors = listOf(autoMixEq),
                 bypassEdgeTrimWhen = { autoMixSplice.isArmedOrSplicing },
                 onAudioOutputEvent = { event, details ->
@@ -1390,6 +1394,13 @@ class ExoPlaybackPlayer(
         if (currentSong.value?.isLive == true) return
         if (nextStarted) cancelNextInternal()
         val target = position.coerceAtLeast(0L)
+        autoMixSpliceProcessors[exo]?.let { proc ->
+            val armed = proc.armed
+            if (proc.spliceStarted || (armed != null && target >= armed.fadeStartMs - 500L)) {
+                proc.disarm()
+                if (nextPlaylistIndex != C.INDEX_UNSET) cancelNextInternal()
+            }
+        }
         recordSeek(exo, target, source)
         if (queueTrackChangePending && currentResource == null) {
             request(queue.currentSong(), target, resumePlayback = wantsPlayback)
@@ -1991,7 +2002,8 @@ class ExoPlaybackPlayer(
             if (startPaused && positionMs == 0L && !resource.hasVideo && !resource.isLive &&
                 currentResource?.hasVideo == false && currentResource?.isLive == false &&
                 (
-                    !effectiveCrossfadeEnabled() ||
+                    AutoMixController.isEnabled ||
+                        !effectiveCrossfadeEnabled() ||
                         (Settings.shared.crossfadeGapless && songsShareAlbum(queue.currentSong(), queue.peekNext()))
                 )
             ) {
@@ -2470,8 +2482,48 @@ class ExoPlaybackPlayer(
             ?: exo.audioFormat?.sampleRate?.takeIf { it > 0 }
             ?: 48_000
 
-    override fun armAutoMixSplice(transition: RenderedAutoMixTransition): Boolean =
-        autoMixSpliceProcessors[exo]?.arm(transition) == true
+    override fun armAutoMixSplice(transition: RenderedAutoMixTransition): Boolean {
+        val proc = autoMixSpliceProcessors[exo] ?: return false
+        val playlistIndex = nextPlaylistIndex
+        val resource = nextResource ?: return false
+        if (playlistIndex == C.INDEX_UNSET || playlistIndex <= exo.currentMediaItemIndex) return false
+        if (playlistIndex >= exo.mediaItemCount) return false
+        if (!proc.canArm(transition)) return false
+
+        val timeline = exo.currentTimeline
+        val outgoingPeriodUid =
+            if (!timeline.isEmpty && exo.currentPeriodIndex in 0 until timeline.periodCount) {
+                timeline.getUidOfPeriod(exo.currentPeriodIndex)
+            } else {
+                null
+            }
+
+        return runCatching {
+            val previousNextAudio = nextAudioSource
+            val previousNextVideo = nextVideoSource
+            var openedAudio: SeekableMediaSource? = null
+            var openedVideo: SeekableMediaSource? = null
+            val childSource =
+                buildSource(
+                    resource = resource,
+                    onAudioSourceOpened = { openedAudio = it },
+                    onVideoSourceOpened = { openedVideo = it },
+                )
+            val entrySource = AutoMixEntryMediaSource(childSource, startPositionUs = transition.nextStartMs * 1_000L)
+            exo.removeMediaItem(playlistIndex)
+            exo.addMediaSource(playlistIndex, entrySource)
+            previousNextAudio?.closePlaybackSource()
+            previousNextVideo?.closePlaybackSource()
+            nextAudioSource = openedAudio
+            nextVideoSource = openedVideo
+
+            val armedOk = proc.arm(transition, outgoingPeriodUid = outgoingPeriodUid)
+            if (armedOk) {
+                updateOffloadPreferences(exo)
+            }
+            armedOk
+        }.getOrElse { false }
+    }
 
     override fun disarmAutoMixSplice() {
         autoMixSpliceProcessors[exo]?.disarm()
@@ -2734,7 +2786,9 @@ class ExoPlaybackPlayer(
         speedGlideJob = null
         smoothFadeGain = 1f
         autoMixEqProcessors[previous]?.resetToOpen()
-        autoMixSpliceProcessors[previous]?.disarm()
+        if (!usesPlaylist || candidate.currentMediaItemIndex != playlistIndex) {
+            autoMixSpliceProcessors[previous]?.disarm()
+        }
         if (usesPlaylist) {
             if (candidate.currentMediaItemIndex != playlistIndex) candidate.seekTo(playlistIndex, 0L)
         } else {
@@ -4684,3 +4738,37 @@ internal fun Throwable.media3PlaybackFailureCategory(): PlaybackFailureCategory 
 
             else -> PlaybackFailureClassifier.fromThrowable(this)
         }
+
+/**
+ * Обёртка над `MediaSource` следующего элемента плейлиста для однопоточного AutoMix-сплайса:
+ * задаёт `window.defaultPositionUs = startPositionUs` для автоматического бесшовного перехода
+ * ровно в точку `nextStartMs`, но сохраняет полную длительность и шкалу `[0..duration]` для перемотки!
+ */
+private class AutoMixEntryMediaSource(
+    mediaSource: MediaSource,
+    private val startPositionUs: Long,
+) : WrappingMediaSource(mediaSource) {
+    override fun onChildSourceInfoRefreshed(newTimeline: Timeline) {
+        if (startPositionUs <= 0L) {
+            refreshSourceInfo(newTimeline)
+            return
+        }
+        refreshSourceInfo(
+            object : ForwardingTimeline(newTimeline) {
+                override fun getWindow(
+                    windowIndex: Int,
+                    window: Window,
+                    defaultPositionProjectionUs: Long,
+                ): Window {
+                    super.getWindow(windowIndex, window, defaultPositionProjectionUs)
+                    if (!window.isLive &&
+                        (window.durationUs == C.TIME_UNSET || startPositionUs < window.durationUs)
+                    ) {
+                        window.defaultPositionUs = startPositionUs
+                    }
+                    return window
+                }
+            },
+        )
+    }
+}

@@ -37,6 +37,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +49,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -280,14 +284,21 @@ internal class AndroidQueueTransitions(
             CustomConfigStore.sharedInstance?.config?.collect { cfg ->
                 if (!cfg.autoMixEnabled) {
                     AutoMixController.clear()
-                    if (!isCrossfading) player.resetAutoMixEq()
+                    if (!isCrossfading) {
+                        player.resetAutoMixEq()
+                        if (nextTrackPreloadToken != null && !player.hasSeparateNextDeck() &&
+                            effectiveCrossfadeEnabled(isWaveQueue = queue.isMyWaveQueue())
+                        ) {
+                            cancelNextTrackPreload(resetAttempt = true)
+                        }
+                    }
                 } else {
                     val curSong = player.currentSong.value
                     val nextSong = nextTrackPreloadSong
                     val nextRes = nextTrackPreloadResource
                     val expectedInst = nextTrackPreloadExpectedInstanceId
-                    if (nextTrackPreloadToken != null && !player.hasSeparateNextDeck() && !isCrossfading) {
-                        // Если следующий трек был предзагружен в gapless-плейлист, пересоздаём его на отдельной деке nextPlayer
+                    if (nextTrackPreloadToken != null && player.hasSeparateNextDeck() && !isCrossfading) {
+                        // AutoMix работает в одном потоке ExoPlayer (плейлист без второй деки) — пересоздаём предзагрузку
                         cancelNextTrackPreload(resetAttempt = true)
                     } else if (curSong != null && nextSong != null && nextRes != null &&
                         expectedInst == player.currentPlaybackInstanceId && !isCrossfading
@@ -339,16 +350,17 @@ internal class AndroidQueueTransitions(
         val index = player.currentMediaItemIndex.value
         val songs = player.songQueue.value
         if (index !in songs.indices) return
-        val upcoming = songs.drop(index).take(6)
+        val upcoming = songs.drop(index).take(8)
         val vibeTag = if (queue.isMyWaveQueue()) AiWaveEngine.sharedInstance?.currentVibeTag() else null
         CustomMediaCacheManager.preloadUpcomingTracks(songs = upcoming, vibeTag = vibeTag)
     }
 
     /**
-     * Живой нейронный DJ-перестановщик очереди для «Моей волны»:
-     * пока играет текущий трек, `beats.mbm` в фоне анализирует до 5 ближайших уже закэшированных треков (`i+1 .. i+5`).
-     * Если `i+1` не попадает в темп/тональность, а среди `i+2 .. i+5` есть реальное попадание по BPM (±7.5% или ×2/÷2)
-     * и Камелоту — тихо поднимает его на `i+1` через `player.moveQueueItem()` ещё до начала перехода.
+     * Живой нейронный DJ-перестановщик очереди для «Моей волны» (работает на VK, Яндекс, YouTube и Gemini):
+     * пока играет текущий трек, `beats.mbm` в фоне анализирует до 7 ближайших треков (`i+1 .. i+7`) —
+     * из локального кэша или по прямым ссылкам потока — и выстраивает всё окно в плотную DJ-цепочку
+     * по реальным BPM (±12% и ×2/÷2) и колесу Камелота.
+     * Если `i+1` уже вооружён на стык или до конца трека меньше 22 с — не трогает `i+1`, но перестраивает хвост `i+2 .. i+7`!
      */
     private fun scheduleDjQueueLookahead(playbackInstanceId: Long) {
         if (!AutoMixController.isEnabled || !queue.isMyWaveQueue() || isCrossfading) return
@@ -362,18 +374,15 @@ internal class AndroidQueueTransitions(
         djLookaheadJob?.cancel()
         djLookaheadJob =
             scope.launch {
-                delay(1_200.milliseconds)
+                delay(900.milliseconds)
                 if (!AutoMixController.isEnabled || !queue.isMyWaveQueue() || isCrossfading) return@launch
                 if (player.currentPlaybackInstanceId != playbackInstanceId) return@launch
-                val dur = player.duration.value
-                val pos = player.currentPosition.value
-                if (dur > 0L && dur - pos < 25_000L) return@launch
 
                 val songs = player.songQueue.value
                 val idxNow = player.currentMediaItemIndex.value
                 if (idxNow != currentIdx || songs.getOrNull(idxNow)?.id != currentSong.id) return@launch
 
-                val windowEnd = minOf(songs.lastIndex, idxNow + 5)
+                val windowEnd = minOf(songs.lastIndex, idxNow + 7)
                 if (windowEnd <= idxNow + 1) return@launch
                 val immediateNext = songs[idxNow + 1]
                 // Не ломаем авторскую последовательность альбома
@@ -382,56 +391,87 @@ internal class AndroidQueueTransitions(
                     return@launch
                 }
 
-                // Анализируем текущий трек и уже закэшированные ближайшие 5 треков нейросетью beats.mbm
+                // 1. Запускаем анализ текущего трека и всех уже закэшированных кандидатов
                 AutoMixAnalyzerService.requestAnalysis(currentSong, player.currentPlaybackResource.value)
                 val windowIndices = (idxNow + 1)..windowEnd
+                val needResolve = ArrayList<SongItem>()
                 for (i in windowIndices) {
                     val s = songs[i]
-                    if (AutoMixAnalyzerService.getSignature(s.id) == null &&
-                        CustomMediaCacheManager.findLocalAudioFile(s.id) != null
-                    ) {
+                    if (AutoMixAnalyzerService.getSignature(s.id) != null) continue
+                    if (CustomMediaCacheManager.findLocalAudioFile(s.id) != null) {
                         AutoMixAnalyzerService.requestAnalysis(s, resource = null)
+                    } else if (i == idxNow + 1 && nextTrackPreloadSong?.id == s.id && nextTrackPreloadResource != null) {
+                        AutoMixAnalyzerService.requestAnalysis(s, resource = nextTrackPreloadResource)
+                    } else {
+                        needResolve.add(s)
                     }
                 }
 
-                val deadlineMs = SystemClock.elapsedRealtime() + 9_000L
+                // 2. Для ещё не закэшированных треков (например, свежая пачка VK/Яндекс) быстро резолвим URL и кормим beats.mbm
+                if (needResolve.isNotEmpty() && PlaybackNetworkStateStore.current.connected) {
+                    withTimeoutOrNull(6_000L) {
+                        coroutineScope {
+                            needResolve.take(6).map { s ->
+                                async(Dispatchers.IO) {
+                                    if (player.currentPlaybackInstanceId != playbackInstanceId || !AutoMixController.isEnabled) {
+                                        return@async
+                                    }
+                                    val localNow = CustomMediaCacheManager.findLocalAudioFile(s.id)
+                                    if (localNow != null) {
+                                        AutoMixAnalyzerService.requestAnalysis(s, resource = null)
+                                    } else {
+                                        val res = runCatching { fetchPlaybackResource(s, false) }.getOrNull()
+                                        if (res != null && !res.isSabr) {
+                                            AutoMixAnalyzerService.requestAnalysis(s, resource = res)
+                                        }
+                                    }
+                                }
+                            }.awaitAll()
+                        }
+                    }
+                }
+
+                // 3. Ждём готовности сигнатур beats.mbm (до 14 с)
+                val deadlineMs = SystemClock.elapsedRealtime() + 14_000L
                 while (isActive && SystemClock.elapsedRealtime() < deadlineMs) {
                     if (player.currentPlaybackInstanceId != playbackInstanceId || isCrossfading) return@launch
-                    val curDur = player.duration.value
-                    val curPos = player.currentPosition.value
-                    if (curDur > 0L && curDur - curPos < 22_000L) return@launch
-
                     val curSig = AutoMixAnalyzerService.getSignature(currentSong.id)
                     if (curSig != null) {
-                        val settledCount =
-                            windowIndices.count { i ->
-                                val id = songs[i].id
-                                AutoMixAnalyzerService.getSignature(id) != null ||
-                                    CustomMediaCacheManager.findLocalAudioFile(id) == null
-                            }
-                        if (settledCount >= windowIndices.count()) break
+                        val analyzedCount = windowIndices.count { i -> AutoMixAnalyzerService.getSignature(songs[i].id) != null }
+                        val settledCount = windowIndices.count { i -> AutoMixAnalyzerService.isSettled(songs[i].id) }
+                        if (settledCount >= windowIndices.count() || analyzedCount >= minOf(5, windowIndices.count())) break
                     }
-                    delay(500.milliseconds)
+                    delay(400.milliseconds)
                 }
 
                 if (!AutoMixController.isEnabled || !queue.isMyWaveQueue() || isCrossfading) return@launch
                 if (player.currentPlaybackInstanceId != playbackInstanceId) return@launch
-                val finalDur = player.duration.value
-                val finalPos = player.currentPosition.value
-                if (finalDur > 0L && finalDur - finalPos < 20_000L) return@launch
 
                 val latestSongs = player.songQueue.value
                 val latestIdx = player.currentMediaItemIndex.value
                 if (latestIdx != idxNow || latestSongs.getOrNull(latestIdx)?.id != currentSong.id) return@launch
 
                 val curSig = AutoMixAnalyzerService.getSignature(currentSong.id) ?: return@launch
-                val curArtistKey =
-                    CustomConfigStore.buildArtistKey(
-                        currentSong.artists.firstOrNull()?.name.orEmpty(),
-                    )
-                val latestEnd = minOf(latestSongs.lastIndex, latestIdx + 5)
+                val finalDur = player.duration.value
+                val finalPos = player.currentPosition.value
+                val canReorderImmediate =
+                    !player.isAutoMixSpliceArmed() &&
+                        !player.isAutoMixSpliceStarted() &&
+                        (finalDur <= 0L || finalDur - finalPos >= 22_000L)
+
+                val sliceStart = if (canReorderImmediate) latestIdx + 1 else latestIdx + 2
+                val sliceEnd = minOf(latestSongs.lastIndex, latestIdx + 7)
+                if (sliceEnd <= sliceStart) {
+                    lastDjLookaheadInstanceId = playbackInstanceId
+                    return@launch
+                }
+
+                val anchorSong = if (canReorderImmediate) currentSong else latestSongs[latestIdx + 1]
+                val anchorSig = if (canReorderImmediate) curSig else (AutoMixAnalyzerService.getSignature(anchorSong.id) ?: curSig)
+                val anchorArtistKey = CustomConfigStore.buildArtistKey(anchorSong.artists.firstOrNull()?.name.orEmpty())
+
                 val candidates =
-                    ((latestIdx + 1)..latestEnd).map { i ->
+                    (sliceStart..sliceEnd).map { i ->
                         val s = latestSongs[i]
                         AutoMixQueueCandidate(
                             queueIndex = i,
@@ -442,25 +482,35 @@ internal class AndroidQueueTransitions(
                     }
 
                 lastDjLookaheadInstanceId = playbackInstanceId
-                val bestIndex =
-                    AutoMixTransitionPlanner.selectBestNextIndex(
-                        currentSignature = curSig,
-                        currentArtistKey = curArtistKey,
+                val desiredOriginalIndices =
+                    AutoMixTransitionPlanner.orderUpcomingWindow(
+                        anchorSignature = anchorSig,
+                        anchorArtistKey = anchorArtistKey,
                         upcoming = candidates,
                     ) ?: return@launch
 
-                if (bestIndex > latestIdx + 1 && bestIndex in latestSongs.indices && !isCrossfading) {
-                    val chosen = latestSongs[bestIndex]
-                    Timber.tag(TAG).d(
-                        "DJ lookahead promoted '%s' (idx %d -> %d) to match '%s' BPM=%.1f",
-                        chosen.title,
-                        bestIndex,
-                        latestIdx + 1,
-                        currentSong.title,
-                        curSig.primaryBpm ?: 0f,
-                    )
-                    player.moveQueueItem(bestIndex, latestIdx + 1)
+                val desiredIds = desiredOriginalIndices.map { latestSongs[it].id }
+                val previousImmediateId = latestSongs.getOrNull(latestIdx + 1)?.id
+                for ((offset, targetId) in desiredIds.withIndex()) {
+                    if (isCrossfading || player.currentPlaybackInstanceId != playbackInstanceId) break
+                    val targetSlot = sliceStart + offset
+                    val curQueue = player.songQueue.value
+                    val curPosIdx =
+                        (targetSlot..minOf(curQueue.lastIndex, sliceEnd))
+                            .firstOrNull { curQueue[it].id == targetId }
+                            ?: continue
+                    if (curPosIdx != targetSlot) {
+                        player.moveQueueItem(curPosIdx, targetSlot)
+                    }
                 }
+                val newImmediateId = player.songQueue.value.getOrNull(latestIdx + 1)?.id
+                Timber.tag(TAG).d(
+                    "DJ lookahead chained %d upcoming tracks from '%s' (BPM=%.1f, immediateChanged=%s)",
+                    desiredIds.size,
+                    anchorSong.title,
+                    anchorSig.primaryBpm ?: 0f,
+                    previousImmediateId != newImmediateId,
+                )
             }
     }
 
@@ -894,9 +944,12 @@ internal class AndroidQueueTransitions(
             val token = nextTrackPreloadToken ?: return@launch
             if (token.queueSongId != nextSongId && nextTrackPreloadSong?.id != nextSongId) return@launch
             if (player.armAutoMixSplice(rendered)) {
-                val leadMs = minOf(220L, rendered.nextStartMs)
-                val handoffNextMs = (rendered.nextStartMs - 120L).coerceAtLeast(0L)
-                player.seekNextPlayback((handoffNextMs - leadMs).coerceAtLeast(0L))
+                Timber.tag(TAG).d(
+                    "Armed single-stream DJ splice (%s, start=%dms, nextStart=%dms)",
+                    rendered.plan.technique.name,
+                    rendered.fadeStartMs,
+                    rendered.nextStartMs,
+                )
             }
         }
     }
@@ -1491,6 +1544,7 @@ internal class AndroidQueueTransitions(
         nextTrackPreloadSourceSong = null
         nextTrackPreloadExpectedInstanceId = 0L
         nextTrackPreloadAttempt = null
+        AutoMixController.clear()
         if (swapped) crossfadeController.cancel() else player.cancelNext()
         return swapped
     }

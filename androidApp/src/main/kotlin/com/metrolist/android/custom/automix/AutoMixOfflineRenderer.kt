@@ -29,6 +29,7 @@ import kotlin.math.tanh
  * - 3 настоящих диджейских рецепта: **`BASS_SWAP`**, **`FILTER_SWEEP`**, **`REVERB_WASH_DROP`** (+ `SMOOTH_FADE`).
  */
 object AutoMixOfflineRenderer {
+    const val REVERB_DROP_AT = 0.44
     private const val BLOCK_FRAMES = 4096
     private const val CONTROL_STEP_FRAMES = 32
     private const val BASS_CROSSOVER_HZ = 190.0
@@ -37,7 +38,7 @@ object AutoMixOfflineRenderer {
     private const val BUTTERWORTH_Q = 0.7071067811865476
     private const val ENTRY_BLEND_MS = 12
     private const val RELEASE_SECONDS = 2.0
-    private const val HANDOFF_PAD_SECONDS = 0.65
+    private const val HANDOFF_PAD_SECONDS = 0.50
     private const val RESUME_WINDOW_MS = 40
     private const val MIN_LEVEL_MATCH = 0.62f
     private const val MAX_LEVEL_MATCH = 1.48f
@@ -66,7 +67,11 @@ object AutoMixOfflineRenderer {
         val fadeEndFrame = rawFadeEndFrame.coerceAtMost(maxOutgoingFrame - (sr / 8))
         if (fadeEndFrame <= startFrame + sr) return null
 
-        val needStretch = plan.beatLocked && abs(plan.tempoRatio - 1f) > 0.002f
+        val isDropEntry =
+            plan.technique == AutoMixTechnique.REVERB_WASH_DROP ||
+                plan.technique == AutoMixTechnique.ECHO_OUT ||
+                plan.technique == AutoMixTechnique.VINYL_BRAKE
+        val needStretch = !isDropEntry && plan.beatLocked && abs(plan.tempoRatio - 1f) > 0.002f
         val wantedReleaseFrames = if (needStretch) (RELEASE_SECONDS * sr).roundToLong() else 0L
         val wantedPadFrames = (HANDOFF_PAD_SECONDS * sr).roundToLong()
         val availableTail = (maxOutgoingFrame - fadeEndFrame).coerceAtLeast(0L)
@@ -76,11 +81,18 @@ object AutoMixOfflineRenderer {
         if (endFrame <= startFrame + sr) return null
 
         val cueInFrame = (plan.cueInMs * sr / 1_000.0).roundToLong().coerceAtLeast(incoming.startFrame)
-        val ratio = if (plan.beatLocked) plan.tempoRatio.toDouble().coerceIn(0.86, 1.16) else 1.0
+        val ratio = if (!isDropEntry && plan.beatLocked) plan.tempoRatio.toDouble().coerceIn(0.84, 1.18) else 1.0
 
         // Точное аналитическое отображение кадра выхода -> кадр входящего трека (без дрейфа фазы!)
+        // Для REVERB_WASH_DROP входящий трек НЕ съедает вступление — стартует строго с cueInFrame ровно на dropFrame!
         val blendLenFrames = (fadeEndFrame - startFrame).toDouble()
-        val inAtFadeEnd = cueInFrame + blendLenFrames * ratio
+        val dropFrame = if (isDropEntry) startFrame + (blendLenFrames * REVERB_DROP_AT).roundToLong() else startFrame
+        val inAtFadeEnd =
+            if (isDropEntry) {
+                cueInFrame + (fadeEndFrame - dropFrame).coerceAtLeast(0L).toDouble()
+            } else {
+                cueInFrame + blendLenFrames * ratio
+            }
         val inAtReleaseEnd =
             if (releaseFrames > 0L) {
                 // Интеграл smoothstep(u) = 3u^2 - 2u^3 на [0, 1] равен 0.5 -> средняя скорость = (ratio + 1.0) / 2.0
@@ -90,6 +102,9 @@ object AutoMixOfflineRenderer {
             }
 
         fun incomingFrameFor(outFrame: Long): Long {
+            if (isDropEntry) {
+                return if (outFrame <= dropFrame) cueInFrame else cueInFrame + (outFrame - dropFrame)
+            }
             if (outFrame <= startFrame) return cueInFrame
             if (outFrame <= fadeEndFrame) {
                 return (cueInFrame + (outFrame - startFrame) * ratio).roundToLong()
@@ -111,7 +126,9 @@ object AutoMixOfflineRenderer {
                 incoming = incoming,
                 startFrame = startFrame,
                 fadeEndFrame = fadeEndFrame,
-                incomingFrameFor = ::incomingFrameFor,
+                incomingFrameFor = { f ->
+                    if (isDropEntry) cueInFrame + (f - startFrame) else incomingFrameFor(f)
+                },
                 isCancelled = isCancelled,
             )
         if (isCancelled()) return null
@@ -166,6 +183,20 @@ object AutoMixOfflineRenderer {
             val outAudio = outgoing.read(frame, count)
             if (stretcher != null) {
                 stretcher.read(incomingBlock, 0, count)
+            } else if (isDropEntry) {
+                if (frame + count <= dropFrame) {
+                    incomingBlock.fill(0f, 0, count * 2)
+                } else if (frame < dropFrame) {
+                    val silentFrames = (dropFrame - frame).toInt()
+                    incomingBlock.fill(0f, 0, silentFrames * 2)
+                    val activeFrames = count - silentFrames
+                    val rawIn = incoming.read(cueInFrame, activeFrames)
+                    rawIn.copyInto(incomingBlock, silentFrames * 2, 0, activeFrames * 2)
+                } else {
+                    val srcStart = incomingFrameFor(frame)
+                    val rawIn = incoming.read(srcStart, count)
+                    rawIn.copyInto(incomingBlock, 0, 0, count * 2)
+                }
             } else {
                 val srcStart = incomingFrameFor(frame)
                 val rawIn = incoming.read(srcStart, count)
@@ -245,26 +276,26 @@ object AutoMixOfflineRenderer {
                         AutoMixTechnique.ECHO_OUT,
                         AutoMixTechnique.VINYL_BRAKE,
                         -> {
-                            // Никаких наложений несовместимых ритмов!
-                            // 0..0.46: уходящий уходит в тёплый LPF + нарастающий клубный реверб;
-                            // 0.46: сухой сигнал уходящего чисто срезается (остаётся только тающее реверб-облако),
-                            //       а входящий бьёт ровно с первой доли поверх мягкого хвоста!
-                            val dropAt = 0.46
+                            // Никаких наложений несовместимых ритмов и НИКАКОГО съедания вступления!
+                            // 0..dropAt: уходящий уходит в тёплый LPF + нарастающий клубный реверб;
+                            // ровно на dropAt: сухой сигнал уходящего чисто срезается (остаётся тающее реверб-облако),
+                            // а входящий стартует точно с cueInFrame (0:00 / 1-я доля) с полным басом!
+                            val dropAt = REVERB_DROP_AT
                             val pre = (u / dropAt).coerceIn(0.0, 1.0)
                             val post = ((u - dropAt) / (1.0 - dropAt)).coerceIn(0.0, 1.0)
-                            bassA = 1.0 - smoothStep((u - 0.20) / 0.26)
+                            bassA = 1.0 - smoothStep((u - 0.16) / (dropAt - 0.16))
                             bassB = 1.0
-                            volA = if (u < dropAt) 1.0 - 0.15 * smoothStep(pre) else 0.0
-                            dryCutA = if (u < dropAt - 0.04) 1.0 else (1.0 - smoothStep((u - (dropAt - 0.04)) / 0.06))
-                            volB = if (u < dropAt) 0.0 else smoothStep(post / 0.05)
-                            filterCtrlA = 0.50 - 0.32 * smoothStep(pre)
+                            volA = if (u < dropAt) 1.0 - 0.12 * smoothStep(pre) else 0.0
+                            dryCutA = if (u < dropAt - 0.025) 1.0 else (1.0 - smoothStep((u - (dropAt - 0.025)) / 0.035))
+                            volB = if (u < dropAt) 0.0 else smoothStep(post / 0.025)
+                            filterCtrlA = 0.50 - 0.34 * smoothStep(pre)
                             filterCtrlB = 0.50
                             vocalDuckDbA = -6.0 * smoothStep(pre)
                             reverbWetA =
                                 if (u < dropAt) {
-                                    0.52 * smoothStep(pre)
+                                    0.56 * smoothStep(pre)
                                 } else {
-                                    0.52 * (1.0 - smoothStep(post))
+                                    0.56 * (1.0 - smoothStep(post))
                                 }
                         }
 

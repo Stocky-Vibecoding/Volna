@@ -121,7 +121,7 @@ class AutoMixStage1Test {
         assertTrue("Incoming cue should trim leading silence (~2.2s) without jumping into verse, got ${plan.cueInMs}", plan.cueInMs in 2_000L..4_200L)
         assertEquals("5A → 6A", plan.keyPair)
 
-        // При плотном вокале на одном из краёв — собранный 4-тактовый свап (<= 7.2с)
+        // При плотном вокале на одном из краёв — собранный 4-тактовый свап (<= 8.2с)
         val vocalOutSig = outSig.copy(outro = outSig.outro!!.copy(vocalTailRatio = 0.56f, lowEndTailRatio = 0.45f, meanRmsDb = -11f))
         val vocalPlan =
             AutoMixTransitionPlanner.plan(
@@ -133,7 +133,7 @@ class AutoMixStage1Test {
                 ),
             ) as AutoMixPlan
         assertEquals(AutoMixTechnique.BASS_SWAP, vocalPlan.technique)
-        assertTrue("Vocal-edge beatmix must stay short (<= 7.5s), got ${vocalPlan.overlapMs}", vocalPlan.overlapMs <= 7_500L)
+        assertTrue("Vocal-edge beatmix must stay compact (4 bars, <= 8.2s), got ${vocalPlan.overlapMs}", vocalPlan.overlapMs <= 8_200L)
 
         // Инструментальный разгон 9с до дропа без вокала -> drop-aligned cueIn выравнивает дроп на bassSwapAtMs!
         val dropIntroSig =
@@ -173,14 +173,15 @@ class AutoMixStage1Test {
                     incomingSignature = earlyVocalSig,
                 ),
             ) as AutoMixPlan
-        assertTrue("cueInMs must stay capped <= 4.2s when vocals start early, got ${deepPlan.cueInMs}", deepPlan.cueInMs <= 4_200L)
+        assertTrue("cueInMs must stay capped <= 4.5s when vocals start early, got ${deepPlan.cueInMs}", deepPlan.cueInMs <= 4_500L)
     }
 
     @Test
-    fun plannerUsesFilterMixOnHarmonicClashAndDenseDoubleVocals() {
+    fun plannerUsesBeatLockedFilterMixOnHarmonicClashAndKeepsBassSwapOnHotStartOrDenseVocals() {
         val outSig = fakeSignature(id = "out", durMs = 190_000L, bpm = 128f, key = CamelotKey(5, 'A'))
         val clashInSig = fakeSignature(id = "in", durMs = 195_000L, bpm = 128f, key = CamelotKey(11, 'A'))
 
+        // Конфликт тональностей при близком BPM -> бит-лоченный клубный FILTER_SWEEP
         val clashPlan =
             AutoMixTransitionPlanner.plan(
                 AutoMixPlanInput(
@@ -192,34 +193,35 @@ class AutoMixStage1Test {
             ) as AutoMixPlan
 
         assertEquals(AutoMixTechnique.FILTER_SWEEP, clashPlan.technique)
-        assertFalse(clashPlan.beatLocked)
-        assertTrue("Filter mix should be 3.6–5.2s, got ${clashPlan.overlapMs}", clashPlan.overlapMs in 3_400L..5_200L)
+        assertTrue("Harmonic clash within ±12% BPM must still stay beat-locked!", clashPlan.beatLocked)
+        assertTrue("Beat-locked filter mix should be 4–8.2s, got ${clashPlan.overlapMs}", clashPlan.overlapMs in 3_200L..8_200L)
 
-        // Оба трека с плотным громким вокалом на краю -> клубный «Фильтр-микс»
-        val denseOut = outSig.copy(outro = outSig.outro!!.copy(vocalTailRatio = 0.58f, lowEndTailRatio = 0.45f, meanRmsDb = -10f))
-        val denseIn =
+        // startsHot и плотный вокал/снейры на краю больше НЕ блокируют настоящий BASS_SWAP!
+        val hotDenseOut = outSig.copy(outro = outSig.outro!!.copy(vocalTailRatio = 0.58f, lowEndTailRatio = 0.45f, meanRmsDb = -10f))
+        val hotDenseIn =
             fakeSignature(id = "in_v", durMs = 195_000L, bpm = 128f, key = CamelotKey(5, 'A')).let { s ->
-                s.copy(intro = s.intro!!.copy(vocalTailRatio = 0.58f, lowEndTailRatio = 0.45f, meanRmsDb = -10f))
+                s.copy(intro = s.intro!!.copy(vocalTailRatio = 0.58f, lowEndTailRatio = 0.45f, meanRmsDb = -10f, startsHot = true))
             }
-        val washPlan =
+        val beatPlan =
             AutoMixTransitionPlanner.plan(
                 AutoMixPlanInput(
-                    outgoing = AutoMixTrackMeta("out", "Vocal A", "Artist A", 190_000L),
-                    incoming = AutoMixTrackMeta("in_v", "Vocal B", "Artist B", 195_000L),
-                    outgoingSignature = denseOut,
-                    incomingSignature = denseIn,
+                    outgoing = AutoMixTrackMeta("out", "Hot A", "Artist A", 190_000L),
+                    incoming = AutoMixTrackMeta("in_v", "Hot B", "Artist B", 195_000L),
+                    outgoingSignature = hotDenseOut,
+                    incomingSignature = hotDenseIn,
                 ),
             ) as AutoMixPlan
-        assertEquals(AutoMixTechnique.FILTER_SWEEP, washPlan.technique)
-        assertFalse(washPlan.beatLocked)
+        assertEquals(AutoMixTechnique.BASS_SWAP, beatPlan.technique)
+        assertTrue(beatPlan.beatLocked)
+        assertTrue("Vocal-edge beatmix should stay compact (<= 8.2s), got ${beatPlan.overlapMs}", beatPlan.overlapMs <= 8_200L)
     }
 
     @Test
-    fun plannerUsesReverbWashDropOnWideTempoMismatchOrSpokenOutroAndBassSwapWithin10Pct() {
+    fun plannerUsesReverbWashDropOnWideTempoMismatchOrSpokenOutroAndBassSwapWithin12Pct() {
         val outSig = fakeSignature(id = "out", durMs = 190_000L, bpm = 133f, key = CamelotKey(5, 'A'))
         val inSig = fakeSignature(id = "in", durMs = 195_000L, bpm = 101f, key = CamelotKey(5, 'A'))
 
-        // Большой разрыв BPM (> 14%) -> REVERB_WASH_DROP (никакого наложения двух разных ритмов!)
+        // Большой разрыв BPM (> 12%) -> REVERB_WASH_DROP (никакого наложения двух разных ритмов!)
         val widePlan =
             AutoMixTransitionPlanner.plan(
                 AutoMixPlanInput(
@@ -233,9 +235,9 @@ class AutoMixStage1Test {
 
         assertEquals(AutoMixTechnique.REVERB_WASH_DROP, widePlan.technique)
         assertFalse(widePlan.beatLocked)
-        assertTrue("Reverb wash drop should be ~2.0–2.6s, got ${widePlan.overlapMs}", widePlan.overlapMs in 1_800L..2_800L)
+        assertTrue("Reverb wash drop should be ~2.0–2.8s, got ${widePlan.overlapMs}", widePlan.overlapMs in 1_800L..2_800L)
 
-        // Речевое аутро -> REVERB_WASH_DROP без нахлёста
+        // Речевое аутро без баса -> REVERB_WASH_DROP без нахлёста
         val spokenOutSig =
             outSig.copy(
                 outro = outSig.outro!!.copy(vocalTailRatio = 0.72f, lowEndTailRatio = 0.14f),
@@ -252,8 +254,8 @@ class AutoMixStage1Test {
             ) as AutoMixPlan
         assertEquals(AutoMixTechnique.REVERB_WASH_DROP, spokenPlan.technique)
 
-        // Разница темпов ~9.2% (как 83 vs 76 BPM) -> WSOLA теперь сводит в бит через BASS_SWAP!
-        val stretchInSig = fakeSignature(id = "in_stretch", durMs = 195_000L, bpm = 122f, key = CamelotKey(5, 'A'))
+        // Разница темпов ~10.8% (133 vs 120 BPM) -> WSOLA сводит в бит через BASS_SWAP!
+        val stretchInSig = fakeSignature(id = "in_stretch", durMs = 195_000L, bpm = 120f, key = CamelotKey(5, 'A'))
         val stretchPlan =
             AutoMixTransitionPlanner.plan(
                 AutoMixPlanInput(
@@ -267,19 +269,27 @@ class AutoMixStage1Test {
         assertEquals(AutoMixTechnique.BASS_SWAP, stretchPlan.technique)
         assertTrue(stretchPlan.beatLocked)
 
-        // Умеренная разница темпов (~12%) -> клубный FILTER_SWEEP («Фильтр-микс»)
-        val modInSig = fakeSignature(id = "in_mod", durMs = 195_000L, bpm = 118f, key = CamelotKey(5, 'A'))
-        val modPlan =
+        // Разница темпов ~14.6% (133 vs 116 BPM) -> вне допуска ±12%, уходит в чистый REVERB_WASH_DROP (никакого кривого нахлёста!)
+        val farInSig = fakeSignature(id = "in_far", durMs = 195_000L, bpm = 116f, key = CamelotKey(5, 'A'))
+        val farPlan =
             AutoMixTransitionPlanner.plan(
                 AutoMixPlanInput(
                     outgoing = AutoMixTrackMeta("out", "Fast", "Artist A", 190_000L),
-                    incoming = AutoMixTrackMeta("in_mod", "Mid", "Artist B", 195_000L),
+                    incoming = AutoMixTrackMeta("in_far", "Far", "Artist B", 195_000L),
                     outgoingSignature = outSig,
-                    incomingSignature = modInSig,
+                    incomingSignature = farInSig,
                     bassSwapEnabled = true,
                 ),
             ) as AutoMixPlan
-        assertEquals(AutoMixTechnique.FILTER_SWEEP, modPlan.technique)
+        assertEquals(AutoMixTechnique.REVERB_WASH_DROP, farPlan.technique)
+
+        // Фильтр мусора VK: отсекаем Type Beat [FREE]
+        assertTrue(
+            com.metrolist.android.custom.WaveQualityValidator.isLongAlbumOrMix(
+                "SNOT x LILBUBBLEGUM x 1NONLY Type Beat [FREE]",
+                150L,
+            ),
+        )
 
         // При выключенном bassSwapEnabled -> SMOOTH_FADE
         val plainPlan =
